@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - run: python3 -m pip install -r ci/dev-requirements.txt
+      - run: npm install --global @anthropic-ai/claude-code@2.1.337
+      - run: python3 -m pytest skills tests -q
+      - run: ruff check skills ci tests hosts
+      - run: ruff format --check ci tests hosts
+      - run: MYPYPATH=skills/agentic-team-flow/scripts:hosts mypy ci tests
+      - run: mypy hosts
+      - run: mypy skills/agentic-team-flow/scripts/book.py skills/agentic-team-flow/scripts/flow.py skills/agentic-team-flow/scripts/stack.py
+      - run: python3 ci/check_agents.py
+      - run: python3 ci/host_agents.py --check
+      - run: claude plugin validate .
