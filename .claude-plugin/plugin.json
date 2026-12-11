@@ -1,7 +1,7 @@
 {
   "name": "agentic-team",
   "version": "0.1.0",
-  "description": "Specialist agent team that takes a feature from brief through PRD, design, plan, parallel build, QA and audit to handover.",
+  "description": "Specialist agents take a feature from your request to a reviewed, documented change: you approve the plan, agents build it test first, QA checks every task and an auditor checks the result.",
   "author": {
     "name": "David Kulhanek",
     "url": "https://github.com/d2a8k3u"
@@ -12,10 +12,12 @@
   "keywords": [
     "agents",
     "subagents",
+    "multi-agent",
     "workflow",
     "planning",
     "code-review",
     "qa",
+    "tdd",
     "claude-code",
     "codex",
     "opencode"
