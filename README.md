@@ -2,8 +2,10 @@
 
 ![A request becomes a brief and work orders in book.md, the flow stops at the design gate for approval and ends with a handover.](docs/images/banner.gif)
 
-[![CI](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![CI status](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml)
+[![latest release](https://img.shields.io/github/v/release/d2a8k3u/agentic-team)](https://github.com/d2a8k3u/agentic-team/releases/latest)
+[![license](https://img.shields.io/github/license/d2a8k3u/agentic-team)](LICENSE)
+[![Python 3.11 or newer](https://img.shields.io/badge/python-%E2%89%A53.11-blue)](docs/install.md#requirements)
 
 A team of 14 specialist agents that takes a feature from your request to a reviewed, documented change. A researcher, a product analyst, an architect and a planner prepare the work, engineers build it test first, QA verifies every task and an auditor checks the result against your request. Every step is a work order in one file, `book.md`, and nothing is built before you approve the plan.
 
@@ -54,6 +56,13 @@ You can also call one agent without a flow, for example "use the `agentic-team:c
 
 ## Documentation
 
-- [Install](docs/install.md): install, start and uninstall on Claude Code, Codex and OpenCode, and what you do by hand on Codex and OpenCode
-- [How the flow works](docs/flow.md): phases, gates, roles and the files a flow writes
-- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md), [License](LICENSE)
+### Using the plugin
+
+- [Install](docs/install.md): requirements, install, start and uninstall on Claude Code, Codex and OpenCode, and what you do by hand on Codex and OpenCode
+- [How the flow works](docs/flow.md): phases, gates, roles, the files a flow writes and calling one agent on its own
+- [Changelog](CHANGELOG.md): what changed in each release
+- [Security policy](SECURITY.md): how to report a vulnerability privately
+
+### Developing the plugin
+
+- [Contributing](CONTRIBUTING.md): setup, the checks CI runs, code style and where to report an issue
