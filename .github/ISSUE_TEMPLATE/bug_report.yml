@@ -1,0 +1,47 @@
+name: Bug report
+description: An agent, the flow skill or an install step does something wrong, throws an error or stops.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Plugin version
+      description: The release you installed, or `version` in `.claude-plugin/plugin.json` of your copy.
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: Host version and OS
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: The prompts, commands and book entries that show the problem. Leave out personal data and secrets, and use made-up content instead.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: What the agent did, or the error message. Remove personal data and secrets first.
+    validations:
+      required: true
