@@ -1,0 +1,87 @@
+# How the flow works
+
+A team flow takes one request through research, requirements, design, a plan, the build and an audit. The session you talk to only dispatches: it starts the agents, checks the book after every result and brings questions and gates to you. The agents do the work and write everything into the book.
+
+## Start and resume
+
+Describe the change in a session and ask for a team flow. The dispatcher creates a directory in your project and writes your request into `brief.md`. Say "simplified" or "faster" to skip research, requirements and design and start with the plan. You still approve the plan before anything is built.
+
+Everything the flow knows is in that directory, not in the conversation. After a break, run `/clear` and say `resume team flow <slug>`.
+
+```
+.agent-docs/<YYYY-MM-DD>-<slug>/
+  brief.md               your request and your answers, word for word
+  book.md                work orders, questions, decisions and results
+  research.md
+  roadmap.md             only when the request spans several milestones
+  prd.md
+  ui-spec.md             only when there are new screens
+  technical-design.md
+  td-review.md
+  plan.md
+  packets/task-<n>.md    one self-contained spec per task
+  compliance-audit.md
+  handover.md
+  logs/                  output of the git manager's commands
+```
+
+When the request spans several milestones, `prd.md`, `technical-design.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
+
+## Phases
+
+| Phase | What happens |
+|---|---|
+| Research | The researcher collects verified facts about the code and the options. |
+| Roadmap gate | Only for a request with several milestones: you approve `roadmap.md`, and each milestone then gets its own design gate and audit. |
+| Requirements | The product analyst writes `prd.md`. |
+| UI spec | The designer writes `ui-spec.md` when there are new screens. |
+| Technical design | The architect writes `technical-design.md`. A design that touches security, personal data, the schema, hot paths or LLM calls is reviewed before planning. |
+| Plan | The planner writes `plan.md` and one packet per task. |
+| Design gate | You read the requirements, the design and the plan, then approve or say what to change. |
+| Build and QA | Engineers build the tasks test first, in waves. QA verifies each task and the git manager lands it. |
+| Audit | The compliance auditor maps every requirement to code and tests. A gap within the requirements goes back to the role that owns it, a gap that adds a requirement becomes a question to you. |
+| Docs and handover | The tech writer updates the docs and writes `handover.md`. |
+| Handover gate | You approve `handover.md`. |
+
+In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most three at a time. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step.
+
+## Questions and gates
+
+Agents ask you when the answer changes scope or an approved acceptance criterion, and before anything destructive or outward-facing, such as a push, a deploy or a change to production data. Other questions go to the role that owns the answer or to the CTO agent. Your answers go into `brief.md` word for word.
+
+Nothing moves on without your answer. Silence is not approval.
+
+## Roles
+
+Each role runs as the agent `agentic-team:<role>`, with the tools and the model set in its file under `agents/`.
+
+| Role | Model | Delivers |
+|---|---|---|
+| `researcher` | sonnet | `research.md`: verified facts with paths and versions, approaches with trade-offs |
+| `product-analyst` | sonnet | `prd.md`: user stories, measurable acceptance criteria, scope in and out |
+| `designer` | opus | `ui-spec.md` for new screens and flows, or a UX review |
+| `architect` | opus | `technical-design.md` and `roadmap.md`: components, interfaces, error handling, testing strategy |
+| `planner` | opus | `plan.md` and one self-contained packet per task |
+| `engineer` | opus | one task built test first and committed |
+| `qa-verifier` | opus | a verdict per task against its spec and acceptance criteria |
+| `code-reviewer` | opus | a review of a diff, branch or PR for correctness and regressions |
+| `security-reviewer` | opus | a security review of a design or diff |
+| `performance-reviewer` | opus | a review of query cost, caching, job load and bundle size |
+| `compliance-auditor` | sonnet | `compliance-audit.md`: every requirement mapped to code and test, gaps rated |
+| `cto` | fable | decisions on blocking technical questions, role conflicts and missing targets |
+| `git-manager` | sonnet | worktrees, landing, squash, baseline and full test runs |
+| `tech-writer` | sonnet | repository docs and `handover.md` |
+
+A work order can set another model in its `Model:` line. Codex and OpenCode ignore both and run every agent on the model your host configuration sets.
+
+## Use one agent on its own
+
+You can call one role for a single review, design or change without a flow. The agent then works from your request and the repository and replies with its status and any problems. When it needs something it cannot find out from either, such as the test command of a project without a manifest, it asks you. On `main`, `master`, `dev`, `develop` or `staging` it changes and commits nothing and tells you so.
+
+- Claude Code: name the agent in your request, for example "use the `agentic-team:code-reviewer` agent to review this branch".
+- Codex: ask Codex to spawn `agentic-team:<role>`. The agent runs with your session's sandbox and tools, so a reviewer is read-only only when you started Codex read-only.
+- OpenCode: ask for `agentic-team:<role>`. The agent keeps the tool limits of its file.
+
+## The book
+
+Agents and the dispatcher change `book.md` only through `skills/agentic-team-flow/scripts/book.py`, which validates the whole book before every write. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
