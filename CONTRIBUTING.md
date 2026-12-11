@@ -1,19 +1,25 @@
 # Contributing
 
-Open an issue before a larger change, so we can agree on it first. Report a vulnerability as described in [SECURITY.md](SECURITY.md), not in a public issue.
-
-A pull request needs a test for the change, and for a bug fix a test that fails without the fix. Add a line to `CHANGELOG.md` for anything users notice. Commit subjects follow Conventional Commits, for example `docs(install): add the Claude Code uninstall command`.
-
-When you change a file in `agents/`, regenerate the Codex and OpenCode agents under `hosts/` and commit them with it:
+## Set up
 
 ```sh
-python3 ci/host_agents.py
+git clone git@github.com:d2a8k3u/agentic-team.git
+cd agentic-team
+python3 -m pip install -r ci/dev-requirements.txt
 ```
 
-Run the same checks as CI from the repository root:
+You need Python 3.11 or newer. `claude plugin validate .` also needs the Claude Code CLI.
+
+## Make a change
+
+1. Create a branch from `main`.
+2. When you change a file in `agents/` or a skill an agent preloads, run `python3 ci/host_agents.py` and commit the regenerated files under `hosts/` with it.
+3. Run the checks below until they pass. CI runs the same list.
+4. Add a line to [Changelog](CHANGELOG.md) for a change users notice.
+5. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): description`.
+6. Open a pull request.
 
 ```sh
-python3 -m pip install -r ci/dev-requirements.txt
 python3 -m pytest skills tests -q
 ruff check skills ci tests hosts
 ruff format --check ci tests hosts
@@ -24,3 +30,14 @@ python3 ci/check_agents.py
 python3 ci/host_agents.py --check
 claude plugin validate .
 ```
+
+## Code style
+
+- The flow scripts and the installer use the Python standard library only, so users install nothing besides the plugin.
+- No comments. Names and structure carry the meaning; rationale belongs in the commit message.
+- Agent and skill texts name no framework, database or other stack. Stack rules belong in the bars under `skills/agentic-team-flow/references/bars/`; `python3 ci/check_agents.py` rejects them anywhere else.
+- Never weaken a test to make a change pass; the tests define the contract.
+
+## Report an issue
+
+Open an issue with the [bug report form](https://github.com/d2a8k3u/agentic-team/issues/new?template=bug_report.yml). Ask questions in [Discussions](https://github.com/d2a8k3u/agentic-team/discussions). Report a vulnerability privately as the [Security policy](SECURITY.md) describes.
