@@ -12,7 +12,7 @@ Report anything that breaks what the plugin promises about your code and your sy
 
 - An agent runs something destructive or outward-facing, such as a push, a deploy or a change to production data, without asking you first.
 - An agent edits or commits on `main`, `master`, `dev`, `develop` or `staging`.
-- `flow.py land` changes a repository other than the one you run it in, or runs its git hooks.
+- `flow.py land --outside-sandbox` changes a repository other than the one you run it in, or runs its git hooks.
 - The Codex or OpenCode installer writes or deletes a file outside the directories [Install](docs/install.md) names, or overwrites a file it did not install.
 
 Include the plugin version, the host and its version (Claude Code, Codex or OpenCode), the Python version, the OS and the smallest steps that show the problem. Use made-up data, never real secrets or personal data.
