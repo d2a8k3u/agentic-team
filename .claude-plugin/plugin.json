@@ -1,0 +1,23 @@
+{
+  "name": "agentic-team",
+  "version": "0.1.0",
+  "description": "Specialist agent team that takes a feature from brief through PRD, design, plan, parallel build, QA and audit to handover.",
+  "author": {
+    "name": "David Kulhanek",
+    "url": "https://github.com/d2a8k3u"
+  },
+  "homepage": "https://github.com/d2a8k3u/agentic-team",
+  "repository": "https://github.com/d2a8k3u/agentic-team",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "subagents",
+    "workflow",
+    "planning",
+    "code-review",
+    "qa",
+    "claude-code",
+    "codex",
+    "opencode"
+  ]
+}
