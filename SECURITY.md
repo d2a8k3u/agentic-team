@@ -1,11 +1,18 @@
-# Security
+# Security policy
 
-Report a vulnerability privately through a GitHub security advisory: https://github.com/d2a8k3u/agentic-team/security/advisories/new
+## Supported versions
 
-Never open a public issue for it.
+Security fixes go into the latest release only. Before you report, update the plugin and check that the problem is still there: `claude plugin update agentic-team@d2a8k3u-construct` on Claude Code, or `git pull` in your clone and `python3 hosts/host_install.py <host>` on Codex and OpenCode.
 
-Include:
+## Report a vulnerability
 
-- the plugin version and the host (Claude Code, Codex or OpenCode) with its version;
-- the steps or prompt that trigger it, with made-up data in place of real secrets or personal data;
-- what an attacker gains, such as reading files outside the project or running a command without approval.
+Report it privately through the [vulnerability reporting form](https://github.com/d2a8k3u/agentic-team/security/advisories/new) on GitHub. Only you and the maintainers see the report. Do not open a public issue, pull request or discussion about it.
+
+Report anything that breaks what the plugin promises about your code and your systems:
+
+- An agent runs something destructive or outward-facing, such as a push, a deploy or a change to production data, without asking you first.
+- An agent edits or commits on `main`, `master`, `dev`, `develop` or `staging`.
+- `flow.py land` changes a repository other than the one you run it in, or runs its git hooks.
+- The Codex or OpenCode installer writes or deletes a file outside the directories [Install](docs/install.md) names, or overwrites a file it did not install.
+
+Include the plugin version, the host and its version (Claude Code, Codex or OpenCode), the Python version, the OS and the smallest steps that show the problem. Use made-up data, never real secrets or personal data.
