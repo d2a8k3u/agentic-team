@@ -2,7 +2,10 @@
 
 Claude Code installs agentic-team as a plugin and runs every step of the flow. On Codex and OpenCode you install the flow skill and the agents from a clone of this repository, and a few steps become yours to do by hand.
 
-The installer for Codex and OpenCode needs `python3`. CI runs the tests on Python 3.11.
+## Requirements
+
+- Python 3.11 or newer as `python3`, on every host. The flow runs `book.py`, `flow.py` and `stack.py` with it, and Codex and OpenCode also run the installer with it. The Python that ships with macOS is older; check with `python3 --version`.
+- git. Engineers build each task in its own worktree, and the git manager lands it.
 
 ## Claude Code
 

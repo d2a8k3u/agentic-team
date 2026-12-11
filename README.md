@@ -11,6 +11,8 @@ It runs in Claude Code. Codex and OpenCode run the same flow with a few steps do
 
 ## Install
 
+You need Python 3.11 or newer and git on every host: the flow runs its scripts with `python3` and builds in git worktrees.
+
 In Claude Code:
 
 ```sh
