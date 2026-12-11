@@ -22,7 +22,7 @@ body:
   - type: input
     id: host-version
     attributes:
-      label: Host version and OS
+      label: Host version, Python version and OS
     validations:
       required: true
   - type: textarea
