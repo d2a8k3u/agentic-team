@@ -13,6 +13,7 @@ from unittest import mock
 import book as book_script
 from book import (
     RENAMED_ROLES,
+    UsageError,
     book_status,
     build_matrix,
     check_book,
@@ -21,6 +22,7 @@ from book import (
     main,
     next_action,
     next_ids,
+    number_draft,
     parse_book,
     parse_handoffs,
     worktree_name,
@@ -30,6 +32,7 @@ SCRIPT_PATH = Path(__file__).resolve().parent / "book.py"
 REFERENCES = SCRIPT_PATH.parent.parent / "references"
 HANDOFFS_PATH = REFERENCES / "handoffs.md"
 FIXED_NOW = datetime(2026, 10, 1, 13, 0, tzinfo=UTC)
+PARALLEL_WRITERS = 6
 ROLES = frozenset(
     {
         "researcher",
@@ -627,6 +630,58 @@ class NextIdsTest(unittest.TestCase):
         self.assertEqual(next_ids(entries), "WO-5 Q-2 DEC-2 DONE-3")
 
 
+class NumberDraftTest(unittest.TestCase):
+    def test_gives_each_label_the_next_number_everywhere_and_stamps_the_time(self) -> None:
+        draft = (
+            "\n## DONE-a · git-manager · Wave open\n"
+            "- Next: WO-a, WO-b\n\n"
+            "## WO-a · git-manager → engineer · Task 1\n"
+            "- Do: impl · Project /repo/cm-flow-s-WO-a-wt · branch flow/WO-a\n\n"
+            "## WO-b · git-manager → engineer · Task 2\n"
+            "- Do: impl like WO-and WO-c after WO-a\n"
+        )
+
+        numbered = number_draft(draft, parse_book(book(*PLANNING)).entries, FIXED_NOW)
+
+        self.assertEqual(numbered.ids, ("DONE-3", "WO-5", "WO-6"))
+        self.assertEqual(
+            numbered.text,
+            "## DONE-3 · 2026-10-01 13:00 · git-manager · Wave open\n"
+            "- Next: WO-5, WO-6\n\n"
+            "## WO-5 · 2026-10-01 13:00 · git-manager → engineer · Task 1\n"
+            "- Do: impl · Project /repo/cm-flow-s-WO-5-wt · branch flow/WO-5\n\n"
+            "## WO-6 · 2026-10-01 13:00 · git-manager → engineer · Task 2\n"
+            "- Do: impl like WO-and WO-c after WO-5",
+        )
+
+    def test_rejects_a_draft_the_script_cannot_number(self) -> None:
+        shape = "want '## WO-a · {author}[ → {assignee}] · {title}'"
+        cases = (
+            ("empty", "\n", f"draft header '': {shape}"),
+            ("numbered by hand", "## WO-5 · cto · T", f"draft header '## WO-5 · cto · T': {shape}"),
+            (
+                "time by hand",
+                "## DONE-a · 2026-10-01 13:00 · cto · T",
+                f"draft header '## DONE-a · 2026-10-01 13:00 · cto · T': {shape}",
+            ),
+            (
+                "line before the first header",
+                "- Next: none\n## DEC-a · cto · T",
+                f"draft header '- Next: none': {shape}",
+            ),
+            (
+                "label used twice",
+                "## DEC-a · cto · T\n## DEC-a · cto · U",
+                "draft uses DEC-a twice",
+            ),
+        )
+        for name, draft, message in cases:
+            with self.subTest(name):
+                with self.assertRaises(UsageError) as raised:
+                    number_draft(draft, (), FIXED_NOW)
+                self.assertEqual(str(raised.exception), message)
+
+
 class BookStatusTest(unittest.TestCase):
     def test_counts_work_orders_and_open_questions_and_names_last_user_decision(self):
         entries = parse_book(book(*PLANNING, WO_5_PARALLEL, Q_1, DEC_2_ANSWER)).entries
@@ -829,6 +884,27 @@ class CommandLineTest(CommandLineCase):
 
         self.assertEqual((code, self.book_path.read_text()), (1, original))
         self.assertIn("DEC-2 (dispatcher) missing field 'Why'", out)
+
+    def test_parallel_adds_each_get_their_own_number(self) -> None:
+        self.book_path.write_text(book(*PLANNING))
+        decision = (
+            *("--author", "cto", "--title", "Parallel"),
+            *("--field", "Decision: x", "--field", "Why: y"),
+            *("--field", "By: cto", "--field", "Answers: none"),
+        )
+
+        writers = [
+            subprocess.Popen(
+                [sys.executable, str(SCRIPT_PATH), "add", str(self.book_path), "DEC", *decision],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(PARALLEL_WRITERS)
+        ]
+        printed = {writer.communicate()[0] for writer in writers}
+
+        self.assertEqual(printed, {f"DEC-{number}\n" for number in range(2, 2 + PARALLEL_WRITERS)})
+        self.assertEqual(self.run_cli("check", str(self.book_path))[:2], (0, "ok\n"))
 
     def test_directive_appends_the_answer_verbatim_to_the_brief(self):
         brief = self.book_path.parent / "brief.md"
@@ -1151,7 +1227,7 @@ class HandoffMatrixTest(unittest.TestCase):
     def test_real_matrix_parses_clean(self) -> None:
         rows, problems = parse_handoffs(HANDOFFS_PATH.read_text(encoding="utf-8"))
 
-        self.assertEqual((len(rows), problems + handoff_problems(rows, real_roles())), (55, []))
+        self.assertEqual((len(rows), problems + handoff_problems(rows, real_roles())), (56, []))
 
     def test_matrix_defects_reported(self) -> None:
         cases = (
@@ -1249,7 +1325,8 @@ def handoff(author: str, assignee: str, day: str) -> str:
     )
 
 
-PROJECT_LINE = "Project /tmp/cm-flow-s-WO-2-wt · branch flow/WO-2 · base main"
+DEFAULT_WORKTREES = "/work/repo/.agent-docs/worktrees"
+PROJECT_LINE = f"Project {DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt · branch flow/WO-2 · base main"
 HEADERLESS = "# Book — export\n\n"
 
 
@@ -1471,10 +1548,19 @@ class ProjectLineTest(unittest.TestCase):
     def test_wrong_project_lines_rejected(self) -> None:
         relative = header_with_worktrees(".eval-wt")
         cases = (
-            ("other work order", BOOK_HEADER, "/tmp/cm-flow-s-WO-9-wt · branch flow/WO-9"),
-            ("other branch", BOOK_HEADER, "/tmp/cm-flow-s-WO-2-wt · branch feat/export"),
+            (
+                "other work order",
+                BOOK_HEADER,
+                f"{DEFAULT_WORKTREES}/cm-flow-s-WO-9-wt · branch flow/WO-9",
+            ),
+            (
+                "other branch",
+                BOOK_HEADER,
+                f"{DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt · branch feat/export",
+            ),
             ("repo root", BOOK_HEADER, "/work/repo · branch flow/WO-2"),
             ("other root", BOOK_HEADER, "/var/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"),
+            ("system temp", BOOK_HEADER, "/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"),
             ("relative path", relative, ".eval-wt/cm-flow-s-WO-2-wt · branch flow/WO-2"),
             ("outside Worktrees", relative, "/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"),
             (

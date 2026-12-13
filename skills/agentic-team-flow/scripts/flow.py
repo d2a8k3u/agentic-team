@@ -1,24 +1,35 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
 from book import (
+    DEFAULT_WORKTREES,
     DISPATCHER,
     GIT_MANAGER,
-    WORKTREE_ROOT,
+    PROJECT_PATTERN,
     Entry,
     UsageError,
+    append_to_book,
+    checked_addition,
+    local_now,
+    locked,
+    number_draft,
     parse_book,
     parse_header,
+    scratch_name,
+    standing_stop_lines,
     worktree_name,
 )
 
@@ -34,6 +45,8 @@ WORK_ORDER_PATTERN = re.compile(r"^WO-\d+$")
 HOOKS_DISABLED = ("-c", "core.hooksPath=/dev/null")
 GITLINK_MODE = "160000"
 GIT_ENTRY = ".git"
+IGNORE_FILE = ".gitignore"
+IGNORE_EVERYTHING = "*\n"
 CONFIG_FILE_ORIGIN = "file:"
 CONFIG_INCLUDE_KEY_PATTERN = re.compile(r"^include(?:if\..+)?\.path$")
 SHARED_TEMP_DIR = Path("/tmp")
@@ -64,6 +77,12 @@ class Flow:
     root: Path
     branch: str
     links: tuple[str, ...]
+    slug: str
+    worktree_root: Path
+    opened: tuple[str, ...]
+
+    def worktree(self, work_order: str) -> Path:
+        return self.worktree_root / worktree_name(self.slug, work_order)
 
 
 def contained(root: Path, rel: str) -> Path | None:
@@ -104,6 +123,26 @@ def deps_links(entries: tuple[Entry, ...]) -> tuple[str, ...]:
     return links
 
 
+def _named_worktree(entry: Entry) -> Path | None:
+    do = next((field.value for field in entry.fields if field.key == "Do"), "")
+    return next(
+        (
+            Path(project["path"])
+            for project in PROJECT_PATTERN.finditer(do)
+            if project["branch"] == f"flow/{entry.id}"
+        ),
+        None,
+    )
+
+
+def opened_work_orders(entries: tuple[Entry, ...]) -> tuple[Entry, ...]:
+    return tuple(
+        entry
+        for entry in entries
+        if entry.kind == "WO" and entry.author == GIT_MANAGER and _named_worktree(entry)
+    )
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False
@@ -142,12 +181,22 @@ def _refuse_foreign_worktree(root: Path, worktree: Path, branch: str) -> None:
         raise FlowError(f"worktree path {worktree} is not the worktree of {branch}")
 
 
+def _ignore_in_main_checkout(worktree_root: Path) -> None:
+    worktree_root.mkdir(parents=True, exist_ok=True)
+    with (
+        contextlib.suppress(FileExistsError),
+        (worktree_root / IGNORE_FILE).open("x", encoding="utf-8") as ignore_file,
+    ):
+        ignore_file.write(IGNORE_EVERYTHING)
+
+
 def open_work_order(flow: Flow, work_order: str, worktree: Path) -> str:
     branch = f"flow/{work_order}"
     _refuse_symlinked_worktree(worktree)
     if worktree.exists():
         _refuse_foreign_worktree(flow.root, worktree, branch)
     else:
+        _ignore_in_main_checkout(worktree.parent)
         if _branch_exists(flow.root, branch):
             _git_output(flow.root, "worktree", "add", "--quiet", str(worktree), branch)
         else:
@@ -168,16 +217,60 @@ def _link_paths(flow: Flow, worktree: Path) -> tuple[Path, ...]:
     return tuple(worktree / link for link in flow.links)
 
 
+def _remove_worktree(flow: Flow, worktree: Path, link_paths: tuple[Path, ...]) -> bool:
+    if not worktree.exists():
+        return True
+    for link_path in link_paths:
+        if link_path.is_symlink():
+            link_path.unlink()
+    return _git(flow.root, "worktree", "remove", str(worktree)).returncode == 0
+
+
 def _clean_up(flow: Flow, branch: str, worktree: Path, link_paths: tuple[Path, ...]) -> str:
-    if worktree.exists():
-        for link_path in link_paths:
-            if link_path.is_symlink():
-                link_path.unlink()
-        if _git(flow.root, "worktree", "remove", str(worktree)).returncode != 0:
-            return f"kept {branch} (worktree not clean)"
+    if not _remove_worktree(flow, worktree, link_paths):
+        return f"kept {branch} (worktree not clean)"
     if _git(flow.root, "branch", "-d", branch).returncode != 0:
         return f"kept {branch} (not merged)"
     return "cleaned"
+
+
+def _unlanded_commit_count(root: Path, flow_branch: str, head: str) -> int:
+    listing = _git_output(root, "cherry", flow_branch, head)
+    return sum(1 for line in listing.splitlines() if line.startswith("+"))
+
+
+def _clean_work_order(flow: Flow, work_order: str) -> str | None:
+    branch = f"flow/{work_order}"
+    worktree = flow.worktree(work_order)
+    _refuse_symlinked_worktree(worktree)
+    if not _branch_exists(flow.root, branch):
+        return None
+    head = _git_output(flow.root, "rev-parse", f"refs/heads/{branch}")
+    unlanded = _unlanded_commit_count(flow.root, flow.branch, head)
+    if unlanded:
+        return f"kept {branch} (unlanded commits: {unlanded})"
+    if not _remove_worktree(flow, worktree, _link_paths(flow, worktree)):
+        return f"kept {branch} (worktree not clean)"
+    _git_output(flow.root, "update-ref", "-d", f"refs/heads/{branch}", head)
+    return f"cleaned {work_order}"
+
+
+def _remove_scratch(scratch: Path) -> None:
+    try:
+        shutil.rmtree(scratch)
+    except OSError as error:
+        raise FlowError(f"cannot remove scratch {scratch}: {error.strerror}") from error
+
+
+def clean_flow(flow: Flow) -> str:
+    scratch = _worktree_root(flow.root, DEFAULT_WORKTREES) / scratch_name(flow.slug)
+    if scratch.is_symlink():
+        raise FlowError(f"scratch path {scratch} is a symlink")
+    lines = [line for work_order in flow.opened if (line := _clean_work_order(flow, work_order))]
+    if scratch.exists():
+        _remove_scratch(scratch)
+        lines.append("scratch removed")
+    return "\n".join(lines) or "nothing to clean"
 
 
 @dataclass(frozen=True)
@@ -273,9 +366,7 @@ def _work_order(value: str) -> str:
     return value
 
 
-def _worktree_root(root: Path, worktrees: str | None, default_root: Path) -> Path:
-    if worktrees is None:
-        return default_root
+def _worktree_root(root: Path, worktrees: str) -> Path:
     worktree_root = contained(root, worktrees)
     if worktree_root is None:
         raise FlowError("worktree root outside the project")
@@ -388,33 +479,89 @@ def _flow_root(book: Path, site: LandSite, cwd: Path) -> Path:
     return root
 
 
-def _load_flow(
-    book: Path, work_order: str, default_root: Path, site: LandSite, cwd: Path
-) -> tuple[Flow, Path]:
+def _load_flow(book: Path, site: LandSite, cwd: Path) -> Flow:
     try:
         text = book.read_text(encoding="utf-8")
     except FileNotFoundError as error:
         raise UsageError(f"book not found: {book}") from error
+    return _flow_of(text, book, site, cwd)
+
+
+def _flow_of(text: str, book: Path, site: LandSite, cwd: Path) -> Flow:
     header = parse_header(text)
     root = _flow_root(book, site, cwd)
-    flow = Flow(root, header.branch, deps_links(parse_book(text).entries))
-    worktree_root = _worktree_root(root, header.worktrees, default_root)
-    return flow, worktree_root / worktree_name(header.slug, work_order)
+    entries = parse_book(text).entries
+    return Flow(
+        root,
+        header.branch,
+        deps_links(entries),
+        header.slug,
+        _worktree_root(root, header.worktrees),
+        tuple(entry.id for entry in opened_work_orders(entries)),
+    )
 
 
-def main(argv: list[str], worktree_root: Path = WORKTREE_ROOT) -> int:
+def _read_draft(draft: Path) -> str:
+    try:
+        return draft.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise UsageError(f"draft not found: {draft}") from error
+
+
+def _open_named_worktrees(flow: Flow, opening: tuple[Entry, ...]) -> None:
+    for entry in opening:
+        named, worktree = _named_worktree(entry), flow.worktree(entry.id)
+        if named is None or named.parent.resolve() / named.name != worktree:
+            raise FlowError(f"{entry.id} names {named}, its worktree is {worktree}")
+    for entry in opening:
+        open_work_order(flow, entry.id, flow.worktree(entry.id))
+
+
+def append_draft(book: Path, draft: str, now: datetime, cwd: Path) -> tuple[int, str]:
+    with locked(book):
+        text = book.read_text(encoding="utf-8")
+        if stop_lines := standing_stop_lines(book, text):
+            return EXIT_OWNER_ACTION, "\n".join(stop_lines)
+        numbered = number_draft(draft, parse_book(text).entries, now)
+        addition, problems = checked_addition(text, numbered.text)
+        if problems:
+            return EXIT_OWNER_ACTION, "\n".join(problems)
+        extended = text + addition
+        opening = tuple(
+            entry
+            for entry in opened_work_orders(parse_book(extended).entries)
+            if entry.id in numbered.ids
+        )
+        if opening:
+            _open_named_worktrees(_flow_of(extended, book, LandSite.SESSION, cwd), opening)
+        append_to_book(book, addition)
+    return EXIT_OK, " ".join(numbered.ids)
+
+
+def main(argv: list[str], now: Callable[[], datetime] = local_now) -> int:
     parser = argparse.ArgumentParser(prog="flow.py")
-    parser.add_argument("command", choices=("open", "land"))
+    parser.add_argument("command", choices=("append", "open", "land", "clean"))
     parser.add_argument("book", type=Path)
-    parser.add_argument("work_order")
+    parser.add_argument("target", nargs="?")
     parser.add_argument("--outside-sandbox", action="store_true")
     args = parser.parse_args(argv)
     if args.outside_sandbox and args.command != "land":
         parser.error("--outside-sandbox applies to land only")
+    if (args.command == "clean") != (args.target is None):
+        parser.error("open and land take a work order, append a draft file, clean takes none")
     site = LandSite.OUTSIDE_SANDBOX if args.outside_sandbox else LandSite.SESSION
     try:
-        work_order = _work_order(args.work_order)
-        flow, worktree = _load_flow(args.book, work_order, worktree_root, site, Path.cwd())
+        if args.command == "clean":
+            print(clean_flow(_load_flow(args.book, site, Path.cwd())))
+            return EXIT_OK
+        if args.command == "append":
+            draft = _read_draft(Path(args.target))
+            code, output = append_draft(args.book, draft, now(), Path.cwd())
+            print(output)
+            return code
+        work_order = _work_order(args.target)
+        flow = _load_flow(args.book, site, Path.cwd())
+        worktree = flow.worktree(work_order)
         if args.command == "open":
             print(open_work_order(flow, work_order, worktree))
             return EXIT_OK

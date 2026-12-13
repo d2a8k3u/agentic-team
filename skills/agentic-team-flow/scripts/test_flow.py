@@ -2,14 +2,16 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unicodedata
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from book import parse_book
+from book import check_book, load_rules, parse_book
 from flow import (
     FlowError,
     Verdict,
@@ -19,6 +21,9 @@ from flow import (
     reaches_writable_root,
 )
 
+FLOW_SCRIPT = Path(__file__).resolve().parent / "flow.py"
+FIXED_NOW = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
+PARALLEL_WRITERS = 6
 FLOW_BRANCH = "feat/export"
 SLUG = "2026-10-01-export"
 SHARED_BRANCH_NAMES = ("main", "master", "dev", "develop", "staging")
@@ -50,6 +55,60 @@ def deps_decision(number: int, paths: str, author: str = "dispatcher") -> str:
         "- Why: tests import from the venv\n"
         f"- By: {author}\n"
         "- Answers: none"
+    )
+
+
+def opened_work_order(number: int, worktree: Path) -> str:
+    return (
+        f"## WO-{number} · 2026-10-01 11:0{number} · git-manager → engineer · Task {number}\n"
+        f"- Read: packets/task-{number}.md\n"
+        f"- Do: impl per packet, TDD, commit · Project {worktree} · branch flow/WO-{number}\n"
+        "- Done when: Test line green"
+    )
+
+
+BASELINE_WORK_ORDER = (
+    "## WO-1 · 2026-12-13 08:00 · dispatcher → git-manager · Baseline\n"
+    "- Read: plan.md\n"
+    "- Do: baseline, open wave 1\n"
+    "- Done when: wave 1 open"
+)
+
+
+def wave_draft(worktree: Path) -> str:
+    return (
+        "## DONE-a · git-manager · Baseline done\n"
+        "- Closes: WO-1\n"
+        "- Result: wave 1 open\n"
+        "- Evidence: DEC-1\n"
+        "- Next: WO-a\n\n"
+        "## WO-a · git-manager → engineer · Task 1\n"
+        "- Read: packets/task-1.md\n"
+        f"- Do: impl · Project {worktree} · branch flow/WO-a\n"
+        "- Done when: Test line green\n"
+    )
+
+
+def task_work_order(number: int) -> str:
+    return (
+        f"## WO-{number} · 2026-12-13 08:00 · dispatcher → engineer · Task {number}\n"
+        f"- Read: packets/task-{number}.md\n"
+        "- Do: impl per packet\n"
+        "- Done when: Test line green"
+    )
+
+
+def finished_task_draft(number: int) -> str:
+    return (
+        f"## DONE-a · engineer · Task {number} done\n"
+        f"- Closes: WO-{number}\n"
+        "- Result: built\n"
+        "- Evidence: abc1234\n"
+        "- Next: WO-a\n\n"
+        f"## WO-a · engineer → git-manager · Land task {number}\n"
+        "- Read: DONE-a\n"
+        f"- Do: land flow/WO-{number}\n"
+        "- Done when: landed\n"
     )
 
 
@@ -152,11 +211,11 @@ class GitFlowTest(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        base = Path(directory.name)
-        self.root = base / "repo"
-        self.worktrees = base / "worktrees"
+        self.base = Path(directory.name)
+        self.root = self.base / "repo"
+        self.temp = self.base / "temp"
         self.root.mkdir()
-        self.worktrees.mkdir()
+        self.temp.mkdir()
         init_repository(self.root)
         self.base_sha = self.commit(self.root, "app/models.py", "VALUE = 1\n", "feat(app): base")
         (self.root / ".venv").mkdir()
@@ -173,17 +232,16 @@ class GitFlowTest(unittest.TestCase):
         git(cwd, "commit", "--quiet", "-m", message)
         return git(cwd, "rev-parse", "--short", "HEAD")
 
-    def flow(
-        self, command: str, work_order: str, *flags: str, cwd: Path | None = None
-    ) -> tuple[int, str, str]:
+    def flow(self, command: str, *args: str, cwd: Path | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        argv = [command, str(self.book_path), work_order, *flags]
+        argv = [command, str(self.book_path), *args]
         with chdir(cwd or self.root), redirect_stdout(out), redirect_stderr(err):
-            code = main(argv, worktree_root=self.worktrees)
+            code = main(argv, now=lambda: FIXED_NOW)
         return code, out.getvalue(), err.getvalue()
 
     def worktree(self, work_order: str) -> Path:
-        return self.worktrees / f"cm-flow-{SLUG}-{work_order}-wt"
+        project = self.book_path.parents[2].resolve()
+        return project / ".agent-docs" / "worktrees" / f"cm-flow-{SLUG}-{work_order}-wt"
 
     def head(self) -> str:
         return git(self.root, "rev-parse", "--short", FLOW_BRANCH)
@@ -201,6 +259,30 @@ class GitFlowTest(unittest.TestCase):
         self.assertEqual(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-1")
         self.assertEqual(git(worktree, "rev-parse", "--short", "HEAD"), self.base_sha)
         self.assertEqual((worktree / ".venv").resolve(), (self.root / ".venv").resolve())
+
+    def test_open_hides_the_worktree_folder_from_the_main_checkout(self) -> None:
+        self.flow("open", "WO-1")
+
+        untracked = git(
+            self.root,
+            "-c",
+            "core.excludesFile=/dev/null",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".agent-docs/worktrees",
+        )
+        self.assertEqual(untracked, "")
+
+    def test_open_keeps_an_ignore_file_already_in_the_worktree_folder(self) -> None:
+        ignore_file = self.worktree("WO-1").parent / ".gitignore"
+        ignore_file.parent.mkdir(parents=True)
+        ignore_file.write_text("cm-flow-*\n")
+
+        code, _, _ = self.flow("open", "WO-1")
+
+        self.assertEqual((code, ignore_file.read_text()), (0, "cm-flow-*\n"))
 
     def test_open_links_deps_whose_directory_is_not_tracked(self) -> None:
         (self.root / "web" / "node_modules").mkdir(parents=True)
@@ -318,6 +400,197 @@ class GitFlowTest(unittest.TestCase):
                 self.assertEqual(git(self.root, "rev-list", "--count", shared), "1")
                 self.assertFalse((self.root / ".git" / "CHERRY_PICK_HEAD").exists())
 
+    def scratch(self) -> Path:
+        return self.worktree("WO-1").parent / f"cm-flow-{SLUG}-scratch"
+
+    def record_opened(self, *numbers: int) -> None:
+        entries = [deps_decision(1, ".venv")]
+        entries += [opened_work_order(number, self.worktree(f"WO-{number}")) for number in numbers]
+        self.book_path.write_text(BOOK_HEADER + "\n" + "\n\n".join(entries) + "\n")
+
+    def test_clean_removes_landed_worktrees_their_branches_and_the_flow_scratch(self) -> None:
+        self.flow("open", "WO-1")
+        self.flow("open", "WO-2")
+        self.commit(self.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add")
+        self.commit(self.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add")
+        self.flow("land", "WO-1")
+        self.flow("land", "WO-2")
+        self.record_opened(1, 2)
+        (self.scratch() / "probe").mkdir(parents=True)
+        (self.scratch() / "probe" / "run.py").write_text("print(1)\n")
+
+        result = self.flow("clean")
+
+        self.assertEqual(result, (0, "cleaned WO-2\nscratch removed\n", ""))
+        self.assertFalse(self.worktree("WO-2").exists())
+        self.assertFalse(self.scratch().exists())
+        self.assertEqual(self.flow_branches(), "")
+
+    def test_clean_keeps_a_branch_with_commits_that_did_not_land(self) -> None:
+        self.flow("open", "WO-1")
+        self.commit(self.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add")
+        self.record_opened(1)
+
+        result = self.flow("clean")
+
+        self.assertEqual(result, (0, "kept flow/WO-1 (unlanded commits: 1)\n", ""))
+        self.assertTrue((self.worktree("WO-1") / ".venv").is_symlink())
+        self.assertEqual(self.flow_branches(), "flow/WO-1")
+
+    def test_clean_keeps_a_worktree_with_uncommitted_changes(self) -> None:
+        self.flow("open", "WO-1")
+        (self.worktree("WO-1") / "app" / "draft.py").write_text("DRAFT = 1\n")
+        self.record_opened(1)
+
+        result = self.flow("clean")
+
+        self.assertEqual(result, (0, "kept flow/WO-1 (worktree not clean)\n", ""))
+        self.assertTrue((self.worktree("WO-1") / "app" / "draft.py").is_file())
+        self.assertEqual(self.flow_branches(), "flow/WO-1")
+
+    def test_clean_leaves_other_flows_alone(self) -> None:
+        other_scratch = self.scratch().parent / "cm-flow-other-scratch"
+        other_scratch.mkdir(parents=True)
+        git(self.root, "branch", "flow/WO-9")
+
+        result = self.flow("clean")
+
+        self.assertEqual(result, (0, "nothing to clean\n", ""))
+        self.assertTrue(other_scratch.is_dir())
+        self.assertEqual(self.flow_branches(), "flow/WO-9")
+
+    def test_clean_refuses_a_symlinked_scratch_folder(self) -> None:
+        outside = self.base / "outside"
+        (outside / "keep").mkdir(parents=True)
+        self.scratch().parent.mkdir(parents=True)
+        self.scratch().symlink_to(outside)
+
+        result = self.flow("clean")
+
+        refusal = f"error: scratch path {self.scratch()} is a symlink\n"
+        self.assertEqual(result, (2, "", refusal))
+        self.assertTrue((outside / "keep").is_dir())
+
+    def test_open_and_land_need_a_work_order_and_clean_takes_none(self) -> None:
+        for argv in (("open",), ("land",), ("clean", "WO-1")):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as rejected:
+                self.flow(*argv)
+
+            self.assertEqual(rejected.exception.code, 2)
+
+    def append(self, draft: str) -> tuple[int, str, str]:
+        draft_path = self.base / "draft.md"
+        draft_path.write_text(draft)
+        return self.flow("append", str(draft_path))
+
+    def start_wave_book(self) -> str:
+        text = "\n".join((BOOK_HEADER, deps_decision(1, ".venv"), "", BASELINE_WORK_ORDER, ""))
+        self.book_path.write_text(text)
+        return text
+
+    def test_append_writes_numbered_entries_and_opens_the_worktree_they_name(self) -> None:
+        before = self.start_wave_book()
+
+        result = self.append(wave_draft(self.worktree("WO-a")))
+
+        self.assertEqual(result, (0, "DONE-1 WO-2\n", ""))
+        self.assertEqual(
+            self.book_path.read_text(),
+            before
+            + "\n## DONE-1 · 2026-12-13 09:00 · git-manager · Baseline done\n"
+            "- Closes: WO-1\n- Result: wave 1 open\n- Evidence: DEC-1\n- Next: WO-2\n\n"
+            "## WO-2 · 2026-12-13 09:00 · git-manager → engineer · Task 1\n"
+            "- Read: packets/task-1.md\n"
+            f"- Do: impl · Project {self.worktree('WO-2')} · branch flow/WO-2\n"
+            "- Done when: Test line green\n",
+        )
+        self.assertEqual(
+            git(self.worktree("WO-2"), "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-2"
+        )
+
+    def test_append_writes_nothing_when_the_batch_is_refused(self) -> None:
+        before = self.start_wave_book()
+        draft = wave_draft(self.worktree("WO-a"))
+        worktree = self.worktree("WO-2")
+        elsewhere = Path("/elsewhere/.agent-docs/worktrees")
+        misplaced = f"WO-2 names {elsewhere / worktree.name}, its worktree is {worktree}"
+        cases = (
+            (
+                "invalid entry",
+                draft.replace("- Evidence: DEC-1\n", ""),
+                (1, "line 16: DONE-1 (git-manager) missing field 'Evidence'\n", ""),
+            ),
+            (
+                "project is not the worktree",
+                wave_draft(elsewhere / self.worktree("WO-a").name),
+                (2, "", f"error: {misplaced}\n"),
+            ),
+        )
+        for name, refused, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.append(refused), expected)
+                self.assertEqual(self.book_path.read_text(), before)
+                self.assertEqual(self.worktree_count(), 1)
+
+    def test_append_writes_nothing_when_the_worktree_does_not_open(self) -> None:
+        before = self.start_wave_book()
+        outside = self.base / "outside"
+        outside.mkdir()
+        self.worktree("WO-2").parent.mkdir(parents=True)
+        self.worktree("WO-2").symlink_to(outside)
+
+        result = self.append(wave_draft(self.worktree("WO-a")))
+
+        refusal = f"error: worktree path {self.worktree('WO-2')} is a symlink\n"
+        self.assertEqual(result, (2, "", refusal))
+        self.assertEqual(self.book_path.read_text(), before)
+
+    def test_append_refuses_while_a_stopped_run_stands(self) -> None:
+        before = self.start_wave_book()
+        self.book_path.with_name("run-stop").write_text("2:0000000000000000\n")
+
+        result = self.append(wave_draft(self.worktree("WO-a")))
+
+        stop = "book changed at or before entry 2 during an agent run\n"
+        self.assertEqual(result, (1, stop, ""))
+        self.assertEqual(self.book_path.read_text(), before)
+
+    def test_append_names_a_missing_draft(self) -> None:
+        missing = self.base / "missing.md"
+
+        self.assertEqual(
+            self.flow("append", str(missing)), (2, "", f"error: draft not found: {missing}\n")
+        )
+
+    def test_parallel_appends_keep_every_handoff_with_its_own_result(self) -> None:
+        numbers = range(1, PARALLEL_WRITERS + 1)
+        self.book_path.write_text(
+            "\n\n".join((BOOK_HEADER.rstrip(), *(task_work_order(number) for number in numbers)))
+            + "\n"
+        )
+        drafts = [self.base / f"draft-{number}.md" for number in numbers]
+        for number, draft in zip(numbers, drafts, strict=True):
+            draft.write_text(finished_task_draft(number))
+
+        writers = [
+            subprocess.Popen(
+                [sys.executable, str(FLOW_SCRIPT), "append", str(self.book_path), str(draft)],
+                stdout=subprocess.DEVNULL,
+            )
+            for draft in drafts
+        ]
+        self.assertEqual([writer.wait() for writer in writers], [0] * PARALLEL_WRITERS)
+
+        text = self.book_path.read_text()
+        self.assertEqual(check_book(text, *load_rules(), None), [])
+        by_id = {entry.id: entry for entry in parse_book(text).entries}
+        landed = {
+            entry.value_of("Closes"): by_id[entry.value_of("Next")].value_of("Do")
+            for entry in by_id.values()
+            if entry.kind == "DONE"
+        }
+        self.assertEqual(landed, {f"WO-{number}": f"land flow/WO-{number}" for number in numbers})
+
     def worktree_count(self) -> int:
         return git(self.root, "worktree", "list", "--porcelain").count("worktree ")
 
@@ -342,7 +615,7 @@ class GitFlowTest(unittest.TestCase):
                 self.assertEqual(self.worktree_count(), 1)
 
     def test_open_rejects_symlinked_directories_escaping_their_root(self) -> None:
-        outside = self.worktrees.parent / "outside"
+        outside = self.base / "outside"
         outside.mkdir()
         (self.root / ".eval-wt").symlink_to(outside)
         self.book_path.write_text(book_header(worktrees=".eval-wt"))
@@ -368,7 +641,7 @@ class GitFlowTest(unittest.TestCase):
         (self.root / "web" / "node_modules").mkdir(parents=True)
         self.book_path.write_text(BOOK_HEADER + "\n" + deps_decision(1, "web/node_modules") + "\n")
         self.flow("open", "WO-1")
-        outside = self.worktrees.parent / "outside"
+        outside = self.base / "outside"
         outside.mkdir()
         (outside / "node_modules").symlink_to(self.root / ".venv")
         worktree = self.worktree("WO-1")
@@ -386,8 +659,9 @@ class GitFlowTest(unittest.TestCase):
         self.assertTrue((outside / "node_modules").is_symlink())
 
     def test_open_and_land_refuse_a_symlink_at_the_worktree_path(self) -> None:
-        outside = self.worktrees.parent / "outside"
+        outside = self.base / "outside"
         outside.mkdir()
+        self.worktree("WO-1").parent.mkdir(parents=True)
         self.worktree("WO-1").symlink_to(outside)
         git(self.root, "branch", "flow/WO-1")
         refusal = f"error: worktree path {self.worktree('WO-1')} is a symlink\n"
@@ -407,7 +681,7 @@ class GitFlowTest(unittest.TestCase):
         self.assertEqual(git(self.root, "branch", "--list", "flow/WO-1"), "flow/WO-1")
 
     def test_open_refuses_an_existing_path_that_is_not_its_worktree(self) -> None:
-        self.worktree("WO-1").mkdir()
+        self.worktree("WO-1").mkdir(parents=True)
         git(self.root, "worktree", "add", "--quiet", "-b", "other", str(self.worktree("WO-2")))
         for work_order, plant in (("WO-1", "plain directory"), ("WO-2", "other branch worktree")):
             with self.subTest(plant):
@@ -826,7 +1100,7 @@ class GitFlowTest(unittest.TestCase):
         self.move_checkout_into(self.root.parent / COMPOSED_NAME)
         decomposed = str(self.planted_include()).replace(COMPOSED_NAME, DECOMPOSED_NAME)
 
-        with patch.object(tempfile, "tempdir", str(self.worktrees)):
+        with patch.object(tempfile, "tempdir", str(self.temp)):
             self.assert_refuses_the_checkout_include_spelled(decomposed)
 
     def test_outside_sandbox_refuses_an_include_it_cannot_inspect(self) -> None:
@@ -837,7 +1111,7 @@ class GitFlowTest(unittest.TestCase):
         locked.chmod(0)
         self.addCleanup(locked.chmod, 0o700)
 
-        with patch.object(tempfile, "tempdir", str(self.worktrees)):
+        with patch.object(tempfile, "tempdir", str(self.temp)):
             result = self.flow("land", "WO-1", OUTSIDE_SANDBOX)
 
         refusal = f"error: cannot check git config include {target}: Permission denied\n"

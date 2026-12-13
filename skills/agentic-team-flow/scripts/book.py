@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import accumulate
@@ -80,7 +82,7 @@ BOOK_HEADER_PATTERN = re.compile(
     re.MULTILINE,
 )
 BOOK_HEADER_SHAPE = "'Slug {slug} · Branch {branch} · …'"
-WORKTREE_ROOT = Path("/tmp")
+DEFAULT_WORKTREES = ".agent-docs/worktrees"
 PROJECT_PATTERN = re.compile(r"· Project (?P<path>\S+) · branch (?P<branch>\S+)")
 COMMITTING_ROLES = frozenset({"engineer", "tech-writer", "qa-verifier"})
 REQUIRED_FIELDS = {
@@ -106,6 +108,12 @@ HEADER_PATTERN = re.compile(
     r" · (?P<author>[a-z-]+)(?: → (?P<assignee>[a-z-]+))?"
     r" · (?P<title>\S.*)$"
 )
+DRAFT_HEADER_SHAPE = "'## WO-a · {author}[ → {assignee}] · {title}'"
+DRAFT_HEADER_PATTERN = re.compile(
+    r"^## (?P<label>(?P<kind>WO|Q|DEC|DONE)-[a-z])"
+    r" · (?P<rest>[a-z-]+(?: → [a-z-]+)? · \S.*)$"
+)
+DRAFT_LABEL_PATTERN = re.compile(r"\b(?:WO|Q|DEC|DONE)-[a-z]\b")
 FIELD_PATTERN = re.compile(r"^- (?P<key>[A-Z][a-z]*(?: [a-z]+)*): (?P<value>\S.*)$")
 ROLE_HEADING_PATTERN = re.compile(r"^## ([a-z-]+)$", re.MULTILINE)
 MARK_DIGEST_HEX_CHARS = 16
@@ -296,14 +304,14 @@ def build_matrix(rows: tuple[Handoff, ...], roles: frozenset[str]) -> Matrix:
 class BookHeader:
     slug: str
     branch: str
-    worktrees: str | None
+    worktrees: str
 
 
 def _find_header(text: str) -> BookHeader | None:
     match = BOOK_HEADER_PATTERN.search(text)
     if match is None:
         return None
-    return BookHeader(match["slug"], match["branch"], match["worktrees"])
+    return BookHeader(match["slug"], match["branch"], match["worktrees"] or DEFAULT_WORKTREES)
 
 
 def parse_header(text: str) -> BookHeader:
@@ -315,6 +323,10 @@ def parse_header(text: str) -> BookHeader:
 
 def worktree_name(slug: str, work_order: str) -> str:
     return f"cm-flow-{slug}-{work_order}-wt"
+
+
+def scratch_name(slug: str) -> str:
+    return f"cm-flow-{slug}-scratch"
 
 
 @dataclass(frozen=True)
@@ -767,9 +779,7 @@ def _ends_with(parts: tuple[str, ...], suffix: tuple[str, ...]) -> bool:
     return len(suffix) <= len(parts) and parts[len(parts) - len(suffix) :] == suffix
 
 
-def _in_worktree_root(parent: PurePosixPath, worktrees: str | None) -> bool:
-    if worktrees is None:
-        return parent == PurePosixPath(WORKTREE_ROOT)
+def _in_worktree_root(parent: PurePosixPath, worktrees: str) -> bool:
     root = PurePosixPath(worktrees)
     if root.is_absolute():
         return parent == root
@@ -906,7 +916,12 @@ def _standing_stop(stop_file: Path) -> Mark | None:
         raise UsageError(BAD_RUN_STOP) from error
 
 
-def _standing_stop_lines(stop_file: Path, text: str) -> list[str]:
+def _stop_file(book: Path) -> Path:
+    return book.parent / RUN_STOP_NAME
+
+
+def standing_stop_lines(book: Path, text: str) -> list[str]:
+    stop_file = _stop_file(book)
     mark = _standing_stop(stop_file)
     if mark is None:
         return []
@@ -1070,6 +1085,40 @@ def render_entry(
     return "\n".join((header, *(f"- {field}" for field in fields)))
 
 
+@dataclass(frozen=True)
+class NumberedDraft:
+    ids: tuple[str, ...]
+    text: str
+
+
+def _draft_header(line: str) -> re.Match[str]:
+    match = DRAFT_HEADER_PATTERN.match(line)
+    if match is None:
+        raise UsageError(f"draft header '{line}': want {DRAFT_HEADER_SHAPE}")
+    return match
+
+
+def number_draft(draft: str, entries: tuple[Entry, ...], now: datetime) -> NumberedDraft:
+    highest = _highest_numbers(entries)
+    ids: dict[str, str] = {}
+    lines: list[str] = []
+    for line in draft.strip().splitlines() or [""]:
+        if ids and not line.startswith(ENTRY_PREFIX):
+            lines.append(line)
+            continue
+        header = _draft_header(line)
+        label, kind = header["label"], header["kind"]
+        if label in ids:
+            raise UsageError(f"draft uses {label} twice")
+        highest[kind] += 1
+        ids[label] = f"{kind}-{highest[kind]}"
+        lines.append(f"{ENTRY_PREFIX}{label} · {now.strftime(TIME_FORMAT)} · {header['rest']}")
+    numbered = DRAFT_LABEL_PATTERN.sub(
+        lambda found: ids.get(found[0], found[0]), "\n".join(lines)
+    )
+    return NumberedDraft(tuple(ids.values()), numbered)
+
+
 def _separator_before_entry(text: str) -> str:
     if text.endswith("\n\n"):
         return ""
@@ -1154,10 +1203,13 @@ def load_roles(charters: str) -> frozenset[str]:
     return frozenset(ROLE_HEADING_PATTERN.findall(charters))
 
 
-def _load_matrix(roles: frozenset[str]) -> tuple[Matrix, list[str]]:
+def load_rules() -> tuple[frozenset[str], Matrix]:
+    roles = load_roles(ROLES_PATH.read_text(encoding="utf-8"))
     rows, problems = parse_handoffs(HANDOFFS_PATH.read_text(encoding="utf-8"))
     problems += handoff_problems(rows, roles)
-    return build_matrix(rows, roles), problems
+    if problems:
+        raise UsageError("\n".join(f"{HANDOFFS_NAME}: {problem}" for problem in problems))
+    return roles, build_matrix(rows, roles)
 
 
 def packet_problems(
@@ -1193,19 +1245,25 @@ def _packets_problems(flow_dir: Path, roles: frozenset[str]) -> list[str]:
     ]
 
 
-def _add(
-    args: argparse.Namespace, text: str, roles: frozenset[str], matrix: Matrix, now: datetime
-) -> int:
+def checked_addition(text: str, entries: str) -> tuple[str, list[str]]:
+    addition = _separator_before_entry(text) + entries + "\n"
+    return addition, check_book(text + addition, *load_rules(), None)
+
+
+def append_to_book(book: Path, addition: str) -> None:
+    with book.open("a", encoding="utf-8") as handle:
+        handle.write(addition)
+
+
+def _add(args: argparse.Namespace, text: str, now: datetime) -> int:
     number = _highest_numbers(parse_book(text).entries)[args.kind] + 1
     parties = (args.author, args.assignee)
     entry = render_entry(args.kind, number, now, parties, args.title, tuple(args.fields))
-    addition = _separator_before_entry(text) + entry + "\n"
-    problems = check_book(text + addition, roles, matrix, None)
+    addition, problems = checked_addition(text, entry)
     if problems:
         print("\n".join(problems))
         return EXIT_INVALID_BOOK
-    with args.book.open("a", encoding="utf-8") as book:
-        book.write(addition)
+    append_to_book(args.book, addition)
     print(f"{args.kind}-{number}")
     return EXIT_OK
 
@@ -1224,11 +1282,7 @@ def _append_directive(book: Path, source: str, answer: str, now: datetime) -> in
 
 
 def _show(text: str, entry_id: str, flow_dir: Path) -> int:
-    try:
-        shown, problems = show_entry(text, entry_id, flow_dir)
-    except UsageError as error:
-        print(error, file=sys.stderr)
-        return EXIT_USAGE
+    shown, problems = show_entry(text, entry_id, flow_dir)
     print("\n".join(shown + problems))
     return EXIT_INVALID_BOOK if problems else EXIT_OK
 
@@ -1267,39 +1321,44 @@ def local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+@contextmanager
+def locked(book: Path) -> Iterator[None]:
+    try:
+        handle = book.open("rb")
+    except FileNotFoundError as error:
+        raise UsageError(f"book not found: {book}") from error
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def main(argv: list[str], now: Callable[[], datetime] = local_now) -> int:
     args = _parser().parse_args(argv)
     try:
-        text = args.book.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        print(f"book not found: {args.book}", file=sys.stderr)
+        with locked(args.book):
+            return _run(args, args.book.read_text(encoding="utf-8"), now)
+    except UsageError as error:
+        print(error, file=sys.stderr)
         return EXIT_USAGE
+
+
+def _run(args: argparse.Namespace, text: str, now: Callable[[], datetime]) -> int:
     if args.command == "ids":
         print(next_ids(parse_book(text).entries))
         return EXIT_OK
     if args.command == "directive":
         return _append_directive(args.book, args.source, args.answer, now())
-    stop_file = args.book.parent / RUN_STOP_NAME
-    try:
-        since = None if args.since is None else parse_mark(args.since)
-        stop_mark = _stop_mark(since, args.stop)
-        if stop_mark is not None and (run_lines := run_problems(text, stop_mark)):
-            return _stop_run(stop_file, stop_mark, run_lines)
-        stop_lines = _standing_stop_lines(stop_file, text)
-    except UsageError as error:
-        print(error, file=sys.stderr)
-        return EXIT_USAGE
+    since = None if args.since is None else parse_mark(args.since)
+    stop_mark = _stop_mark(since, args.stop)
+    if stop_mark is not None and (run_lines := run_problems(text, stop_mark)):
+        return _stop_run(_stop_file(args.book), stop_mark, run_lines)
+    stop_lines = standing_stop_lines(args.book, text)
     if stop_lines:
         print("\n".join(stop_lines))
         return EXIT_INVALID_BOOK
-    roles = load_roles(ROLES_PATH.read_text(encoding="utf-8"))
-    matrix, matrix_problems = _load_matrix(roles)
-    if matrix_problems:
-        defects = (f"{HANDOFFS_NAME}: {problem}" for problem in matrix_problems)
-        print("\n".join(defects), file=sys.stderr)
-        return EXIT_USAGE
     if args.command == "add":
-        return _add(args, text, roles, matrix, now())
+        return _add(args, text, now())
+    roles, matrix = load_rules()
     problems = check_book(text, roles, matrix, since)
     if args.command == "check":
         problems += _packets_problems(args.book.parent, roles)
