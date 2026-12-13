@@ -4,6 +4,7 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 
 ## Requirements
 
+- macOS or Linux. The flow's scripts do not start on native Windows.
 - Python 3.11 or newer as `python3`, on every host. The flow runs `book.py`, `flow.py` and `stack.py` with it, and Codex and OpenCode also run the installer with it. The Python that ships with macOS is older; check with `python3 --version`.
 - git. Engineers build each task in its own worktree, and the git manager lands it.
 
@@ -86,4 +87,4 @@ python3 hosts/host_install.py opencode --uninstall
 - The flow runs without the Claude Code workflow tool. The dispatcher follows the loop written in the skill instead and runs at most three agents at once.
 - The `Model:` line of a work order has no effect. Every agent runs on the model your host configuration sets.
 
-I tested Codex 0.154.0 and OpenCode v2.2.5 on macOS only, driving them with a scripted model, so this shows the installation and the flow mechanics work but says nothing about how a real model behaves there. The agent permissions allow the scratch path `/private/tmp/cm-flow-*`, which exists only on macOS, so Linux and Windows are untested.
+I tested Codex 0.154.0 and OpenCode v2.2.5 on macOS only, driving them with a scripted model, so this shows the installation and the flow mechanics work but says nothing about how a real model behaves there. Linux is untested.

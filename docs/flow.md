@@ -27,6 +27,8 @@ Everything the flow knows is in that directory, not in the conversation. After a
 
 When the request spans several milestones, `prd.md`, `technical-design.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
 
+Each task is built in its own git worktree in `.agent-docs/worktrees/`, and the agents keep their scratch files there. A `.gitignore` in that folder keeps it out of git in your checkout. At the end of each milestone and of the flow, the git manager removes the flow's scratch files and the worktree and branch of every task that landed. A task whose work did not land keeps its worktree and branch, and you are asked what to do with them.
+
 ## Phases
 
 | Phase | What happens |
@@ -84,4 +86,4 @@ You can call one role for a single review, design or change without a flow. The 
 
 ## The book
 
-Agents and the dispatcher change `book.md` only through `skills/agentic-team-flow/scripts/book.py`, which validates the whole book before every write. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+Agents and the dispatcher add to `book.md` only through `book.py` and `flow.py` in `skills/agentic-team-flow/scripts/`. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
