@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (2026-12-13)
+
+- Breaking: worktrees and agent scratch files are in `.agent-docs/worktrees/` inside the project instead of `/tmp`, so agents never work outside the project folder. A flow started on 0.1.0 keeps its worktrees in `/tmp`: finish it before you update. [How the flow works](docs/flow.md#start-and-resume) shows where everything lives.
+- At the end of each milestone and of the flow, the git manager removes the flow's scratch files and the worktrees and branches of landed tasks with `flow.py clean <book>`. Work that did not land stays, and you are asked about it.
+- Agents that finish at the same time no longer take the same entry number in `book.md`, which stopped the run with `expected DONE-n`. They add entries with `flow.py append <book> <draft>`, which sets the numbers and opens the worktrees the entries name. See [The book](docs/flow.md#the-book).
+- Breaking: the flow needs macOS or Linux. `book.py` and `flow.py` do not start on native Windows, because the lock on `book.md` uses Python's `fcntl` module. See [Requirements](docs/install.md#requirements).
+- OpenCode agents no longer get access to `/private/tmp/cm-flow-*`.
+
 ## 0.1.0 (2026-12-11)
 
 - The `agentic-team-flow` skill takes a request through research, requirements, design, plan, build with QA per task, audit and handover. All state is in one `book.md`, and you approve at the design and handover gates.
