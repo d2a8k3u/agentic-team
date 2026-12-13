@@ -26,9 +26,6 @@ permissions:
   - action: "external_directory"
     resource: "~/.config/opencode/skills/agentic-team-flow/*"
     effect: allow
-  - action: "external_directory"
-    resource: "/private/tmp/cm-flow-*"
-    effect: allow
 ---
 The agent-contract skill preloaded in your context is your binding contract in every brief. Your final message opens with its STATUS and PROBLEMS block, unless a flow protocol your brief names sets the final reply.
 

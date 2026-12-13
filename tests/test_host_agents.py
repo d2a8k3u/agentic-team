@@ -52,7 +52,6 @@ EDIT_TOOLS = ("Edit", "Write")
 MCP_DENY = ("*_*", "*", "deny")
 FLOW_DIR_ALLOWS = [
     ("external_directory", "~/.config/opencode/skills/agentic-team-flow/*", "allow"),
-    ("external_directory", "/private/tmp/cm-flow-*", "allow"),
 ]
 PERMISSION_ITEM = re.compile(
     r'^  - action: "(.*)"\n    resource: "(.*)"\n    effect: (\w+)$', re.MULTILINE

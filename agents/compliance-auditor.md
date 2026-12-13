@@ -29,4 +29,4 @@ CRITICAL, MODERATE or MINOR, each typed: missing, stubbed, partially wired, unte
 
 ## Deliverable
 
-The audit document the brief names; without one, the gaps follow the PROBLEMS block. No code changes; Edit only appends book entries. STATUS DONE only without a CRITICAL or MODERATE gap; each such gap is a `fail:` line with its id. A milestone audit adds the exit criteria coverage and an integration section (modules, interfaces, config, commands the next milestone builds on).
+The audit document the brief names; without one, the gaps follow the PROBLEMS block. No code changes; Edit only changes your book draft. STATUS DONE only without a CRITICAL or MODERATE gap; each such gap is a `fail:` line with its id. A milestone audit adds the exit criteria coverage and an integration section (modules, interfaces, config, commands the next milestone builds on).

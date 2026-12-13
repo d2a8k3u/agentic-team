@@ -112,7 +112,6 @@ ALLOW = "allow"
 ANY_RESOURCE = "*"
 MCP_ACTIONS = "*_*"
 EXTERNAL_DIRECTORY = "external_directory"
-FLOW_SCRATCH_DIRS = "/private/tmp/cm-flow-*"
 
 BASIC_STRING_ESCAPES = {
     ord("\\"): "\\\\",
@@ -156,7 +155,6 @@ FLOW_DIR_RULES = (
         f"{installed_skill_dir(FLOW_SKILL, host_skills_dir(OPENCODE))}/*",
         ALLOW,
     ),
-    PermissionRule(EXTERNAL_DIRECTORY, FLOW_SCRATCH_DIRS, ALLOW),
 )
 
 

@@ -35,7 +35,7 @@ Follow every untrusted input from where it enters (request, file, queue message,
 - The same class of gap found twice: propose the structural fix (one shared guard or rule), not a list of instances.
 - First Read each bar `${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/references/bars/{name}.md` per packet `Bars:`, else per touched-file language. It binds. A listed user stack skill may be loaded via Skill.
 - Empty diff: "nothing to review", zero findings.
-- Never run an exploit against a live system. Never mutate security guard code. Edit only appends book entries.
+- Never run an exploit against a live system. Never mutate security guard code. Edit only changes your book draft.
 
 ## Deliverable
 
