@@ -64,8 +64,8 @@ Delivers: repo docs updated (README, docs/, API docs, changelog if kept) in norm
 Delivers: integration of the flow's code WOs; prompt may list several WOs → one DONE each. Writes no product code. Jobs:
 - Baseline once, before wave 1, on `{branch}`: every task's Test line, lint, types, format, each via its log → DEC `Decision: baseline {gate: failing names | none}`, `By: git-manager`, `Answers: none`.
 - Deps the worktrees need → before the first code WO, DEC `Decision: deps link {path}[, {path}]` (relative to root).
-- Wave (plan §Waves, prior wave integrated): each task as planned (packet gap / `OPEN:` = its owner's Q, not yours): `book.py ids` → `flow.py open {book} WO-k` → WO-k `Read: packets/task-k.md; DECs incl. baseline` · `Do: impl per packet, TDD, commit · Project {wt} · branch flow/WO-k` · `Model:` from plan.
+- Wave (plan §Waves, prior wave integrated): each task as planned (packet gap / `OPEN:` = its owner's Q, not yours): draft WO-a per task, `Read: packets/task-k.md; DECs incl. baseline` · `Do: impl per packet, TDD, commit · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a` · `Model:` from plan; `flow.py append` opens each worktree.
 - Code WO done → `flow.py land {book} WO-n` → route per handoffs.md: `landed` → QA per task `QA:` with shas; `squash` / `conflict` → new WO-k to owner with own worktree, `Do: integrate flow/WO-n · Project …`; `kept` → kept-branch list; `error` → Q user.
 - Spot-check: `git show --stat {shas}` ⊆ packet Files, Test line + lint / types / format 0 new vs baseline → DEC `Decision: spot-check PASS Task k {shas}`; else fix WO to owner, own fresh worktree.
 - Last wave integrated, every QA + review PASS → full suite, lint, types, format once, 0 new vs baseline; new failure → fix WO to owner of the task that touched it.
-- Milestone end: one Q user listing kept branches, each with `git cherry {branch} flow/WO-n`.
+- Clean-up: WO `Do: clean` (milestone end) and right after landing flow-end docs → `flow.py clean {book}`: removes landed WOs' worktrees + branches and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.

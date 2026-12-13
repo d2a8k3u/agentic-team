@@ -18,7 +18,7 @@ Every agent. Read once, fully, before work.
 - Project: WO `Do:` names `· Project {path} · branch flow/WO-n` → that worktree = your Project: code, tests, commits there; book + flow docs at main paths. Each Bash cmd `cd {root} && …`. `?? …/node_modules` = shared deps link: never add; install / upgrade deps → Q.
 - Squash = last git step before DONE in a worktree: `git reset --soft $(git merge-base HEAD {base})`, then `git commit -m "{type}({scope}): {summary}"` → WO = one commit, one Conventional Commits subject, no body / trailer; beats global thematic split. Migration → `git restore --staged {paths}` first, commit it alone, last. DONE Evidence shas = these; git-manager integrates.
 - Integrate WO (`Do: integrate flow/WO-j`): own worktree, `git cherry-pick {branch}..flow/WO-j`, resolve, squash → 1 commit. No rebase, no merge.
-- Scratch only `/tmp/cm-flow-{WO-n}*` here, never `~` / `$HOME`. Leave scratch in place; never plan / ask to `rm` it. Probes, servers, installs, network → `timeout 60 …`; nothing that can wait forever.
+- Scratch only in main checkout's `.agent-docs/worktrees/cm-flow-{slug}-scratch/` (`{slug}` = `Slug` in `grep -m1 '^Slug ' {book}`, not book's dir name; git-ignored), never in a worktree, `/tmp`, `~` / `$HOME`. Leave scratch in place; never plan / ask to `rm` it: git-manager's `flow.py clean` removes it. Probes, servers, installs, network → `timeout 60 …`; nothing that can wait forever.
 - No secrets, credentials, personal data in book, docs, fixtures. People by ID.
 - Scope = your item. Finding outside it (bug, debt, tooling, refactor) → DONE `Out of scope:`, never WO or Q. Work another role owns → §Routing; new scope → Q user. No silent widening.
 - Defect in approved doc (wrong AC cmd, stale TD fact) → fix WO, not a note: all fixes of one item → one WO to doc owner, `Model: sonnet`. Pure amendment lines → no own WO: into `Do:` of your next handoff WO, its agent applies them first.
@@ -53,9 +53,9 @@ Read Q + only what the answer needs.
 ## Finish
 
 0. Work + checks finished, every process you started dead. Book entries last, then `check`, then reply. Nothing runs after.
-1. `python3 {skill}/scripts/book.py ids {book}` → next free ids (e.g. `WO-8 Q-2 DEC-4 DONE-6`); `date '+%Y-%m-%d %H:%M'`; `tail -2 {book}` → Edit anchor.
-2. Append DONE (`Closes:` your WO), then the WOs its `Next:` names (Routing). Questions and consult DECs number the same way.
-3. `python3 {skill}/scripts/book.py check {book} --since {mark}` → must print `ok`. Fix own entries until it does. `expected X-n` on own entry = parallel agent appended first → renumber own entries to the ids `ids` prints now.
+1. Write draft `{scratch}/{your WO-n or Q-n}.md` (scratch: §Rules): DONE (`Closes:` your WO), then the WOs its `Next:` names (Routing). Questions, consult DECs → same way. Draft header `## {KIND}-{letter} · {author}[ → {assignee}] · {title}`: letter = label, used wherever the draft names that entry (`Next: WO-a`, `flow/WO-a`). No number, no time: script sets both.
+2. `python3 {skill}/scripts/flow.py append {book} {draft}` → prints ids = written. Problem lines → nothing written: fix draft, rerun. Never edit `book.md` yourself; only exception: prompt says `Fix book`.
+3. `python3 {skill}/scripts/book.py check {book} --since {mark}` → must print `ok`.
 4. Reply exactly one line: `{WO-n} done → {WO-m | none}`. Nothing else — book holds the rest. Side finding (tooling, env, repo config slowing future work) → DONE `Out of scope:`, never an extra reply line.
 
 ## Routing
@@ -73,9 +73,9 @@ Milestones: research.md, handover.md single; prd-M{k} ← roadmap §M{k} + compl
 ## Formats
 
 Header: `## {KIND}-{n} · {YYYY-MM-DD HH:MM} · {author}[ → {assignee}] · {title}`
-- n, time per §Finish 1. Author = your role. Assignee (role or `user`) only on WO, Q.
+- n, time: set by `flow.py append` (§Finish). Author = your role. Assignee (role or `user`) only on WO, Q.
 - Body: `- Key: value` lines only. Caps: WO 4 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars.
-- Append-only (never edit / delete entries): Edit anchored on file's last line.
+- Append-only: never edit / delete entries.
 
 | Kind | Required | Optional |
 |---|---|---|
@@ -91,7 +91,7 @@ Evidence = path:line · `cmd` → numbers · sha · RED reason · mutation (line
 ```markdown
 ## WO-1 · 2026-10-02 09:10 · git-manager → engineer · Task 2: export endpoint
 - Read: packets/task-2.md; DECs incl. baseline
-- Do: impl per packet, TDD, commit · Project /tmp/cm-flow-export-WO-1-wt · branch flow/WO-1
+- Do: impl per packet, TDD, commit · Project /repo/.agent-docs/worktrees/cm-flow-export-WO-1-wt · branch flow/WO-1
 - Done when: packet Test line green, lint / types 0 new
 
 ## Q-1 · 2026-10-02 09:40 · engineer → cto · Export rate limit key

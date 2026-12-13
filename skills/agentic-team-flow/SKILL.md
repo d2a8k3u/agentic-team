@@ -66,9 +66,11 @@ user can set it; skill frontmatter `effort` lasts one turn).
 ## Intake
 
 1. `git branch --show-current`, `git rev-parse --short HEAD`.
-2. Create the directory, `brief.md` (template `references/documents.md`), and
+2. Create the directory, `brief.md` (template `references/documents.md`),
    `book.md` with the header `# Book — {task}` and
-   `Slug {slug} · Branch {branch} · Base {sha} · Started {date}`.
+   `Slug {slug} · Branch {branch} · Base {sha} · Started {date}`, and
+   `.agent-docs/worktrees/.gitignore` holding `*` unless it exists: worktrees
+   and agent scratch live there, out of git.
 3. Add WO-1 with `book.py add`, fields as below:
    ```
    ## WO-1 · {time} · dispatcher → researcher · Research {task}
