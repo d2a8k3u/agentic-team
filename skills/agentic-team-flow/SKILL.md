@@ -67,7 +67,10 @@ user can set it; skill frontmatter `effort` lasts one turn).
 
 ## Intake
 
-1. `git branch --show-current`, `git rev-parse --short HEAD`.
+1. `git branch --show-current`, `git rev-parse --short HEAD`. Not a git
+   repository, but its subfolders are → per-repo flow: AskUserQuestion for
+   the branch every changed repo gets (Recommend `feat/{slug}`), `{sha}` =
+   `per repo`.
 2. Create the directory, `brief.md` (template `references/documents.md`),
    `book.md` with the header `# Book — {task}` and
    `Slug {slug} · Branch {branch} · Base {sha} · Started {date}`, and

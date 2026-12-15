@@ -40,7 +40,7 @@ M0 → M1 → …
 # Plan — {task}
 ## Summary
 ## Tasks
-- Task {n}: {title} · Owner {role} · Model sonnet | opus | fable · Lenses {roles | none} · Risk normal | high ({why}) · QA own | spot-check | batch B{k} · packets/task-{n}.md
+- Task {n}: {title} · Owner {role}[ · Repo {name}] · Model sonnet | opus | fable · Lenses {roles | none} · Risk normal | high ({why}) · QA own | spot-check | batch B{k} · packets/task-{n}.md
 ## Coverage (FR / NFR / TD component → Task n)
 ## Waves
 W1: Task 1 ∥ Task 2 → W2: Task 3 → …   (each wave starts after the previous one is integrated)
@@ -129,6 +129,7 @@ Branch {branch} · Commits {base}..{head}
 ## Problem (the user's words)
 ## Current code (verified facts: path:line, signatures, fields, relations, counts; patterns, versions, architecture notes)
 ## Stack (carried from slice code)
+## Repositories (per-repo book: name · what changes · why)
 ## External findings (claim · URL · slice · what it means for this codebase)
 ## Approaches (A, B, …: description, pros, cons, trade-offs)
 ## Recommendation (which and why)

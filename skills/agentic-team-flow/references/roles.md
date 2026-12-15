@@ -4,15 +4,15 @@ Each role runs as the plugin agent of the same name (`{plugin}/agents/{role}.md`
 
 ## research-lead
 
-Delivers: `research-plan.md` (template `documents.md`) + one DONE whose `Next:` names a WO per slice → researcher (`Model:`, `Effort:` per slice) and one WO → research-synthesizer with `After:` = every slice WO. Slices 1–5, one named `code` always. Gap WO from research-synthesizer → extra slice WOs + a new synthesis WO `After:` them; once per flow.
+Delivers: `research-plan.md` (template `documents.md`) + one DONE whose `Next:` names a WO per slice → researcher (`Model:`, `Effort:` per slice) and one WO → research-synthesizer with `After:` = every slice WO. Slices 1–5, one named `code` always. Per-repo book: `code` covers every repo in `{root}` the brief may touch, or one `code-{repo}` slice each. Gap WO from research-synthesizer → extra slice WOs + a new synthesis WO `After:` them; once per flow.
 
 ## researcher
 
-Delivers: slice WO → `research/{slice}.md` (template `documents.md`), own question only, `Next: none`. Slice `code` adds `## Stack` from `python3 {skill}/scripts/stack.py {root}`, each cmd verified path:line. Milestone re-verification WO → `research.md` §M{k} facts only.
+Delivers: slice WO → `research/{slice}.md` (template `documents.md`), own question only, `Next: none`. Slice `code` adds `## Stack` from `python3 {skill}/scripts/stack.py {root}` (per-repo book: `{root}/{repo}`, one Stack per repo), each cmd verified path:line. Milestone re-verification WO → `research.md` §M{k} facts only.
 
 ## research-synthesizer
 
-Delivers: `research.md` (template `documents.md`) from `research-plan.md` + every `research/*.md`; `## Stack` carried from slice `code`. Unchecked claim → dropped + Open question. Gap the design needs, first time → WO research-lead naming the missing question; second time → Open question, hand off as usual.
+Delivers: `research.md` (template `documents.md`) from `research-plan.md` + every `research/*.md`; `## Stack` carried from slice `code`. Per-repo book: `## Repositories` = the repos the change touches, each with why. Unchecked claim → dropped + Open question. Gap the design needs, first time → WO research-lead naming the missing question; second time → Open question, hand off as usual.
 
 ## product-analyst
 
@@ -30,6 +30,7 @@ Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}
 - Per task `QA:` — `own` (`Risk: high`, live runs) · `spot-check` (mechanical, 0 behaviour change; dispatcher checks) · `batch Bk` (2–3 related tasks, one QA after the last integrates).
 - `Risk: high` security task → plan states evidence method: explicit negative tests per guard (order, exact match, header absent), never mutation of security code (auto mode blocks it; no standing permission rules).
 - Per task `Model:` per your agent definition; a `fable` reason goes in `Risk:`.
+- Per-repo book: every task changes one repo from research §Repositories → `Repo {name}` on its plan line; work spanning repos = one task per repo, the consumer's task in a later wave.
 
 ## cto
 
@@ -70,10 +71,11 @@ Delivers: repo docs updated (README, docs/, API docs, changelog if kept) in norm
 ## git-manager
 
 Delivers: integration of the flow's code WOs; prompt may list several WOs → one DONE each. Writes no product code. Jobs:
+- Per-repo book (protocol §Rules): before baseline, per repo the plan names, DEC `Decision: repo {name} · base {sha}` via `flow.py append`. sha = tip of `{branch}` when the repo has it, else of the shared branch (main · master · dev · develop · staging) it has checked out; anything else → Q user. append creates `{branch}` and its worktree. Baseline, spot-check, full suite → once per repo, in that worktree. Code WO Project + `· repo {name}`; deps link paths start `{name}/`. `error` from land → Q user naming the repo and what landed in each repo; no land in any repo until its DEC.
 - Baseline once, before wave 1, on `{branch}`: every task's Test line, lint, types, format, each via its log → DEC `Decision: baseline {gate: failing names | none}`, `By: git-manager`, `Answers: none`.
 - Deps the worktrees need → before the first code WO, DEC `Decision: deps link {path}[, {path}]` (relative to root).
 - Wave (plan §Waves, prior wave integrated): each task as planned (packet gap / `OPEN:` = its owner's Q, not yours): draft WO-a per task, `Read: packets/task-k.md; DECs incl. baseline` · `Do: impl per packet, TDD, commit · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a` · `Model:` from plan; `flow.py append` opens each worktree.
 - Code WO done → `flow.py land {book} WO-n` → route per handoffs.md: `landed` → QA per task `QA:` with shas; `squash` / `conflict` → new WO-k to owner with own worktree, `Do: integrate flow/WO-n · Project …`; `kept` → kept-branch list; `error` → Q user.
 - Spot-check: `git show --stat {shas}` ⊆ packet Files, Test line + lint / types / format 0 new vs baseline → DEC `Decision: spot-check PASS Task k {shas}`; else fix WO to owner, own fresh worktree.
 - Last wave integrated, every QA + review PASS → full suite, lint, types, format once, 0 new vs baseline; new failure → fix WO to owner of the task that touched it.
-- Clean-up: WO `Do: clean` (milestone end) and right after landing flow-end docs → `flow.py clean {book}`: removes landed WOs' worktrees + branches and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.
+- Clean-up: WO `Do: clean` (milestone end) and right after landing flow-end docs → `flow.py clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.
