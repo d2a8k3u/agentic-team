@@ -2,9 +2,17 @@
 
 Each role runs as the plugin agent of the same name (`{plugin}/agents/{role}.md`): its definition holds the expertise + quality bar. Charter here = only what the team flow adds. Read only your section. Protocol + charter beat agent-contract where they differ. User's global rules beat any charter line.
 
+## research-lead
+
+Delivers: `research-plan.md` (template `documents.md`) + one DONE whose `Next:` names a WO per slice → researcher (`Model:`, `Effort:` per slice) and one WO → research-synthesizer with `After:` = every slice WO. Slices 1–5, one named `code` always. Gap WO from research-synthesizer → extra slice WOs + a new synthesis WO `After:` them; once per flow.
+
 ## researcher
 
-Delivers: `research.md` (template `documents.md`) incl. `## Stack` from `python3 {skill}/scripts/stack.py {root}`, each cmd verified path:line. Milestone re-verification WO → `research.md` §M{k} facts only.
+Delivers: slice WO → `research/{slice}.md` (template `documents.md`), own question only, `Next: none`. Slice `code` adds `## Stack` from `python3 {skill}/scripts/stack.py {root}`, each cmd verified path:line. Milestone re-verification WO → `research.md` §M{k} facts only.
+
+## research-synthesizer
+
+Delivers: `research.md` (template `documents.md`) from `research-plan.md` + every `research/*.md`; `## Stack` carried from slice `code`. Unchecked claim → dropped + Open question. Gap the design needs, first time → WO research-lead naming the missing question; second time → Open question, hand off as usual.
 
 ## product-analyst
 

@@ -5,7 +5,7 @@ export const meta = {
   whenToUse: 'Only when the agentic-team-flow skill launches it with the args that skill builds. A request to start or resume a team flow loads that skill first, never this.',
 }
 
-const MAX_RUNNING = 3
+const MAX_RUNNING = 5
 const MAX_GIT_MANAGER = 1
 const MAX_AGENTS = 200
 const MAX_CALLS_PER_ID = 2
@@ -22,7 +22,7 @@ const EMPTY_NEXT = '(no lines)'
 const ARG_KEYS = ['book', 'root', 'branch', 'skill', 'next']
 
 const MARK = /^mark (\d+):([0-9a-f]{16})$/
-const LINE = /^(WO|Q)-(\d+) → ([a-z-]+) · (.+?)(?: · model (sonnet|opus|fable))?(?: · resume: (.+))?$/
+const LINE = /^(WO|Q)-(\d+) → ([a-z-]+) · (.+?)(?: · model (sonnet|opus|fable))?(?: · effort (low|medium|high|xhigh|max))?(?: · resume: (.+))?$/
 const RESUME = /^Q-\d+ answered by DEC-\d+(, Q-\d+ answered by DEC-\d+)*$/
 const REPLY = /^(WO-\d+ done → (WO-\d+(, WO-\d+)*|none)|WO-\d+ QUESTION Q-\d+(, Q-\d+)*|Q-\d+ (answered DEC|escalated Q)-\d+)$/
 const REPLY_ID = /^(?:WO|Q)-\d+/
@@ -59,9 +59,15 @@ const failure = error => ({ failed: clipped(error) })
 function parseLine(line) {
   const match = LINE.exec(line)
   if (match === null) return null
-  const [, kind, number, role, , model, resume] = match
+  const [, kind, number, role, , model, effort, resume] = match
   if (resume !== undefined && !RESUME.test(resume)) return null
-  return { id: `${kind}-${number}`, role, model: model ?? null, resume: resume ?? null }
+  return {
+    id: `${kind}-${number}`,
+    role,
+    model: model ?? null,
+    effort: effort ?? null,
+    resume: resume ?? null,
+  }
 }
 
 function parseNext(text) {
@@ -149,12 +155,14 @@ function promptFor(batch, run, unfinished) {
 
 function optionsFor(batch) {
   const model = batch.items.map(item => item.model).find(Boolean)
+  const effort = batch.items.map(item => item.effort).find(Boolean)
   return {
     agentType: AGENT_NAMESPACE + batch.role,
     schema: RESULT,
     label: `${batch.role} ${idsOf(batch).join(', ')}`,
     phase: PHASE,
     ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
     stallMs: STALL_MS,
   }
 }

@@ -31,7 +31,7 @@ Every agent. Read once, fully, before work.
 
 - Book, `.agent-docs` docs, replies → caveman ultra: fragments, no articles / filler / hedging, arrows, abbrevs. Exact always: paths, path:line, cmds, numbers, shas, quoted errors.
 - Normal prose → code, tests, commit messages, repo docs.
-- Flow doc starts with `## Summary` ≤10 lines of ≤200 chars; gate shows only that → one line per unit (milestone, story, task) + key choices + risks. Caps (lines): research, prd, plan 150 · TD 300 · packet 120 · handover 60. Point to code, don't copy. Templates: `documents.md`.
+- Flow doc starts with `## Summary` ≤10 lines of ≤200 chars; gate shows only that → one line per unit (milestone, story, task) + key choices + risks. Caps (lines): research-plan 60 · research slice 120 · research, prd, plan 150 · TD 300 · packet 120 · handover 60. Point to code, don't copy. Templates: `documents.md`.
 
 ## Questions
 
@@ -68,18 +68,18 @@ Gate WO (`→ user`): `Read:` = doc paths (Summaries shown to user) + ids of thi
 
 Verification WO (QA, review, audit) `Read:` = plan §task(s), TD §, shas; never your claims. Batch WO (2–3 tasks) → one DONE, verdict per task + AC.
 
-Milestones: research.md, handover.md single; prd-M{k} ← roadmap §M{k} + compliance-audit-M{k-1} §Integration points; §M{k} ≤3 stories, no UI → architect: prd-M{k} + TD-M{k} in one WO; design gate M{k+1} `Read:` + compliance-audit-M{k}.
+Milestones: research-plan.md, research/, research.md, handover.md single; prd-M{k} ← roadmap §M{k} + compliance-audit-M{k-1} §Integration points; §M{k} ≤3 stories, no UI → architect: prd-M{k} + TD-M{k} in one WO; design gate M{k+1} `Read:` + compliance-audit-M{k}.
 
 ## Formats
 
 Header: `## {KIND}-{n} · {YYYY-MM-DD HH:MM} · {author}[ → {assignee}] · {title}`
 - n, time: set by `flow.py append` (§Finish). Author = your role. Assignee (role or `user`) only on WO, Q.
-- Body: `- Key: value` lines only. Caps: WO 4 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars.
+- Body: `- Key: value` lines only. Caps: WO 6 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars.
 - Append-only: never edit / delete entries.
 
 | Kind | Required | Optional |
 |---|---|---|
-| WO | Read, Do, Done when | Model (`sonnet` / `opus` / `fable`) |
+| WO | Read, Do, Done when | Model (`sonnet` / `opus` / `fable`) · Effort (`low` / `medium` / `high` / `xhigh` / `max`) · After (earlier WO ids: `next` holds this WO until all are closed) |
 | Q | Blocks (WO id), Ask, Options, Recommend | — |
 | DEC | Decision, Why, By (`user` / role), Answers (Q id / `none`; WO id only in dispatcher DEC = closes it) | — |
 | DONE | Closes (WO id), Result, Evidence, Next (WO ids / `none`) | Out of scope (path:line + finding, `;`-separated, ≤3) · extra Evidence line |
