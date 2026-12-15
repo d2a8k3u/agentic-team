@@ -119,8 +119,8 @@ def git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def init_repository(path: Path) -> None:
-    git(path, "init", "--quiet", "--initial-branch", FLOW_BRANCH)
+def init_repository(path: Path, branch: str = FLOW_BRANCH) -> None:
+    git(path, "init", "--quiet", "--initial-branch", branch)
     git(path, "config", "user.name", "Test")
     git(path, "config", "user.email", "test@example.com")
     git(path, "config", "commit.gpgsign", "false")
@@ -1132,6 +1132,237 @@ class GitFlowTest(unittest.TestCase):
 
         self.assertEqual(rejected.exception.code, 2)
         self.assertFalse(self.worktree("WO-1").exists())
+
+
+PER_REPO_HEADER = (
+    f"# Book — export\n\nSlug {SLUG} · Branch {FLOW_BRANCH} · Base per repo · Started 2026-10-01\n"
+)
+REPO_BASE_BRANCH = "develop"
+REPO_NAMES = ("back-end", "web")
+
+
+def repo_join_draft(name: str, base: str) -> str:
+    return (
+        f"## DEC-a · git-manager · Join {name}\n"
+        f"- Decision: repo {name} · base {base}\n"
+        "- Why: plan changes it\n"
+        "- By: git-manager\n"
+        "- Answers: none\n"
+    )
+
+
+class MultiRepoFlowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+        self.workspace = self.base / "product"
+        self.base_shas = {}
+        for name in REPO_NAMES:
+            repository = self.workspace / name
+            repository.mkdir(parents=True)
+            init_repository(repository, REPO_BASE_BRANCH)
+            self.base_shas[name] = self.commit(repository, "app/core.py", "ON = 1\n", "feat: base")
+        flow_dir = self.workspace / ".agent-docs" / SLUG
+        flow_dir.mkdir(parents=True)
+        self.book_path = flow_dir / "book.md"
+        self.book_path.write_text(PER_REPO_HEADER + "\n" + BASELINE_WORK_ORDER + "\n")
+
+    def commit(self, cwd: Path, path: str, content: str, message: str) -> str:
+        target = cwd / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        git(cwd, "add", path)
+        git(cwd, "commit", "--quiet", "-m", message)
+        return git(cwd, "rev-parse", "--short", "HEAD")
+
+    def flow(self, command: str, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with chdir(self.workspace), redirect_stdout(out), redirect_stderr(err):
+            code = main([command, str(self.book_path), *args], now=lambda: FIXED_NOW)
+        return code, out.getvalue(), err.getvalue()
+
+    def append(self, draft: str) -> tuple[int, str, str]:
+        draft_path = self.base / "draft.md"
+        draft_path.write_text(draft)
+        return self.flow("append", str(draft_path))
+
+    def repository(self, name: str) -> Path:
+        return self.workspace / name
+
+    def integration(self, name: str) -> Path:
+        worktrees = self.workspace.resolve() / ".agent-docs" / "worktrees"
+        return worktrees / f"cm-flow-{SLUG}-repo-{name}-wt"
+
+    def test_join_creates_the_ticket_branch_at_the_base_and_its_integration_worktree(self) -> None:
+        result = self.append(repo_join_draft("back-end", self.base_shas["back-end"]))
+
+        integration = self.integration("back-end")
+        self.assertEqual(result, (0, "DEC-1\n", ""))
+        self.assertEqual(git(integration, "rev-parse", "--abbrev-ref", "HEAD"), FLOW_BRANCH)
+        self.assertEqual(git(integration, "rev-parse", "--short", "HEAD"), self.base_shas["back-end"])
+        back_end = self.repository("back-end")
+        self.assertEqual(git(back_end, "rev-parse", "--abbrev-ref", "HEAD"), REPO_BASE_BRANCH)
+        self.assertEqual(git(self.repository("web"), "branch", "--list", FLOW_BRANCH), "")
+
+    def test_join_refuses_what_would_put_the_ticket_branch_on_a_wrong_base(self) -> None:
+        web, back_end = self.repository("web"), self.repository("back-end")
+        git(web, "switch", "--quiet", "-c", "feat/other")
+        unshared = self.commit(web, "app/other.py", "ON = 1\n", "feat: other")
+        git(back_end, "branch", FLOW_BRANCH)
+        moved = self.commit(back_end, "app/next.py", "ON = 1\n", "feat: next")
+        workspace = self.workspace.resolve()
+        cases = (
+            ("no repository", "api", "abc1234", f"repo api is not a repository in {workspace}"),
+            ("no commit id", "web", "--all", "base --all of web is not a commit id"),
+            ("unshared base", "web", unshared, f"base {unshared} of web is not a shared branch tip"),
+            (
+                "ticket branch elsewhere",
+                "back-end",
+                moved,
+                f"{FLOW_BRANCH} in back-end is at {self.base_shas['back-end']}, not {moved}",
+            ),
+        )
+        before = self.book_path.read_text()
+        for name, repository, base, refusal in cases:
+            with self.subTest(name):
+                result = self.append(repo_join_draft(repository, base))
+
+                self.assertEqual(result, (2, "", f"error: {refusal}\n"))
+                self.assertEqual(self.book_path.read_text(), before)
+        self.assertEqual(git(web, "branch", "--list", FLOW_BRANCH), "")
+        self.assertFalse(self.integration("back-end").exists())
+
+    def worktree(self, work_order: str) -> Path:
+        return self.integration("x").parent / f"cm-flow-{SLUG}-{work_order}-wt"
+
+    def open_in(self, repo: str | None) -> tuple[int, str, str]:
+        draft = wave_draft(self.worktree("WO-a"))
+        if repo is not None:
+            named = f"· branch flow/WO-a · repo {repo}\n"
+            draft = draft.replace("· branch flow/WO-a\n", named)
+        return self.append(draft)
+
+    def join(self, *names: str) -> None:
+        for name in names:
+            self.assertEqual(self.append(repo_join_draft(name, self.base_shas[name]))[0], 0)
+
+    def test_append_opens_a_work_order_worktree_from_the_repository_it_names(self) -> None:
+        self.join("back-end")
+
+        result = self.open_in("back-end")
+
+        worktree = self.worktree("WO-2")
+        self.assertEqual(result, (0, "DONE-1 WO-2\n", ""))
+        self.assertEqual(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-2")
+        self.assertEqual(git(worktree, "rev-parse", "--short", "HEAD"), self.base_shas["back-end"])
+        common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.assertEqual(Path(common), (self.repository("back-end") / ".git").resolve())
+
+    def test_append_refuses_a_work_order_whose_repository_has_not_joined(self) -> None:
+        self.join("back-end")
+        before = self.book_path.read_text()
+        cases = (
+            ("no repo", None, "WO-2 names no repo"),
+            ("repo not joined", "web", "WO-2 names repo web, which has not joined the flow"),
+        )
+        for name, repo, refusal in cases:
+            with self.subTest(name):
+                result = self.open_in(repo)
+
+                self.assertEqual(result, (2, "", f"error: {refusal}\n"))
+                self.assertEqual(self.book_path.read_text(), before)
+                self.assertFalse(self.worktree("WO-2").exists())
+
+    def test_land_lands_on_the_ticket_branch_and_leaves_the_checkout_alone(self) -> None:
+        self.join("back-end")
+        self.open_in("back-end")
+        landed = self.commit(self.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export")
+
+        result = self.flow("land", "WO-2")
+
+        back_end = self.repository("back-end")
+        self.assertEqual(result, (0, f"landed WO-2 {landed} (ff) · cleaned · repo back-end\n", ""))
+        self.assertEqual(git(back_end, "rev-parse", "--short", FLOW_BRANCH), landed)
+        self.assertEqual(git(back_end, "rev-parse", "--abbrev-ref", "HEAD"), REPO_BASE_BRANCH)
+        self.assertEqual(git(back_end, "rev-parse", "--short", "HEAD"), self.base_shas["back-end"])
+        self.assertEqual(git(back_end, "branch", "--list", "flow/*"), "")
+
+    def test_land_conflict_names_the_repository_and_lands_nothing(self) -> None:
+        self.join("back-end")
+        self.open_in("back-end")
+        self.commit(self.worktree("WO-2"), "app/core.py", "ON = 2\n", "feat: two")
+        tip = self.commit(self.integration("back-end"), "app/core.py", "ON = 3\n", "feat: three")
+
+        result = self.flow("land", "WO-2")
+
+        conflict = f"conflict → owner: integrate flow/WO-2 onto {FLOW_BRANCH} · repo back-end\n"
+        self.assertEqual(result, (1, conflict, ""))
+        integration = self.integration("back-end")
+        self.assertEqual(git(integration, "rev-parse", "--short", "HEAD"), tip)
+        self.assertEqual(git(integration, "status", "--porcelain"), "")
+
+    def test_clean_works_per_repository_and_keeps_every_ticket_branch(self) -> None:
+        self.join("back-end", "web")
+        self.open_in("web")
+        self.commit(self.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export")
+        (self.integration("back-end") / "draft.py").write_text("DRAFT = 1\n")
+
+        result = self.flow("clean")
+
+        cleaned = "kept flow/WO-2 (unlanded commits: 1)\n"
+        cleaned += "kept repo back-end (worktree not clean)\ncleaned repo web\n"
+        self.assertEqual(result, (0, cleaned, ""))
+        self.assertTrue((self.integration("back-end") / "draft.py").is_file())
+        self.assertFalse(self.integration("web").exists())
+        for name in REPO_NAMES:
+            with self.subTest(name):
+                git(self.repository(name), "rev-parse", "--verify", f"refs/heads/{FLOW_BRANCH}")
+
+    def test_open_links_only_the_deps_of_the_work_order_repository(self) -> None:
+        for name in REPO_NAMES:
+            (self.repository(name) / ".venv").mkdir()
+        self.book_path.write_text(
+            PER_REPO_HEADER
+            + "\n"
+            + deps_decision(1, "back-end/.venv, web/.venv")
+            + "\n\n"
+            + BASELINE_WORK_ORDER
+            + "\n"
+        )
+        self.join("back-end")
+
+        self.open_in("back-end")
+
+        link = self.worktree("WO-2") / ".venv"
+        self.assertEqual(link.resolve(), (self.repository("back-end") / ".venv").resolve())
+
+    def test_join_reuses_a_ticket_branch_checked_out_in_the_repository_and_lands_there(
+        self,
+    ) -> None:
+        back_end = self.repository("back-end")
+        git(back_end, "switch", "--quiet", "-c", FLOW_BRANCH)
+        self.join("back-end")
+        self.open_in("back-end")
+        landed = self.commit(self.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export")
+
+        result = self.flow("land", "WO-2")
+
+        self.assertEqual(result, (0, f"landed WO-2 {landed} (ff) · cleaned · repo back-end\n", ""))
+        self.assertEqual(git(back_end, "rev-parse", "--short", "HEAD"), landed)
+        self.assertFalse(self.integration("back-end").exists())
+
+    def test_outside_sandbox_land_refuses_a_per_repo_book(self) -> None:
+        self.join("back-end")
+        self.open_in("back-end")
+        self.commit(self.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export")
+
+        result = self.flow("land", "WO-2", OUTSIDE_SANDBOX)
+
+        refusal = "error: a per-repo book lands inside the sandbox: run land without --outside-sandbox\n"
+        self.assertEqual(result, (2, "", refusal))
+        integration = self.integration("back-end")
+        self.assertEqual(git(integration, "rev-parse", "--short", "HEAD"), self.base_shas["back-end"])
 
 
 if __name__ == "__main__":
