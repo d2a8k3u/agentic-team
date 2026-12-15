@@ -42,9 +42,27 @@ codex -a never -s workspace-write -c tool_output_token_limit=8000 -c "sandbox_wo
 
 The writable roots let agents create worktrees and commit in them, while `.git/config`, the hooks and the index of your checkout stay read-only. Network access stays off, and with `-a never` no command leaves the sandbox at an agent's request. Without `tool_output_token_limit=8000` Codex cuts the middle out of the skill file when the model reads it.
 
+### Start Codex in a folder of repositories
+
+For a flow across [several repositories](flow.md#several-repositories), start Codex from the folder that holds them. Codex protects only the `.git` of the folder it starts in, so without this profile agents could change the git config and hooks of every repository below it, and your own git commands would then run what they put there. The profile keeps each repository's `.git` read-only except what worktrees and commits need:
+
+```sh
+roots='"."="write"'
+for git in */.git; do
+  [ -d "$git" ] || continue
+  roots="$roots,\"$git\"=\"read\""
+  for p in refs objects logs worktrees packed-refs packed-refs.lock; do
+    roots="$roots,\"$git/$p\"=\"write\""
+  done
+done
+codex -a never -c tool_output_token_limit=8000 -c 'default_permissions="agentic-team"' -c "permissions.agentic-team.filesystem={\":root\"=\"read\",\":tmpdir\"=\"write\",\":slash_tmp\"=\"write\",\":workspace_roots\"={$roots}}"
+```
+
+The profile covers the repositories that are there when Codex starts, so restart Codex after you add one. Work lands inside the sandbox in this setup, so you don't land anything by hand.
+
 ### What you do by hand on Codex
 
-- Land each work order yourself. Landing fails inside the Codex sandbox, so the git manager asks you to do it. Run this in your own terminal from the project directory and paste the line it prints into the chat:
+- In a single repository, land each work order yourself. Landing fails inside the Codex sandbox, so the git manager asks you to do it. Run this in your own terminal from the project directory and paste the line it prints into the chat:
 
   ```sh
   python3 ~/.agents/skills/agentic-team-flow/scripts/flow.py land <book> WO-<n> --outside-sandbox

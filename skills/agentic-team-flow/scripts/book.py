@@ -79,12 +79,16 @@ BRIEF_NAME = "brief.md"
 READ_SEPARATOR = re.compile(r"[;,]")
 ID_PATTERN = re.compile(r"^(?:WO|Q|DEC|DONE)-\d+$")
 BOOK_HEADER_PATTERN = re.compile(
-    r"^Slug (?P<slug>[\w.-]+) · Branch (?P<branch>\S+)(?: · Worktrees (?P<worktrees>\S+))? · ",
+    r"^Slug (?P<slug>[\w.-]+) · Branch (?P<branch>\S+)(?: · Worktrees (?P<worktrees>\S+))? · "
+    r"(?P<per_repo>Base per repo · )?",
     re.MULTILINE,
 )
 BOOK_HEADER_SHAPE = "'Slug {slug} · Branch {branch} · …'"
-DEFAULT_WORKTREES = ".agent-docs/worktrees"
-PROJECT_PATTERN = re.compile(r"· Project (?P<path>\S+) · branch (?P<branch>\S+)")
+AGENT_DOCS = ".agent-docs"
+DEFAULT_WORKTREES = f"{AGENT_DOCS}/worktrees"
+PROJECT_PATTERN = re.compile(
+    r"· Project (?P<path>\S+) · branch (?P<branch>\S+)(?: · repo (?P<repo>\S+))?"
+)
 COMMITTING_ROLES = frozenset({"engineer", "tech-writer", "qa-verifier"})
 REQUIRED_FIELDS = {
     "WO": ("Read", "Do", "Done when"),
@@ -312,13 +316,19 @@ class BookHeader:
     slug: str
     branch: str
     worktrees: str
+    per_repo: bool
 
 
 def _find_header(text: str) -> BookHeader | None:
     match = BOOK_HEADER_PATTERN.search(text)
     if match is None:
         return None
-    return BookHeader(match["slug"], match["branch"], match["worktrees"] or DEFAULT_WORKTREES)
+    return BookHeader(
+        match["slug"],
+        match["branch"],
+        match["worktrees"] or DEFAULT_WORKTREES,
+        match["per_repo"] is not None,
+    )
 
 
 def parse_header(text: str) -> BookHeader:

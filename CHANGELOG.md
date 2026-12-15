@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 (2026-12-16)
+
+- A flow can start in a folder that holds several repositories side by side. Every repository the change touches gets the same branch, work lands per repository in its own worktree, and your checkouts stay on their branches. See [Several repositories](docs/flow.md#several-repositories).
+- On Codex, start such a flow with the permission profile in [Start Codex in a folder of repositories](docs/install.md#start-codex-in-a-folder-of-repositories). Work then lands inside the sandbox, without a step by hand.
+
 ## 0.3.0 (2026-12-15)
 
 - Research runs in parallel. The research lead splits the request into up to five questions, researchers answer them at the same time and the research synthesizer checks every claim before it goes into `research.md`. Requests with no precedent in the code also get prior art, papers and known failure modes.

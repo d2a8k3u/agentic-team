@@ -8,17 +8,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
 from book import (
+    AGENT_DOCS,
     DEFAULT_WORKTREES,
     DISPATCHER,
     GIT_MANAGER,
     PROJECT_PATTERN,
+    BookHeader,
     Entry,
     UsageError,
     append_to_book,
@@ -35,12 +37,15 @@ from book import (
 
 SHARED_BRANCHES = ("main", "master", "dev", "develop", "staging")
 DEPS_DECIDERS = frozenset({DISPATCHER, GIT_MANAGER})
+REPO_JOINERS = frozenset({GIT_MANAGER})
 EXIT_OK = 0
 EXIT_OWNER_ACTION = 1
 EXIT_USAGE = 2
 MIGRATION_DIR = "migrations"
 LONE_MIGRATION_COMMIT_COUNT = 2
 DEPS_DECISION_PATTERN = re.compile(r"^deps link (?P<paths>\S.*)$")
+REPO_DECISION_PATTERN = re.compile(r"^repo (?P<name>\S+) · base (?P<base>\S+)$")
+COMMIT_ID_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
 WORK_ORDER_PATTERN = re.compile(r"^WO-\d+$")
 HOOKS_DISABLED = ("-c", "core.hooksPath=/dev/null")
 GITLINK_MODE = "160000"
@@ -80,9 +85,30 @@ class Flow:
     slug: str
     worktree_root: Path
     opened: tuple[str, ...]
+    checkout: Path
+    repo: str | None
 
     def worktree(self, work_order: str) -> Path:
         return self.worktree_root / worktree_name(self.slug, work_order)
+
+
+@dataclass(frozen=True)
+class Workspace:
+    flows: tuple[Flow, ...]
+    work_order_repos: Mapping[str, str]
+    per_repo: bool
+    scratch: Path
+
+    def flow_for(self, work_order: str) -> Flow:
+        if not self.per_repo:
+            return self.flows[0]
+        repo = self.work_order_repos.get(work_order)
+        if repo is None:
+            raise FlowError(f"{work_order} names no repo")
+        flow = next((flow for flow in self.flows if flow.repo == repo), None)
+        if flow is None:
+            raise FlowError(f"{work_order} names repo {repo}, which has not joined the flow")
+        return flow
 
 
 def contained(root: Path, rel: str) -> Path | None:
@@ -104,12 +130,26 @@ def land_verdict(commit_count: int, last_commit_paths: tuple[str, ...]) -> Verdi
     return Verdict.SQUASH
 
 
+@dataclass(frozen=True)
+class RepoJoin:
+    name: str
+    base: str
+
+
+def _decision(entry: Entry, deciders: frozenset[str]) -> str:
+    if entry.kind != "DEC" or entry.author not in deciders:
+        return ""
+    return next((field.value for field in entry.fields if field.key == "Decision"), "")
+
+
 def _deps_decision_paths(entry: Entry) -> str | None:
-    if entry.kind != "DEC" or entry.author not in DEPS_DECIDERS:
-        return None
-    decision = next((field.value for field in entry.fields if field.key == "Decision"), "")
-    match = DEPS_DECISION_PATTERN.match(decision)
+    match = DEPS_DECISION_PATTERN.match(_decision(entry, DEPS_DECIDERS))
     return match["paths"] if match else None
+
+
+def _repo_join(entry: Entry) -> RepoJoin | None:
+    match = REPO_DECISION_PATTERN.match(_decision(entry, REPO_JOINERS))
+    return RepoJoin(match["name"], match["base"]) if match else None
 
 
 def deps_links(entries: tuple[Entry, ...]) -> tuple[str, ...]:
@@ -123,16 +163,15 @@ def deps_links(entries: tuple[Entry, ...]) -> tuple[str, ...]:
     return links
 
 
-def _named_worktree(entry: Entry) -> Path | None:
+def _named_project(entry: Entry) -> re.Match[str] | None:
     do = next((field.value for field in entry.fields if field.key == "Do"), "")
-    return next(
-        (
-            Path(project["path"])
-            for project in PROJECT_PATTERN.finditer(do)
-            if project["branch"] == f"flow/{entry.id}"
-        ),
-        None,
-    )
+    projects = PROJECT_PATTERN.finditer(do)
+    return next((project for project in projects if project["branch"] == f"flow/{entry.id}"), None)
+
+
+def _named_worktree(entry: Entry) -> Path | None:
+    project = _named_project(entry)
+    return None if project is None else Path(project["path"])
 
 
 def opened_work_orders(entries: tuple[Entry, ...]) -> tuple[Entry, ...]:
@@ -190,6 +229,83 @@ def _ignore_in_main_checkout(worktree_root: Path) -> None:
         ignore_file.write(IGNORE_EVERYTHING)
 
 
+def _integration_name(slug: str, repo: str) -> str:
+    return f"cm-flow-{slug}-repo-{repo}-wt"
+
+
+def _is_main_checkout(directory: Path) -> bool:
+    git_dir = directory / GIT_ENTRY
+    return git_dir.is_dir() and not git_dir.is_symlink()
+
+
+def _child_repository(workspace: Path, name: str) -> Path:
+    candidate = workspace / name
+    if (
+        candidate.parent != workspace
+        or candidate.resolve() != candidate
+        or not _is_main_checkout(candidate)
+    ):
+        raise FlowError(f"repo {name} is not a repository in {workspace}")
+    return candidate
+
+
+def _commit_of(repository: Path, revision: str) -> str | None:
+    result = _git(repository, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _shared_tips(repository: Path) -> frozenset[str]:
+    return frozenset(
+        _git_output(repository, "rev-parse", f"refs/heads/{name}")
+        for name in SHARED_BRANCHES
+        if _branch_exists(repository, name)
+    )
+
+
+def _join_start(repository: Path, branch: str, join: RepoJoin) -> str | None:
+    if not COMMIT_ID_PATTERN.match(join.base):
+        raise FlowError(f"base {join.base} of {join.name} is not a commit id")
+    base = _commit_of(repository, join.base)
+    if _branch_exists(repository, branch):
+        if base != _commit_of(repository, f"refs/heads/{branch}"):
+            tip = _git_output(repository, "rev-parse", "--short", f"refs/heads/{branch}")
+            raise FlowError(f"{branch} in {join.name} is at {tip}, not {join.base}")
+        return None
+    if base is None or base not in _shared_tips(repository):
+        raise FlowError(f"base {join.base} of {join.name} is not a shared branch tip")
+    return base
+
+
+def _branch_checkout(repository: Path, branch: str) -> Path | None:
+    checkouts = _worktree_branches(repository).items()
+    return next((path for path, ref in checkouts if ref == f"refs/heads/{branch}"), None)
+
+
+def _ensure_checkout(repository: Path, branch: str, integration: Path) -> Path:
+    existing = _branch_checkout(repository, branch)
+    if existing is not None:
+        return existing
+    _refuse_symlinked_worktree(integration)
+    _ignore_in_main_checkout(integration.parent)
+    _git_output(repository, "worktree", "add", "--quiet", str(integration), branch)
+    return integration
+
+
+def _join_repositories(text: str, book: Path, joining: tuple[RepoJoin, ...]) -> None:
+    header = parse_header(text)
+    workspace = _workspace_root(book)
+    worktree_root = _worktree_root(workspace, header.worktrees)
+    starts = []
+    for join in joining:
+        repository = _child_repository(workspace, join.name)
+        starts.append((join, repository, _join_start(repository, header.branch, join)))
+    for join, repository, start in starts:
+        if start is not None:
+            _git_output(repository, "branch", header.branch, start)
+        integration = worktree_root / _integration_name(header.slug, join.name)
+        _ensure_checkout(repository, header.branch, integration)
+
+
 def open_work_order(flow: Flow, work_order: str, worktree: Path) -> str:
     branch = f"flow/{work_order}"
     _refuse_symlinked_worktree(worktree)
@@ -207,7 +323,8 @@ def open_work_order(flow: Flow, work_order: str, worktree: Path) -> str:
         if not link_path.is_symlink():
             link_path.parent.mkdir(parents=True, exist_ok=True)
             link_path.symlink_to(flow.root / link)
-    return f"Project {worktree} · branch {branch} · base {flow.branch}"
+    repo = "" if flow.repo is None else f" · repo {flow.repo}"
+    return f"Project {worktree} · branch {branch}{repo} · base {flow.branch}"
 
 
 def _link_paths(flow: Flow, worktree: Path) -> tuple[Path, ...]:
@@ -229,7 +346,7 @@ def _remove_worktree(flow: Flow, worktree: Path, link_paths: tuple[Path, ...]) -
 def _clean_up(flow: Flow, branch: str, worktree: Path, link_paths: tuple[Path, ...]) -> str:
     if not _remove_worktree(flow, worktree, link_paths):
         return f"kept {branch} (worktree not clean)"
-    if _git(flow.root, "branch", "-d", branch).returncode != 0:
+    if _git(flow.checkout, "branch", "-d", branch).returncode != 0:
         return f"kept {branch} (not merged)"
     return "cleaned"
 
@@ -262,11 +379,29 @@ def _remove_scratch(scratch: Path) -> None:
         raise FlowError(f"cannot remove scratch {scratch}: {error.strerror}") from error
 
 
-def clean_flow(flow: Flow) -> str:
-    scratch = _worktree_root(flow.root, DEFAULT_WORKTREES) / scratch_name(flow.slug)
+def _clean_integration(flow: Flow) -> str | None:
+    if flow.repo is None:
+        return None
+    integration = flow.worktree_root / _integration_name(flow.slug, flow.repo)
+    if flow.checkout != integration or not integration.exists():
+        return None
+    _refuse_symlinked_worktree(integration)
+    if _git(flow.root, "worktree", "remove", str(integration)).returncode != 0:
+        return f"kept repo {flow.repo} (worktree not clean)"
+    return f"cleaned repo {flow.repo}"
+
+
+def clean_flow(workspace: Workspace) -> str:
+    scratch = workspace.scratch
     if scratch.is_symlink():
         raise FlowError(f"scratch path {scratch} is a symlink")
-    lines = [line for work_order in flow.opened if (line := _clean_work_order(flow, work_order))]
+    lines = [
+        line
+        for flow in workspace.flows
+        for work_order in flow.opened
+        if (line := _clean_work_order(flow, work_order))
+    ]
+    lines += [line for flow in workspace.flows if (line := _clean_integration(flow))]
     if scratch.exists():
         _remove_scratch(scratch)
         lines.append("scratch removed")
@@ -333,7 +468,9 @@ def land_work_order(flow: Flow, work_order: str, worktree: Path, site: LandSite)
     _refuse_symlinked_worktree(worktree)
     link_paths = _link_paths(flow, worktree) if worktree.exists() else ()
     branch = f"flow/{work_order}"
-    git = _LandGit(flow.root, site)
+    if flow.repo is not None:
+        _ensure_checkout(flow.root, flow.branch, flow.checkout)
+    git = _LandGit(flow.checkout, site)
     current = git.output("rev-parse", "--abbrev-ref", "HEAD")
     if current != flow.branch:
         raise FlowError(f"main tree is on {current}, flow branch is {flow.branch}")
@@ -390,9 +527,8 @@ def _refuse_book_outside_repository(root: Path, book: Path) -> None:
 
 
 def _refuse_linked_checkout(root: Path) -> None:
-    git_dir = root / GIT_ENTRY
-    if git_dir.is_symlink() or not git_dir.is_dir():
-        raise FlowError(f"not a main checkout: {git_dir} is not a directory")
+    if not _is_main_checkout(root):
+        raise FlowError(f"not a main checkout: {root / GIT_ENTRY} is not a directory")
 
 
 def _config_includes(listing: str) -> tuple[tuple[str, str], ...]:
@@ -469,6 +605,13 @@ def _refuse_agent_writable_config_include(git: _LandGit) -> None:
             raise FlowError(f"git config includes a file agents can write: {shown_target}")
 
 
+def _workspace_root(book: Path) -> Path:
+    docs = book.resolve().parent.parent
+    if docs.name != AGENT_DOCS:
+        raise FlowError(f"book is not in {AGENT_DOCS}/<flow>/: {book}")
+    return docs.parent
+
+
 def _flow_root(book: Path, site: LandSite, cwd: Path) -> Path:
     if site is LandSite.SESSION:
         return Path(_git_output(book.resolve().parent, "rev-parse", "--show-toplevel"))
@@ -479,26 +622,79 @@ def _flow_root(book: Path, site: LandSite, cwd: Path) -> Path:
     return root
 
 
-def _load_flow(book: Path, site: LandSite, cwd: Path) -> Flow:
+def _load_workspace(book: Path, site: LandSite, cwd: Path) -> Workspace:
     try:
         text = book.read_text(encoding="utf-8")
     except FileNotFoundError as error:
         raise UsageError(f"book not found: {book}") from error
-    return _flow_of(text, book, site, cwd)
+    return _workspace_of(text, book, site, cwd)
 
 
-def _flow_of(text: str, book: Path, site: LandSite, cwd: Path) -> Flow:
+def _scratch(root: Path, slug: str) -> Path:
+    return _worktree_root(root, DEFAULT_WORKTREES) / scratch_name(slug)
+
+
+def _workspace_of(text: str, book: Path, site: LandSite, cwd: Path) -> Workspace:
     header = parse_header(text)
-    root = _flow_root(book, site, cwd)
     entries = parse_book(text).entries
-    return Flow(
+    if header.per_repo:
+        return _per_repo_workspace(header, entries, book, site)
+    root = _flow_root(book, site, cwd)
+    flow = Flow(
         root,
         header.branch,
         deps_links(entries),
         header.slug,
         _worktree_root(root, header.worktrees),
         tuple(entry.id for entry in opened_work_orders(entries)),
+        root,
+        None,
     )
+    return Workspace((flow,), {}, False, _scratch(root, header.slug))
+
+
+def _repo_links(links: tuple[str, ...], repo: str) -> tuple[str, ...]:
+    paths = (PurePosixPath(link) for link in links)
+    return tuple(
+        str(path.relative_to(repo))
+        for path in paths
+        if path.parts[0] == repo and len(path.parts) > 1
+    )
+
+
+def _per_repo_workspace(
+    header: BookHeader, entries: tuple[Entry, ...], book: Path, site: LandSite
+) -> Workspace:
+    if site is LandSite.OUTSIDE_SANDBOX:
+        raise FlowError(
+            "a per-repo book lands inside the sandbox: run land without --outside-sandbox"
+        )
+    workspace = _workspace_root(book)
+    worktree_root = _worktree_root(workspace, header.worktrees)
+    links = deps_links(entries)
+    work_order_repos = {
+        entry.id: project["repo"]
+        for entry in opened_work_orders(entries)
+        if (project := _named_project(entry)) and project["repo"]
+    }
+    joined = dict.fromkeys(join.name for entry in entries if (join := _repo_join(entry)))
+    flows = []
+    for repo in joined:
+        repository = _child_repository(workspace, repo)
+        integration = worktree_root / _integration_name(header.slug, repo)
+        flows.append(
+            Flow(
+                repository,
+                header.branch,
+                _repo_links(links, repo),
+                header.slug,
+                worktree_root,
+                tuple(wo for wo, named in work_order_repos.items() if named == repo),
+                _branch_checkout(repository, header.branch) or integration,
+                repo,
+            )
+        )
+    return Workspace(tuple(flows), work_order_repos, True, _scratch(workspace, header.slug))
 
 
 def _read_draft(draft: Path) -> str:
@@ -508,12 +704,14 @@ def _read_draft(draft: Path) -> str:
         raise UsageError(f"draft not found: {draft}") from error
 
 
-def _open_named_worktrees(flow: Flow, opening: tuple[Entry, ...]) -> None:
+def _open_named_worktrees(workspace: Workspace, opening: tuple[Entry, ...]) -> None:
+    flows = {entry.id: workspace.flow_for(entry.id) for entry in opening}
     for entry in opening:
-        named, worktree = _named_worktree(entry), flow.worktree(entry.id)
+        named, worktree = _named_worktree(entry), flows[entry.id].worktree(entry.id)
         if named is None or named.parent.resolve() / named.name != worktree:
             raise FlowError(f"{entry.id} names {named}, its worktree is {worktree}")
     for entry in opening:
+        flow = flows[entry.id]
         open_work_order(flow, entry.id, flow.worktree(entry.id))
 
 
@@ -527,13 +725,16 @@ def append_draft(book: Path, draft: str, now: datetime, cwd: Path) -> tuple[int,
         if problems:
             return EXIT_OWNER_ACTION, "\n".join(problems)
         extended = text + addition
-        opening = tuple(
-            entry
-            for entry in opened_work_orders(parse_book(extended).entries)
-            if entry.id in numbered.ids
+        added = tuple(
+            entry for entry in parse_book(extended).entries if entry.id in numbered.ids
         )
+        joining = tuple(join for entry in added if (join := _repo_join(entry)))
+        if joining and parse_header(extended).per_repo:
+            _join_repositories(extended, book, joining)
+        opening = opened_work_orders(added)
         if opening:
-            _open_named_worktrees(_flow_of(extended, book, LandSite.SESSION, cwd), opening)
+            workspace = _workspace_of(extended, book, LandSite.SESSION, cwd)
+            _open_named_worktrees(workspace, opening)
         append_to_book(book, addition)
     return EXIT_OK, " ".join(numbered.ids)
 
@@ -552,7 +753,7 @@ def main(argv: list[str], now: Callable[[], datetime] = local_now) -> int:
     site = LandSite.OUTSIDE_SANDBOX if args.outside_sandbox else LandSite.SESSION
     try:
         if args.command == "clean":
-            print(clean_flow(_load_flow(args.book, site, Path.cwd())))
+            print(clean_flow(_load_workspace(args.book, site, Path.cwd())))
             return EXIT_OK
         if args.command == "append":
             draft = _read_draft(Path(args.target))
@@ -560,7 +761,7 @@ def main(argv: list[str], now: Callable[[], datetime] = local_now) -> int:
             print(output)
             return code
         work_order = _work_order(args.target)
-        flow = _load_flow(args.book, site, Path.cwd())
+        flow = _load_workspace(args.book, site, Path.cwd()).flow_for(work_order)
         worktree = flow.worktree(work_order)
         if args.command == "open":
             print(open_work_order(flow, work_order, worktree))
@@ -569,7 +770,7 @@ def main(argv: list[str], now: Callable[[], datetime] = local_now) -> int:
     except (FlowError, UsageError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    print(line)
+    print(line if flow.repo is None else f"{line} · repo {flow.repo}")
     return code
 
 
