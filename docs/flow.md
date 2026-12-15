@@ -31,6 +31,16 @@ When the request spans several milestones, `prd.md`, `technical-design.md`, `pla
 
 Each task is built in its own git worktree in `.agent-docs/worktrees/`, and the agents keep their scratch files there. A `.gitignore` in that folder keeps it out of git in your checkout. At the end of each milestone and of the flow, the git manager removes the flow's scratch files and the worktree and branch of every task that landed. A task whose work did not land keeps its worktree and branch, and you are asked what to do with them.
 
+## Several repositories
+
+When a change spans several repositories, for example a back end and two front ends, start the flow in the folder that holds them side by side. That folder is not a git repository itself. The dispatcher asks you for the branch name every changed repository gets, and `.agent-docs/` with all worktrees is created in that folder.
+
+The research names the repositories the change touches, and every task in the plan names its repository, so you see them at the design gate. Before the first task is built, the git manager adds each of those repositories to the flow. It creates the branch at the tip of the shared branch the repository has checked out (`main`, `master`, `dev`, `develop` or `staging`) and records that commit in the book. A repository that already has the branch continues on it. In any other case you are asked for the base.
+
+Your checkouts stay on their branches. Work lands on the flow's branch in a separate worktree per repository, `.agent-docs/worktrees/cm-flow-<slug>-repo-<name>-wt`, or in your own checkout when you have the branch checked out there. Each landing is all or nothing in its repository. When landing fails in one repository, the git manager stops landing in all of them and tells you what landed where. At the end the flow removes those worktrees and the branch stays in every repository: check it out to see the result.
+
+On Codex, start the session with the profile in [Start Codex in a folder of repositories](install.md#start-codex-in-a-folder-of-repositories).
+
 ## Phases
 
 | Phase | What happens |
