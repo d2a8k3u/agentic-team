@@ -27,7 +27,8 @@ IDLE = "idle"
 VALID = "ok"
 KINDS = ("WO", "Q", "DEC", "DONE")
 ADDRESSED_KINDS = frozenset({"WO", "Q"})
-BODY_LINE_CAPS = {"WO": 4, "Q": 4, "DEC": 4, "DONE": 5}
+BODY_LINE_CAPS = {"WO": 6, "Q": 4, "DEC": 4, "DONE": 5}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 LINE_CHAR_CAP = 200
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 FLOW_RULES_SINCE = "2026-11-19 00:00"
@@ -91,15 +92,21 @@ REQUIRED_FIELDS = {
     "DEC": ("Decision", "Why", "By", "Answers"),
     "DONE": ("Closes", "Result", "Evidence", "Next"),
 }
-OPTIONAL_FIELDS = {"WO": ("Model",), "Q": (), "DEC": (), "DONE": ("Out of scope",)}
+OPTIONAL_FIELDS = {
+    "WO": ("Model", "Effort", "After"),
+    "Q": (),
+    "DEC": (),
+    "DONE": ("Out of scope",),
+}
 NO_REFERENCE = "none"
 REFERENCE_FIELDS = {
+    ("WO", "After"): frozenset({"WO"}),
     ("Q", "Blocks"): frozenset({"WO"}),
     ("DEC", "Answers"): frozenset({"Q", "WO"}),
     ("DONE", "Closes"): frozenset({"WO"}),
     ("DONE", "Next"): frozenset({"WO"}),
 }
-NONE_ALLOWED = frozenset({("DEC", "Answers"), ("DONE", "Next")})
+NONE_ALLOWED = frozenset({("WO", "After"), ("DEC", "Answers"), ("DONE", "Next")})
 RESOLVING_FIELDS = frozenset({("DONE", "Closes"), ("DEC", "Answers")})
 ENTRY_PREFIX = "## "
 HEADER_PATTERN = re.compile(
@@ -514,7 +521,16 @@ def _field_problems(entry: Entry) -> list[str]:
         for field in entry.fields
         if field.key not in allowed
     ]
-    return missing + unknown
+    efforts = [
+        _problem(
+            field.line,
+            f"Effort: {field.value} is not one of {', '.join(EFFORTS)}",
+            entry,
+        )
+        for field in entry.fields
+        if field.key == "Effort" and field.value not in EFFORTS
+    ]
+    return missing + unknown + efforts
 
 
 def _token_problem(
@@ -541,6 +557,18 @@ def _reference_problems(entry: Entry, known_ids: frozenset[str]) -> list[str]:
             if issue:
                 problems.append(_problem(field.line, f"{field.key}: {token} {issue}", entry))
     return problems
+
+
+def _waiting_order_problems(entry: Entry, by_id: dict[str, Entry]) -> list[str]:
+    if entry.kind != "WO":
+        return []
+    return [
+        _problem(line, f"After: {token} is not an earlier WO", entry)
+        for line, token in _field_tokens(entry, "After")
+        if (waited := by_id.get(token)) is not None
+        and waited.kind == "WO"
+        and waited.number >= entry.number
+    ]
 
 
 def _numbering_problems(entries: tuple[Entry, ...]) -> list[str]:
@@ -977,6 +1005,7 @@ def check_book(
         problems.extend(_size_problems(entry))
         problems.extend(_field_problems(entry))
         problems.extend(_reference_problems(entry, known_ids))
+        problems.extend(_waiting_order_problems(entry, by_id))
         problems.extend(_flow_problems(entry, clock, by_id, announced, matrix, header))
     problems.extend(_numbering_problems(parsed.entries))
     problems.extend(_resolution_problems(parsed.entries))
@@ -1013,14 +1042,21 @@ def _resume_hint(work_order: Entry, entries: tuple[Entry, ...], resolvers: dict[
     return f" · resume: {pairs}"
 
 
-def _model_hint(work_order: Entry) -> str:
-    model = next((field.value for field in work_order.fields if field.key == "Model"), None)
-    return "" if model is None else f" · model {model}"
+def _field_hint(work_order: Entry, key: str) -> str:
+    value = next((field.value for field in work_order.fields if field.key == key), None)
+    return "" if value is None else f" · {key.lower()} {value}"
+
+
+def _waits_on_open_work(work_order: Entry, open_ids: frozenset[str]) -> bool:
+    after = next((field.value for field in work_order.fields if field.key == "After"), "")
+    return any(token in open_ids for token in _reference_tokens(after))
 
 
 def next_action(entries: tuple[Entry, ...]) -> str:
     resolvers = _resolvers(entries)
     open_questions = _open(entries, "Q", resolvers)
+    open_work_orders = _open(entries, "WO", resolvers)
+    open_work_ids = frozenset(work_order.id for work_order in open_work_orders)
     blocked = {
         token
         for question in open_questions
@@ -1031,10 +1067,11 @@ def next_action(entries: tuple[Entry, ...]) -> str:
         for question in open_questions
     ] + [
         _addressed(work_order)
-        + _model_hint(work_order)
+        + _field_hint(work_order, "Model")
+        + _field_hint(work_order, "Effort")
         + _resume_hint(work_order, entries, resolvers)
-        for work_order in _open(entries, "WO", resolvers)
-        if work_order.id not in blocked
+        for work_order in open_work_orders
+        if work_order.id not in blocked and not _waits_on_open_work(work_order, open_work_ids)
     ]
     return "\n".join(lines) if lines else IDLE
 

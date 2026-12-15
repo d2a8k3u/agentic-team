@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-15)
+
+- Research runs in parallel. The research lead splits the request into up to five questions, researchers answer them at the same time and the research synthesizer checks every claim before it goes into `research.md`. Requests with no precedent in the code also get prior art, papers and known failure modes.
+- New agents `research-lead` and `research-synthesizer`. A flow now starts with the research lead.
+- A work order can set the reasoning effort with `Effort:` and wait for other work orders with `After:`. The workflow runs up to five agents at once instead of three.
+
 ## 0.2.0 (2026-12-13)
 
 - Breaking: worktrees and agent scratch files are in `.agent-docs/worktrees/` inside the project instead of `/tmp`, so agents never work outside the project folder. A flow started on 0.1.0 keeps its worktrees in `/tmp`: finish it before you update. [How the flow works](docs/flow.md#start-and-resume) shows where everything lives.

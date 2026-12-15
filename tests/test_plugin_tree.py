@@ -17,7 +17,7 @@ CI = REPO_ROOT / "ci"
 PLUGIN_MANIFEST = REPO_ROOT / ".claude-plugin" / "plugin.json"
 SKILL_MD_MAX_BYTES = 12_252
 DRIVER_LIMITS = {
-    "MAX_RUNNING": "3",
+    "MAX_RUNNING": "5",
     "MAX_GIT_MANAGER": "1",
     "MAX_AGENTS": "200",
     "MAX_CALLS_PER_ID": "2",
@@ -45,6 +45,7 @@ Slug 2026-11-02-driver-fixture · Branch main · Base abc1234 · Started 2026-11
 - Do: impl + tests
 - Done when: tests green
 - Model: opus
+- Effort: high
 
 ## WO-2 · 2026-11-02 09:01 · dispatcher → engineer · Build import
 - Read: brief.md
@@ -82,19 +83,20 @@ Slug 2026-11-02-driver-fixture · Branch main · Base abc1234 · Started 2026-11
 """
 FIXTURE_MARK_ENTRIES = "7"
 FIXTURE_LINES = [
-    ("Q", "2", "architect", "Export contract · blocks WO-3", None, None),
-    ("WO", "1", "engineer", "Build export", "opus", None),
-    ("WO", "2", "engineer", "Build import", "sonnet", "Q-1 answered by DEC-1"),
-    ("WO", "4", "user", "Gate design", None, None),
+    ("Q", "2", "architect", "Export contract · blocks WO-3", None, None, None),
+    ("WO", "1", "engineer", "Build export", "opus", "high", None),
+    ("WO", "2", "engineer", "Build import", "sonnet", None, "Q-1 answered by DEC-1"),
+    ("WO", "4", "user", "Gate design", None, None, None),
 ]
+RESUME_GROUP = 7
 RUNTIME_SCRIPT_GLOBS = (
     "skills/*/scripts/*.py",
     "hosts/*.py",
     "ci/check_agents.py",
     "ci/host_agents.py",
 )
-ROLE_COUNT = 14
-AGENT_COUNT = 14
+ROLE_COUNT = 16
+AGENT_COUNT = 16
 DEPENDENCY_MANIFESTS = (
     "package.json",
     "package-lock.json",
@@ -224,7 +226,7 @@ def test_driver_reads_every_line_book_next_prints(tmp_path: Path) -> None:
 
     assert mark is not None and mark[1] == FIXTURE_MARK_ENTRIES
     assert [item and item.groups() for item in items] == FIXTURE_LINES
-    resumes = [item[6] for item in items if item and item[6]]
+    resumes = [item[RESUME_GROUP] for item in items if item and item[RESUME_GROUP]]
     assert all(driver_pattern("RESUME").fullmatch(resume) for resume in resumes)
 
 
@@ -234,7 +236,7 @@ def test_driver_resume_pattern_rejects_text_a_title_could_carry() -> None:
     item = driver_pattern("LINE").fullmatch(line)
 
     assert item is not None
-    assert driver_pattern("RESUME").fullmatch(item[6]) is None
+    assert driver_pattern("RESUME").fullmatch(item[RESUME_GROUP]) is None
 
 
 @pytest.mark.parametrize(

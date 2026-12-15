@@ -25,7 +25,8 @@ brings its expertise, tools and the preloaded `agent-contract`. Agents read
 .agent-docs/{YYYY-MM-DD-slug}/
 ├── brief.md            request verbatim + user directives (dispatcher)
 ├── book.md             work orders, questions, decisions, results — the only state
-├── research.md · roadmap.md (milestones) · prd.md · ui-spec.md
+├── research-plan.md · research/{slice}.md · research.md
+├── roadmap.md (milestones) · prd.md · ui-spec.md
 ├── technical-design.md · td-review.md · plan.md · compliance-audit.md   (-M{k} per milestone)
 ├── packets/task-{n}.md  one self-contained spec per task (planner)
 ├── handover.md
@@ -34,9 +35,10 @@ brings its expertise, tools and the preloaded `agent-contract`. Agents read
 
 ## Roles
 
-Roles are the `## ` headings of `references/roles.md`. Model per dispatch: the
-WO's `Model:` (`sonnet` · `opus` · `fable`) when set, else the agent's own
-`model`.
+Roles are the `## ` headings of `references/roles.md`. Model and effort per
+dispatch: the WO's `Model:` (`sonnet` · `opus` · `fable`) and `Effort:` when
+set, else the agent's own. A WO with `After:` waits until those WOs close;
+`next` holds it back.
 
 ## Context budget
 
@@ -73,10 +75,10 @@ user can set it; skill frontmatter `effort` lasts one turn).
    and agent scratch live there, out of git.
 3. Add WO-1 with `book.py add`, fields as below:
    ```
-   ## WO-1 · {time} · dispatcher → researcher · Research {task}
+   ## WO-1 · {time} · dispatcher → research-lead · Research plan {task}
    - Read: brief.md
-   - Do: research.md per protocol
-   - Done when: research.md Summary + Facts
+   - Do: research-plan.md + slice WOs + synthesis WO per protocol
+   - Done when: research-plan.md Summary + Slices
    ```
    Simplified (user says "simplified" or "faster"): WO-1 → planner, Do:
    plan.md from brief.md; the plan gate still applies.
@@ -115,7 +117,7 @@ is a question to the user, never the Loop: its agents may still be live.
 ## Loop (fallback)
 
 Take a mark (Run 1) before every dispatch batch. Act on every line whose agent
-is not already running; at most 3 agents run at once, git-manager at most 1
+is not already running; at most 5 agents run at once, git-manager at most 1
 (all its open WOs in one prompt), independent ones spawned in one message:
 
 | Output | Action |
@@ -146,7 +148,8 @@ agent; QA never inherits the builder's context.
 
 Agent tool in the foreground (never `run_in_background`), `subagent_type:
 agentic-team:{role}` with `{role}` as `next` prints it, `description: "{role}
-{ids}"`, `model` only when the line carries `· model {m}`. Prompt, exactly:
+{ids}"`, `model` only when the line carries `· model {m}`, `effort` only with
+`· effort {e}`. Prompt, exactly:
 
 ```
 Role {role}. Read {skill}/references/protocol.md first, then roles.md §{role}.

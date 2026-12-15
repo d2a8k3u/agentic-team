@@ -2,11 +2,14 @@
 
 | from | outcome | condition | via | flow → | standalone → |
 |---|---|---|---|---|---|
-| dispatcher | start | request | WO | researcher | — |
+| dispatcher | start | request | WO | research-lead | — |
 | dispatcher | start | user says simplified or faster | WO | planner | — |
-| researcher | done | research.md, single flow | WO | product-analyst | user |
-| researcher | done | research.md, milestone flow | WO | architect | user |
+| research-lead | done | research-plan.md or gap round: slice WOs + synthesis WO After them | WO | researcher / research-synthesizer | user |
+| researcher | done | research slice | — | none | user |
 | researcher | done | verify-M{k} facts | WO | architect | user |
+| research-synthesizer | done | research.md, single flow | WO | product-analyst | user |
+| research-synthesizer | done | research.md, milestone flow | WO | architect | user |
+| research-synthesizer | gap | question the design needs unanswered, first time | WO | research-lead | user |
 | product-analyst | done | prd, new screens or flows | WO | designer | designer |
 | product-analyst | done | prd, no UI | WO | architect | architect |
 | product-analyst | done | prd-M{k}, roadmap §M{k} starts with re-verification | WO | researcher | user |
@@ -57,6 +60,6 @@
 | * | question | requirement reading, NFR target, trade-off, role conflict, env blocker | Q | cto | user |
 | * | answered | Answer Q-n fits approved docs | — | resume | user |
 | * | escalated | answer changes approved contract or design | Q | cto | user |
-| * | doc-defect | approved doc wrong: AC cmd, stale fact | WO | researcher / product-analyst / architect / planner / designer | user |
+| * | doc-defect | approved doc wrong: AC cmd, stale fact | WO | research-synthesizer / product-analyst / architect / planner / designer | user |
 
 Notes: one TD review lead = main risk lens, WO `Read:` adds other lenses' bars; tech-writer handover DONE names both rows (land WO + gate); milestone docs suffix `-M{k}`; verification WO `Read:` = plan §task, TD §, shas.

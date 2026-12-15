@@ -101,18 +101,40 @@ Branch {branch} · Commits {base}..{head}
 ## Open (MINOR gaps, pre-existing failures, out-of-scope findings as candidate tickets)
 ```
 
-## research.md
+## research-plan.md (research-lead)
+
+```markdown
+# Research plan — {task}
+## Summary
+## Problem (the user's words) · what the design must know
+## Scope (project | wide — why)
+## Slices (per slice: name · question · sources · done when · model · effort)
+```
+
+## research/{slice}.md (researcher)
+
+```markdown
+# Research slice {name} — {task}
+## Summary
+## Question (verbatim from research-plan.md)
+## Facts (path:line or URL + read date per claim; single-source marked)
+## Stack (slice code only: `stack.py` profile, each test / lint / types cmd verified path:line)
+## Gaps (what the sources could not answer)
+```
+
+## research.md (research-synthesizer)
 
 ```markdown
 # Research — {task}
 ## Problem (the user's words)
 ## Current code (verified facts: path:line, signatures, fields, relations, counts; patterns, versions, architecture notes)
-## Stack (`stack.py` profile, each test / lint / types cmd verified path:line)
+## Stack (carried from slice code)
+## External findings (claim · URL · slice · what it means for this codebase)
 ## Approaches (A, B, …: description, pros, cons, trade-offs)
 ## Recommendation (which and why)
 ## Constraints (performance, security, compatibility, dependencies)
 ## Risks (risk — mitigation)
-## External sources (URL per claim)
+## Contradictions (slices disagreeing → how settled | Q)
 ## Open questions
 ```
 

@@ -35,7 +35,9 @@ FIXED_NOW = datetime(2026, 10, 1, 13, 0, tzinfo=UTC)
 PARALLEL_WRITERS = 6
 ROLES = frozenset(
     {
+        "research-lead",
         "researcher",
+        "research-synthesizer",
         "product-analyst",
         "architect",
         "planner",
@@ -186,11 +188,49 @@ class CheckBookTest(unittest.TestCase):
         )
 
     def test_rejects_body_longer_than_its_kind_allows(self):
-        text = book(WO_1 + "\n- Model: fable\n- Model: opus")
+        text = book(WO_1 + "\n- Model: fable\n- Effort: high\n- After: none\n- Model: opus")
 
         problems = check_book(text, ROLES, MATRIX, None)
 
-        self.assertEqual(problems, ["line 4: WO-1 (dispatcher) body has 5 lines, cap 4"])
+        self.assertEqual(problems, ["line 4: WO-1 (dispatcher) body has 7 lines, cap 6"])
+
+    def test_accepts_work_order_with_every_optional_field(self):
+        text = book(WO_1 + "\n- Model: opus\n- Effort: high\n- After: none", DONE_1)
+
+        self.assertEqual(check_book(text, ROLES, MATRIX, None), [])
+
+    def test_rejects_effort_the_agent_runtime_does_not_know(self):
+        text = book(WO_1 + "\n- Effort: extreme", DONE_1)
+
+        problems = check_book(text, ROLES, MATRIX, None)
+
+        self.assertEqual(
+            problems,
+            ["line 8: WO-1 (dispatcher) Effort: extreme is not one of low, medium, high, xhigh, max"],
+        )
+
+    def test_after_must_name_existing_work_orders(self):
+        text = book(WO_1 + "\n- After: WO-9, DONE-1", DONE_1)
+
+        problems = check_book(text, ROLES, MATRIX, None)
+
+        self.assertEqual(
+            problems,
+            [
+                "line 8: WO-1 (dispatcher) After: WO-9 not found",
+                "line 8: WO-1 (dispatcher) After: DONE-1 is not WO",
+            ],
+        )
+
+    def test_after_must_name_an_earlier_work_order(self):
+        for waited in ("WO-1", "WO-2"):
+            with self.subTest(waited=waited):
+                text = book(WO_1 + f"\n- After: {waited}", DONE_1, WO_2)
+
+                self.assertEqual(
+                    check_book(text, ROLES, MATRIX, None),
+                    [f"line 8: WO-1 (dispatcher) After: {waited} is not an earlier WO"],
+                )
 
     def test_rejects_field_its_kind_does_not_define(self):
         text = book(WO_1 + "\n- Note: I also looked at the old exporter")
@@ -591,6 +631,29 @@ class NextActionTest(unittest.TestCase):
             "WO-4 → architect · Plan export · model fable · resume: Q-1 answered by DEC-2",
         )
 
+    def test_next_prints_effort_after_model(self):
+        text = book(*PLANNING[:-1], WO_4 + "\n- Model: opus\n- Effort: high")
+
+        self.assertEqual(next_of(text), "WO-4 → architect · Plan export · model opus · effort high")
+
+    def test_work_order_waits_until_every_work_order_it_runs_after_is_closed(self):
+        waiting = WO_5_PARALLEL + "\n- After: WO-4, WO-6"
+        sibling = WO_4.replace("WO-4", "WO-6").replace("Plan export", "Export rates")
+        closes_4 = DONE_2.replace("DONE-2", "DONE-3").replace("WO-2", "WO-4").replace(
+            "Next: WO-3", "Next: none"
+        )
+        closes_6 = closes_4.replace("DONE-3", "DONE-4").replace("WO-4", "WO-6")
+        cases = (
+            ("both open", (), "WO-4 → architect · Plan export\nWO-6 → architect · Export rates"),
+            ("one closed", (closes_4,), "WO-6 → architect · Export rates"),
+            ("all closed", (closes_4, closes_6), "WO-5 → architect · Export docs"),
+        )
+        for name, closures, expected in cases:
+            with self.subTest(name):
+                text = book(*PLANNING, waiting, sibling, *closures)
+
+                self.assertEqual(next_of(text), expected)
+
     def test_lists_every_open_work_order_one_per_line(self):
         text = book(*PLANNING, WO_5_PARALLEL)
 
@@ -798,7 +861,7 @@ class CommandLineTest(CommandLineCase):
         with mock.patch.object(book_script, "HANDOFFS_PATH", broken):
             result = self.run_cli("check", str(self.book_path))
 
-        self.assertEqual(result, (2, "", "handoffs.md: line 30: wrong cell count 5\n"))
+        self.assertEqual(result, (2, "", "handoffs.md: line 33: wrong cell count 5\n"))
 
     def test_ids_works_while_an_agent_is_mid_write(self):
         self.book_path.write_text(book(WO_1, DONE_1.replace("Next: none", "Next: WO-2")))
@@ -1227,7 +1290,7 @@ class HandoffMatrixTest(unittest.TestCase):
     def test_real_matrix_parses_clean(self) -> None:
         rows, problems = parse_handoffs(HANDOFFS_PATH.read_text(encoding="utf-8"))
 
-        self.assertEqual((len(rows), problems + handoff_problems(rows, real_roles())), (56, []))
+        self.assertEqual((len(rows), problems + handoff_problems(rows, real_roles())), (59, []))
 
     def test_matrix_defects_reported(self) -> None:
         cases = (
@@ -1381,17 +1444,50 @@ class HandoffRulesTest(unittest.TestCase):
             with self.subTest(edge=edge):
                 self.assertEqual(check_book(text, ROLES, MATRIX, None), [])
 
+    def test_research_fans_out_to_slices_and_synthesis_waits_for_them(self) -> None:
+        roles = real_roles()
+        lead = "research-lead"
+        slice_order = (
+            work_order(2, lead, "researcher", AFTER_HANDOFF_CUTOFF) + "\n- Effort: medium"
+        )
+        planned = book(
+            work_order(1, DISPATCHER_NAME, lead, AFTER_HANDOFF_CUTOFF),
+            result(lead, "WO-2, WO-3, WO-4", AFTER_HANDOFF_CUTOFF),
+            slice_order,
+            work_order(3, lead, "researcher", AFTER_HANDOFF_CUTOFF),
+            work_order(4, lead, "research-synthesizer", AFTER_HANDOFF_CUTOFF)
+            + "\n- After: WO-2, WO-3",
+        )
+        slice_results = (
+            f"## DONE-{number} · {AFTER_HANDOFF_CUTOFF} 11:0{number} · researcher · Slice\n"
+            f"- Closes: WO-{number}\n"
+            "- Result: research/code.md\n"
+            "- Evidence: 12 facts path:line\n"
+            "- Next: none"
+            for number in (2, 3)
+        )
+        slices_done = planned + "\n" + "\n\n".join(slice_results) + "\n"
+
+        self.assertEqual(check_book(planned, roles, build_matrix_for(roles), None), [])
+        self.assertEqual(
+            next_of(planned),
+            "WO-2 → researcher · Step 2 · effort medium\nWO-3 → researcher · Step 3",
+        )
+        self.assertEqual(check_book(slices_done, roles, build_matrix_for(roles), None), [])
+        self.assertEqual(next_of(slices_done), "WO-4 → research-synthesizer · Step 4")
+
     def test_next_none_only_for_none_roles(self) -> None:
         cases = (
             (
-                "researcher",
+                "research-synthesizer",
                 [
                     (
-                        "line 9: DONE-1 (researcher)"
-                        " Next: none — researcher always hands off (handoffs.md)"
+                        "line 9: DONE-1 (research-synthesizer)"
+                        " Next: none — research-synthesizer always hands off (handoffs.md)"
                     )
                 ],
             ),
+            ("researcher", []),
             ("git-manager", []),
         )
         for author, problems in cases:
