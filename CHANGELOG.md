@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-16)
 
 - A flow can start in a folder that holds several repositories side by side. Every repository the change touches gets the same branch, work lands per repository in its own worktree, and your checkouts stay on their branches. See [Several repositories](docs/flow.md#several-repositories).
 - On Codex, start such a flow with the permission profile in [Start Codex in a folder of repositories](docs/install.md#start-codex-in-a-folder-of-repositories). Work then lands inside the sandbox, without a step by hand.
