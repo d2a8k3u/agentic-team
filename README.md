@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/github/license/d2a8k3u/agentic-team)](LICENSE)
 [![Python 3.11 or newer](https://img.shields.io/badge/python-%E2%89%A53.11-blue)](docs/install.md#requirements)
 
-A team of 14 specialist agents that takes a feature from your request to a reviewed, documented change. A researcher, a product analyst, an architect and a planner prepare the work, engineers build it test first, QA verifies every task and an auditor checks the result against your request. Every step is a work order in one file, `book.md`, and nothing is built before you approve the plan.
+A team of 16 specialist agents that takes a feature from your request to a reviewed, documented change. Researchers working in parallel, a product analyst, an architect and a planner prepare the work, engineers build it test first, QA verifies every task and an auditor checks the result against your request. Every step is a work order in one file, `book.md`, and nothing is built before you approve the plan.
 
 It runs in Claude Code. Codex and OpenCode run the same flow with a few steps done by hand.
 
@@ -40,7 +40,7 @@ Describe the change in a session and ask for a team flow:
 Team flow: add CSV export to the reports page.
 ```
 
-The session becomes a dispatcher. It writes your request to `.agent-docs/<date>-<slug>/brief.md`, opens `book.md` next to it and hands the first work order to the researcher. From there each agent reads its work order from the book, does it and writes the result and the next work order back.
+The session becomes a dispatcher. It writes your request to `.agent-docs/<date>-<slug>/brief.md`, opens `book.md` next to it and hands the first work order to the research lead. From there each agent reads its work order from the book, does it and writes the result and the next work order back.
 
 ![Research, requirements, UI spec, technical design and plan lead to the design gate; build and QA, audit, docs and handover lead to the handover gate. Requests that span several milestones start with a roadmap gate.](docs/images/flow.png)
 

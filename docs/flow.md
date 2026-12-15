@@ -12,6 +12,8 @@ Everything the flow knows is in that directory, not in the conversation. After a
 .agent-docs/<YYYY-MM-DD>-<slug>/
   brief.md               your request and your answers, word for word
   book.md                work orders, questions, decisions and results
+  research-plan.md       the research questions
+  research/<slice>.md    one answer per question
   research.md
   roadmap.md             only when the request spans several milestones
   prd.md
@@ -33,7 +35,7 @@ Each task is built in its own git worktree in `.agent-docs/worktrees/`, and the 
 
 | Phase | What happens |
 |---|---|
-| Research | The researcher collects verified facts about the code and the options. |
+| Research | The research lead splits the request into one to five questions in `research-plan.md`. Researchers answer them in parallel, each in `research/<slice>.md`, and the research synthesizer checks every claim and merges them into `research.md`. For a request with no precedent in the code (a new domain, concurrency, security, model behaviour) the slices also cover prior art, papers and known failure modes. |
 | Roadmap gate | Only for a request with several milestones: you approve `roadmap.md`, and each milestone then gets its own design gate and audit. |
 | Requirements | The product analyst writes `prd.md`. |
 | UI spec | The designer writes `ui-spec.md` when there are new screens. |
@@ -45,7 +47,7 @@ Each task is built in its own git worktree in `.agent-docs/worktrees/`, and the 
 | Docs and handover | The tech writer updates the docs and writes `handover.md`. |
 | Handover gate | You approve `handover.md`. |
 
-In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most three at a time. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step.
+In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most five at a time. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step.
 
 ## Questions and gates
 
@@ -59,7 +61,9 @@ Each role runs as the agent `agentic-team:<role>`, with the tools and the model 
 
 | Role | Model | Delivers |
 |---|---|---|
-| `researcher` | sonnet | `research.md`: verified facts with paths and versions, approaches with trade-offs |
+| `research-lead` | opus | `research-plan.md`: the research questions, their sources and the model and effort each runs with |
+| `researcher` | sonnet | `research/<slice>.md`: verified facts with paths, versions and sources for one question |
+| `research-synthesizer` | opus | `research.md`: checked facts, approaches with trade-offs and a recommendation |
 | `product-analyst` | sonnet | `prd.md`: user stories, measurable acceptance criteria, scope in and out |
 | `designer` | opus | `ui-spec.md` for new screens and flows, or a UX review |
 | `architect` | opus | `technical-design.md` and `roadmap.md`: components, interfaces, error handling, testing strategy |
@@ -74,7 +78,7 @@ Each role runs as the agent `agentic-team:<role>`, with the tools and the model 
 | `git-manager` | sonnet | worktrees, landing, squash, baseline and full test runs |
 | `tech-writer` | sonnet | repository docs and `handover.md` |
 
-A work order can set another model in its `Model:` line. Codex and OpenCode ignore both and run every agent on the model your host configuration sets.
+A work order can set another model in its `Model:` line and another reasoning effort in its `Effort:` line. Codex and OpenCode ignore both lines and the effort in the agent files, and run every agent on the model your host configuration sets.
 
 ## Use one agent on its own
 
