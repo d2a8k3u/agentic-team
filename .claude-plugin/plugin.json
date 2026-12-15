@@ -1,6 +1,6 @@
 {
   "name": "agentic-team",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Specialist agents take a feature from your request to a reviewed, documented change: you approve the plan, agents build it test first, QA checks every task and an auditor checks the result.",
   "author": {
     "name": "David Kulhanek",
