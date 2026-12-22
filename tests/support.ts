@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
+import type { CliIo } from "../skills/agentic-team-flow/scripts/cli.ts";
 
 const CHILD_TIMEOUT_MS = 60_000;
 
@@ -39,6 +40,21 @@ export function runNode(
   });
   if (error) throw error;
   return { status, stdout, stderr };
+}
+
+export function memoryIo(now: Date): { io: CliIo; outLines: string[]; errLines: string[] } {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const io: CliIo = {
+    now: () => new Date(now),
+    out: (line) => {
+      outLines.push(line);
+    },
+    err: (line) => {
+      errLines.push(line);
+    },
+  };
+  return { io, outLines, errLines };
 }
 
 export function gitRepo(dir: string): (...args: string[]) => string {
