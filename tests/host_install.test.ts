@@ -548,8 +548,14 @@ function unwritableSkillsParent(_repo: string, home: string): string {
   return home;
 }
 
+function directoryAtAgentTarget(_repo: string, home: string): string {
+  mkdirSync(join(home, ".codex", "agents", "agentic-team-tech-writer.toml"), { recursive: true });
+  return home;
+}
+
 const ENVIRONMENT_ERRORS: ReadonlyArray<[string, BreakEnvironment, string]> = [
   ["quoted_home", quotedHome, "HOME path holds"],
+  ["directory_at_agent_target", directoryAtAgentTarget, "EISDIR"],
   ["source_symlink", sourceSymlink, "skills/tdd/linked.md: symlink in source"],
   ["no_generated_agents", noGeneratedAgents, "hosts/codex/agents: no generated agent files"],
   ["unwritable_skills_parent", unwritableSkillsParent, "/.agents/skills: not writable"],
@@ -593,6 +599,53 @@ test("manifest entry outside host dirs is refused", () => {
   );
   assert.deepEqual(snapshot(home), before);
 });
+
+const SHA_OF_NOTHING = sha("");
+const FILES_REFUSAL = "files must map absolute paths to sha256 hex digests";
+const MALFORMED_MANIFESTS: ReadonlyArray<[string, (flowDir: string) => string, string]> = [
+  ["not_json", () => "{", "not JSON: "],
+  ["not_object", () => "[]", "not a JSON object"],
+  [
+    "short_sha",
+    (flowDir) => JSON.stringify({ dirs: [], files: { [join(flowDir, "SKILL.md")]: "abc" } }),
+    FILES_REFUSAL,
+  ],
+  [
+    "parent_segment",
+    (flowDir) =>
+      JSON.stringify({ dirs: [], files: { [`${flowDir}/../../../.ssh/key`]: SHA_OF_NOTHING } }),
+    FILES_REFUSAL,
+  ],
+  [
+    "relative_dir",
+    () => JSON.stringify({ dirs: [".agents"], files: {} }),
+    "dirs must list absolute paths",
+  ],
+];
+
+for (const [paramId, manifestText, reason] of MALFORMED_MANIFESTS) {
+  test(`malformed manifest exits 2 and writes nothing[${paramId}]`, () => {
+    const repo = makeRepo();
+    const home = makeHome();
+    assert.equal(runInstaller(repo, home, "codex").status, 0);
+    const manifestFile = join(flowDirOf(home), MANIFEST_NAME);
+    writeFileSync(manifestFile, manifestText(flowDirOf(home)));
+    const before = snapshot(home);
+
+    const install = runInstaller(repo, home, "codex");
+    const uninstall = runInstaller(repo, home, "codex", "--uninstall");
+
+    for (const result of [install, uninstall]) {
+      assert.equal(result.status, 2);
+      assert.equal(result.stderr.split("\n").filter(Boolean).length, 1);
+      assert.ok(
+        result.stderr.startsWith(`${manifestFile}: invalid manifest: ${reason}`),
+        result.stderr,
+      );
+    }
+    assert.deepEqual(snapshot(home), before);
+  });
+}
 
 test("uninstall without manifest reports not installed", () => {
   const result = runInstaller(makeRepo(), makeHome(), "opencode", "--uninstall");
