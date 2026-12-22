@@ -4,8 +4,8 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 
 ## Requirements
 
-- macOS or Linux. The flow's scripts do not start on native Windows.
-- Python 3.11 or newer as `python3`, on every host. The flow runs `book.py`, `flow.py` and `stack.py` with it, and Codex and OpenCode also run the installer with it. The Python that ships with macOS is older; check with `python3 --version`.
+- macOS or Linux. The flow's scripts do not run on native Windows.
+- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `flow.ts` and `stack.ts` with it, and Codex and OpenCode also run the installer with it. Check with `node --version`.
 - git. Engineers build each task in its own worktree, and the git manager lands it.
 
 ## Claude Code
@@ -26,7 +26,7 @@ claude plugin uninstall agentic-team@d2a8k3u-construct
 Install from the root of your clone:
 
 ```sh
-python3 hosts/host_install.py codex
+node hosts/host_install.ts codex
 ```
 
 This puts the flow skill and the skills it bundles into `~/.agents/skills/agentic-team-flow` and one file per agent into `~/.codex/agents/agentic-team-<role>.toml`. It refuses to overwrite a file it did not install or that you changed since, and names the file.
@@ -65,7 +65,7 @@ The profile covers the repositories that are there when Codex starts, so restart
 - In a single repository, land each work order yourself. Landing fails inside the Codex sandbox, so the git manager asks you to do it. Run this in your own terminal from the project directory and paste the line it prints into the chat:
 
   ```sh
-  python3 ~/.agents/skills/agentic-team-flow/scripts/flow.py land <book> WO-<n> --outside-sandbox
+  node ~/.agents/skills/agentic-team-flow/scripts/flow.ts land <book> WO-<n> --outside-sandbox
   ```
 
   `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. The command acts only on the repository you run it in, runs no git hooks and keeps the worktree and the branch. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
@@ -77,7 +77,7 @@ Files the agents wrote run outside the sandbox as soon as your own tools run the
 ### Uninstall from Codex
 
 ```sh
-python3 hosts/host_install.py codex --uninstall
+node hosts/host_install.ts codex --uninstall
 ```
 
 It removes only the files it installed, and refuses to remove one you changed since.
@@ -87,7 +87,7 @@ It removes only the files it installed, and refuses to remove one you changed si
 Install from the root of your clone:
 
 ```sh
-python3 hosts/host_install.py opencode
+node hosts/host_install.ts opencode
 ```
 
 This puts the flow skill and the skills it bundles into `~/.config/opencode/skills/agentic-team-flow` and one file per agent into `~/.config/opencode/agents/`. Start OpenCode as usual with `opencode`.
@@ -97,7 +97,7 @@ Each agent keeps the tool limits of its file, and your global OpenCode rules sti
 ### Uninstall from OpenCode
 
 ```sh
-python3 hosts/host_install.py opencode --uninstall
+node hosts/host_install.ts opencode --uninstall
 ```
 
 ## Differences on Codex and OpenCode

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes go into the latest release only. Before you report, update the plugin and check that the problem is still there: `claude plugin update agentic-team@d2a8k3u-construct` on Claude Code, or `git pull` in your clone and `python3 hosts/host_install.py <host>` on Codex and OpenCode.
+Security fixes go into the latest release only. Before you report, update the plugin and check that the problem is still there: `claude plugin update agentic-team@d2a8k3u-construct` on Claude Code, or `git pull` in your clone and `node hosts/host_install.ts <host>` on Codex and OpenCode.
 
 ## Report a vulnerability
 
@@ -12,7 +12,7 @@ Report anything that breaks what the plugin promises about your code and your sy
 
 - An agent runs something destructive or outward-facing, such as a push, a deploy or a change to production data, without asking you first.
 - An agent edits or commits on `main`, `master`, `dev`, `develop` or `staging`.
-- `flow.py land --outside-sandbox` changes a repository other than the one you run it in, or runs its git hooks.
+- `flow.ts land --outside-sandbox` changes a repository other than the one you run it in, or runs its git hooks.
 - The Codex or OpenCode installer writes or deletes a file outside the directories [Install](docs/install.md) names, or overwrites a file it did not install.
 
-Include the plugin version, the host and its version (Claude Code, Codex or OpenCode), the Python version, the OS and the smallest steps that show the problem. Use made-up data, never real secrets or personal data.
+Include the plugin version, the host and its version (Claude Code, Codex or OpenCode), the Node version, the OS and the smallest steps that show the problem. Use made-up data, never real secrets or personal data.

@@ -100,4 +100,4 @@ You can call one role for a single review, design or change without a flow. The 
 
 ## The book
 
-Agents and the dispatcher add to `book.md` only through `book.py` and `flow.py` in `skills/agentic-team-flow/scripts/`. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+Agents and the dispatcher add to `book.md` only through `book.ts` and `flow.ts` in `skills/agentic-team-flow/scripts/`. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.

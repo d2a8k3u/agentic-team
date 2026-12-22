@@ -5,7 +5,7 @@
 [![CI status](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/d2a8k3u/agentic-team/actions/workflows/ci.yml)
 [![latest release](https://img.shields.io/github/v/release/d2a8k3u/agentic-team)](https://github.com/d2a8k3u/agentic-team/releases/latest)
 [![license](https://img.shields.io/github/license/d2a8k3u/agentic-team)](LICENSE)
-[![Python 3.11 or newer](https://img.shields.io/badge/python-%E2%89%A53.11-blue)](docs/install.md#requirements)
+[![Node 22.18 or newer](https://img.shields.io/badge/node-%E2%89%A522.18-blue)](docs/install.md#requirements)
 
 A team of 16 specialist agents that takes a feature from your request to a reviewed, documented change. Researchers working in parallel, a product analyst, an architect and a planner prepare the work, engineers build it test first, QA verifies every task and an auditor checks the result against your request. Every step is a work order in one file, `book.md`, and nothing is built before you approve the plan.
 
@@ -13,7 +13,7 @@ It runs in Claude Code. Codex and OpenCode run the same flow with a few steps do
 
 ## Install
 
-You need Python 3.11 or newer and git on every host: the flow runs its scripts with `python3` and builds in git worktrees.
+You need Node 22.18 or newer and git on every host: the flow runs its scripts with `node` and builds in git worktrees.
 
 In Claude Code:
 
@@ -27,7 +27,7 @@ For Codex, from a clone of this repository:
 ```sh
 git clone https://github.com/d2a8k3u/agentic-team.git
 cd agentic-team
-python3 hosts/host_install.py codex
+node hosts/host_install.ts codex
 ```
 
 For OpenCode, run the same with `opencode` in place of `codex`. Codex needs extra start flags, see [Install](docs/install.md#codex).
