@@ -97,9 +97,8 @@ RUNTIME_SCRIPT_GLOBS = (
 )
 ROLE_COUNT = 16
 AGENT_COUNT = 16
+RUNTIME_DEPENDENCY_KEYS = {"dependencies", "optionalDependencies", "peerDependencies"}
 DEPENDENCY_MANIFESTS = (
-    "package.json",
-    "package-lock.json",
     "yarn.lock",
     "pnpm-lock.yaml",
     "bun.lockb",
@@ -337,4 +336,11 @@ def test_runtime_imports_are_stdlib_or_local() -> None:
 
 
 def test_no_dependency_manifest_at_root() -> None:
+    root, scripts = (
+        json.loads(read(folder / "package.json"))
+        for folder in (REPO_ROOT, FLOW_SKILL / "scripts")
+    )
+
     assert under_repo(DEPENDENCY_MANIFESTS) == []
+    assert RUNTIME_DEPENDENCY_KEYS & (root.keys() | scripts.keys()) == set()
+    assert root["overrides"] == {}
