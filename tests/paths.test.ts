@@ -28,6 +28,13 @@ test("isWithin refuses a relative path", () => {
   assert.throws(() => isWithin("/r/a", "r"), /not an absolute path: r/);
 });
 
+test("isWithin refuses dot segments", () => {
+  const escaping = "/r/../etc/passwd";
+
+  assert.throws(() => isWithin(escaping, "/r"), { message: `not a resolved path: ${escaping}` });
+  assert.throws(() => isWithin("/r/a", "/r/."), { message: "not a resolved path: /r/." });
+});
+
 test("resolves missing then dotdot outside root", () => {
   const root = tempDir();
 
@@ -80,7 +87,25 @@ test("symlink loop throws", () => {
   symlinkSync("loopb", `${dir}/loopa`);
   symlinkSync("loopa", `${dir}/loopb`);
 
-  assert.throws(() => resolvePath(`${dir}/loopa/x`), { code: "ELOOP", message: /loopa/ });
+  const looping = `${dir}/loopa/x`;
+
+  assert.throws(() => resolvePath(looping), { message: `Symlink loop from ${looping}` });
+});
+
+test("refuses a loop popped by dotdot", () => {
+  const root = `${tempDir()}/root`;
+  const outside = tempDir();
+  mkdirSync(root);
+  symlinkSync("loop", `${root}/loop`);
+  symlinkSync(outside, `${root}/x`);
+  symlinkSync("loop/../x", `${root}/docs`);
+
+  const viaLink = { message: `Symlink loop from ${root}/docs/wt` };
+  const viaDotdot = { message: `Symlink loop from ${root}/loop/../x/f` };
+
+  assert.throws(() => resolvePath(`${root}/docs/wt`), viaLink);
+  assert.throws(() => contained(root, "docs/wt"), viaLink);
+  assert.throws(() => contained(root, "loop/../x/f"), viaDotdot);
 });
 
 test("contained keeps inside and drops escape", () => {

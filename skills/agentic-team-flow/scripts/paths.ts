@@ -1,18 +1,16 @@
 import { lstatSync, readlinkSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
 const SYMLINK_LOOP = "ELOOP";
 
 type ResolvedLinks = Map<string, string | null>;
 
-interface Walk {
-  path: string;
-  complete: boolean;
-}
+type LoopFreePath = string | null;
 
 export function resolvePath(path: string): string {
   const start = isAbsolute(path) ? sep : process.cwd();
-  const resolved = walk(start, path, new Map()).path;
+  const resolved = walk(start, path, new Map());
+  if (resolved === null) throw new Error(`Symlink loop from ${path}`);
   refuseSymlinkLoop(resolved);
   return resolved;
 }
@@ -28,10 +26,9 @@ export function contained(root: string, rel: string): string | null {
   return isWithin(target, resolvedRoot) ? target : null;
 }
 
-function walk(start: string, rest: string, resolvedLinks: ResolvedLinks): Walk {
-  const components = rest.split(sep);
+function walk(start: string, rest: string, resolvedLinks: ResolvedLinks): LoopFreePath {
   let path = start;
-  for (const [index, component] of components.entries()) {
+  for (const component of rest.split(sep)) {
     if (component === "" || component === ".") continue;
     if (component === "..") {
       path = dirname(path);
@@ -42,9 +39,8 @@ function walk(start: string, rest: string, resolvedLinks: ResolvedLinks): Walk {
       path = candidate;
       continue;
     }
-    const rawRest = components.slice(index + 1).join(sep);
     const known = resolvedLinks.get(candidate);
-    if (known === null) return { path: resolve(candidate, rawRest), complete: false };
+    if (known === null) return null;
     if (known !== undefined) {
       path = known;
       continue;
@@ -52,11 +48,11 @@ function walk(start: string, rest: string, resolvedLinks: ResolvedLinks): Walk {
     resolvedLinks.set(candidate, null);
     const target = readlinkSync(candidate);
     const followed = walk(isAbsolute(target) ? sep : path, target, resolvedLinks);
-    if (!followed.complete) return { path: resolve(followed.path, rawRest), complete: false };
-    resolvedLinks.set(candidate, followed.path);
-    path = followed.path;
+    if (followed === null) return null;
+    resolvedLinks.set(candidate, followed);
+    path = followed;
   }
-  return { path, complete: true };
+  return path;
 }
 
 function isSymlink(path: string): boolean {
@@ -82,5 +78,11 @@ function isSystemError(error: unknown): error is NodeJS.ErrnoException {
 
 function absoluteSegments(path: string): string[] {
   if (!isAbsolute(path)) throw new Error(`not an absolute path: ${path}`);
-  return path.split(sep).filter((segment) => segment !== "");
+  const segments = path.split(sep).filter((segment) => segment !== "");
+  if (segments.some(isDotSegment)) throw new Error(`not a resolved path: ${path}`);
+  return segments;
+}
+
+function isDotSegment(segment: string): boolean {
+  return segment === "." || segment === "..";
 }
