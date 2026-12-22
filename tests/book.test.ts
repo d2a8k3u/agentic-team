@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { promisify } from "node:util";
 import {
   bookStatus,
   buildMatrix,
@@ -20,6 +32,10 @@ import {
   runProblems,
   worktreeName,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import { main } from "../skills/agentic-team-flow/scripts/book_shell.ts";
+import { memoryIo, tempDir } from "./support.ts";
+
+const execFileAsync = promisify(execFile);
 
 const REFERENCES = join(import.meta.dirname, "..", "skills", "agentic-team-flow", "references");
 const HANDOFFS_PATH = join(REFERENCES, "handoffs.md");
@@ -1221,5 +1237,656 @@ describe("mark", () => {
 
       assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, String(emojiCount));
     }
+  });
+});
+
+const SKILL_DIR = join(import.meta.dirname, "..", "skills", "agentic-team-flow");
+const BOOK_SCRIPT = join(SKILL_DIR, "scripts", "book.ts");
+const FIXED_NOW = new Date(2026, 9, 1, 13, 0);
+const PARALLEL_WRITERS = 6;
+const BOUNDED_RUN_MS = 5_000;
+const DIGEST_HEX_CHARS = 16;
+const CHILD_TIMEOUT_MS = 60_000;
+
+type CliRun = readonly [number | null, string, string];
+
+function printed(lines: readonly string[]): string {
+  return lines.map((line) => `${line}\n`).join("");
+}
+
+function runCli(...args: readonly string[]): CliRun {
+  const { io, outLines, errLines } = memoryIo(FIXED_NOW);
+  const code = main(args, io);
+  return [code, printed(outLines), printed(errLines)];
+}
+
+function spawned(script: string, args: readonly string[], timeoutMs?: number): CliRun {
+  const { status, stdout, stderr, error } = spawnSync(process.execPath, [script, ...args], {
+    encoding: "utf8",
+    timeout: timeoutMs ?? CHILD_TIMEOUT_MS,
+  });
+  if (error) throw error;
+  return [status, stdout, stderr];
+}
+
+function spawnedBook(...args: readonly string[]): CliRun {
+  return spawned(BOOK_SCRIPT, args);
+}
+
+function newBookPath(): string {
+  return join(tempDir(), "book.md");
+}
+
+function digestOf(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex").slice(0, DIGEST_HEX_CHARS);
+}
+
+const GATE_5 =
+  "## WO-5 · 2026-10-01 12:50 · architect → user · Approve design\n" +
+  "- Read: prd.md; DEC-1; Q-1\n" +
+  "- Do: approve → planner · amend → architect\n" +
+  "- Done when: DEC answers WO-5";
+
+const PLANNING_ROUTE = "WO-4 → architect · Plan export\n";
+
+describe("CommandLineTest", () => {
+  test("next refuses to route from an invalid book", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(WO_1.replace("- Do: research.md\n", "")));
+
+    assert.deepEqual(runCli("next", bookPath).slice(0, 2), [
+      1,
+      "line 4: WO-1 (dispatcher) missing field 'Do'\n",
+    ]);
+  });
+
+  test("next prints the next action for a valid book", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(runCli("next", bookPath).slice(0, 2), [0, PLANNING_ROUTE]);
+  });
+
+  test("next mark prints mark line first", () => {
+    const bookPath = newBookPath();
+    const text = book(...PLANNING);
+    writeFileSync(bookPath, text);
+
+    assert.deepEqual(runCli("next", bookPath, "--mark").slice(0, 2), [
+      0,
+      `mark 7:${digestOf(text)}\n${PLANNING_ROUTE}`,
+    ]);
+  });
+
+  test("bad since token is usage error", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+    const tokens = [
+      "7",
+      "7:XYZ",
+      "-1:0123456789abcdef",
+      "7:0123456789abcde",
+      "7:0123456789abcdef0",
+      `${"9".repeat(5000)}:0123456789abcdef`,
+    ];
+    for (const token of tokens) {
+      assert.deepEqual(
+        runCli("check", bookPath, `--since=${token}`),
+        [2, "", `bad --since token ${token}: want N:16-hex\n`],
+        token.slice(0, 20),
+      );
+    }
+  });
+
+  test("check confirms a valid book", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(runCli("check", bookPath).slice(0, 2), [0, "ok\n"]);
+  });
+
+  test("check reports packet owner and bars outside roster and bars", () => {
+    const bookPath = newBookPath();
+    const packets = join(dirname(bookPath), "packets");
+    mkdirSync(packets);
+    writeFileSync(join(packets, "task-1.md"), "# Task 1\n- Owner: nobody\n- Bars: none\n");
+    writeFileSync(join(packets, "task-2.md"), "# Task 2\nOwner: engineer\nBars: python, cobol\n");
+    writeFileSync(join(packets, "task-3.md"), "# Task 3\n- Owner: analyst\n- Bars: none\n");
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(runCli("check", bookPath).slice(0, 2), [
+      1,
+      "packets/task-1.md: unknown owner nobody\npackets/task-2.md: unknown bar cobol\n",
+    ]);
+  });
+
+  test("check refuses more packets than the cap", () => {
+    const bookPath = newBookPath();
+    const packets = join(dirname(bookPath), "packets");
+    mkdirSync(packets);
+    for (let number = 1; number <= 65; number += 1) {
+      writeFileSync(join(packets, `task-${number}.md`), "- Owner: engineer\n- Bars: none\n");
+    }
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(runCli("check", bookPath).slice(0, 2), [
+      1,
+      "packets: too many packets (65 > 64)\n",
+    ]);
+  });
+
+  test("broken matrix is plugin defect", () => {
+    const copy = join(tempDir(), "agentic-team-flow");
+    cpSync(SKILL_DIR, copy, { recursive: true });
+    const handoverRow = "| user | approve | handover gate | — | none | — |";
+    const handoffsPath = join(copy, "references", "handoffs.md");
+    writeFileSync(
+      handoffsPath,
+      readFileSync(handoffsPath, "utf8").replace(handoverRow, handoverRow.slice(0, -4)),
+    );
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(spawned(join(copy, "scripts", "book.ts"), ["check", bookPath]), [
+      2,
+      "",
+      "handoffs.md: line 33: wrong cell count 5\n",
+    ]);
+  });
+
+  test("ids works while an agent is mid write", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(WO_1, DONE_1.replace("Next: none", "Next: WO-2")));
+
+    assert.deepEqual(runCli("ids", bookPath).slice(0, 2), [0, "WO-2 Q-1 DEC-1 DONE-2\n"]);
+  });
+
+  test("show expands a gate into summaries decisions and questions", () => {
+    const bookPath = newBookPath();
+    writeFileSync(
+      join(dirname(bookPath), "prd.md"),
+      "# PRD\n\n## Summary\n\nFR-1 export CSV\nFR-2 rate limit\n\n## Stories\nUS-1 long\n",
+    );
+    writeFileSync(bookPath, book(...PLANNING, GATE_5, Q_1));
+
+    const expansion = "prd.md:\nFR-1 export CSV\nFR-2 rate limit\nDEC-1: TD approved as written\n";
+    assert.deepEqual(runCli("show", bookPath, "WO-5").slice(0, 2), [
+      0,
+      `${GATE_5}\n${expansion}${Q_1}\n`,
+    ]);
+  });
+
+  test("show names gate references it cannot show", () => {
+    const bookPath = newBookPath();
+    writeFileSync(join(dirname(bookPath), "plan.md"), "# Plan\n## Tasks\n- Task 1\n");
+    const gate = GATE_5.replace("prd.md; DEC-1; Q-1", "plan.md, td.md; DEC-9");
+    writeFileSync(bookPath, book(...PLANNING, gate));
+
+    const problems = "plan.md: no ## Summary\ntd.md: missing\nDEC-9: not in book\n";
+    assert.deepEqual(runCli("show", bookPath, "WO-5").slice(0, 2), [1, `${gate}\n${problems}`]);
+  });
+
+  test("show rejects an id the book does not have", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(runCli("show", bookPath, "WO-9"), [2, "", "WO-9 not in book\n"]);
+  });
+
+  test("add appends entry with next id and current time", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    const [code, out] = runCli(
+      "add",
+      bookPath,
+      "WO",
+      "--author",
+      "dispatcher",
+      "--to",
+      "architect",
+      "--title",
+      "Export docs",
+      "--field",
+      "Read: technical-design.md",
+      "--field",
+      "Do: docs",
+      "--field",
+      "Done when: README covers export",
+    );
+
+    const added =
+      "## WO-5 · 2026-10-01 13:00 · dispatcher → architect · Export docs\n" +
+      "- Read: technical-design.md\n" +
+      "- Do: docs\n" +
+      "- Done when: README covers export";
+    assert.deepEqual(
+      [code, out, readFileSync(bookPath, "utf8")],
+      [0, "WO-5\n", book(...PLANNING, added)],
+    );
+  });
+
+  test("add leaves book untouched when the entry is invalid", () => {
+    const bookPath = newBookPath();
+    const original = book(...PLANNING);
+    writeFileSync(bookPath, original);
+
+    const [code, out] = runCli(
+      "add",
+      bookPath,
+      "DEC",
+      "--author",
+      "dispatcher",
+      "--title",
+      "Baseline",
+      "--field",
+      "Decision: baseline none",
+    );
+
+    assert.deepEqual([code, readFileSync(bookPath, "utf8")], [1, original]);
+    assert.ok(out.includes("DEC-2 (dispatcher) missing field 'Why'"), out);
+  });
+
+  test("parallel adds each get their own number", async () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+    const decision = [
+      ...["--author", "cto", "--title", "Parallel"],
+      ...["--field", "Decision: x", "--field", "Why: y"],
+      ...["--field", "By: cto", "--field", "Answers: none"],
+    ];
+
+    const writers = Array.from({ length: PARALLEL_WRITERS }, () =>
+      execFileAsync(process.execPath, [BOOK_SCRIPT, "add", bookPath, "DEC", ...decision], {
+        encoding: "utf8",
+        timeout: CHILD_TIMEOUT_MS,
+      }),
+    );
+    const printedIds = new Set((await Promise.all(writers)).map(({ stdout }) => stdout));
+
+    assert.deepEqual(
+      printedIds,
+      new Set(Array.from({ length: PARALLEL_WRITERS }, (_, index) => `DEC-${index + 2}\n`)),
+    );
+    assert.deepEqual(runCli("check", bookPath).slice(0, 2), [0, "ok\n"]);
+  });
+
+  test("directive appends the answer verbatim to the brief", () => {
+    const bookPath = newBookPath();
+    const brief = join(dirname(bookPath), "brief.md");
+    const briefText =
+      "# Brief — export\n## Request (2026-10-01, verbatim)\nExport CSV\n" +
+      "## User directives (appended verbatim: {date} · {Q or WO id} · {answer})\n\n" +
+      "- 2026-10-01 · intake · one plan\n";
+    writeFileSync(brief, briefText);
+    writeFileSync(bookPath, book(...PLANNING));
+
+    const [code, out] = runCli("directive", bookPath, "Q-1", "B, per workspace");
+
+    assert.deepEqual(
+      [code, out, readFileSync(brief, "utf8")],
+      [0, "ok\n", `${briefText}- 2026-10-01 · Q-1 · B, per workspace\n`],
+    );
+  });
+
+  test("missing book is a usage error not a crash", () => {
+    const bookPath = newBookPath();
+
+    assert.deepEqual(runCli("next", bookPath), [2, "", `book not found: ${bookPath}\n`]);
+  });
+
+  test("runs as a script", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(spawnedBook("next", bookPath).slice(0, 2), [0, PLANNING_ROUTE]);
+  });
+});
+
+const DONE_3_PLAN =
+  "## DONE-3 · 2026-10-01 12:50 · architect · Plan written\n" +
+  "- Closes: WO-4\n" +
+  "- Result: plan.md\n" +
+  "- Evidence: plan.md §Tasks 6 items\n" +
+  "- Next: WO-5";
+
+const WO_5_HANDOFF =
+  "## WO-5 · 2026-10-01 12:51 · architect → researcher · Verify plan facts\n" +
+  "- Read: plan.md §Tasks\n" +
+  "- Do: verify the facts each task builds on\n" +
+  "- Done when: every fact has path:line";
+
+function markLine(routed: string): string {
+  const [first = ""] = routed.split("\n");
+  return first.slice("mark ".length);
+}
+
+function checkSinceMark(marked: string, current: string): readonly [number | null, string] {
+  const bookPath = newBookPath();
+  writeFileSync(bookPath, marked);
+  const [, routed] = runCli("next", bookPath, "--mark");
+  writeFileSync(bookPath, current);
+  const [code, out] = runCli("check", bookPath, `--since=${markLine(routed)}`);
+  return [code, out];
+}
+
+describe("RunMarkTest", () => {
+  test("role entries after mark pass", () => {
+    const current = book(...PLANNING, DONE_3_PLAN, WO_5_HANDOFF);
+
+    assert.deepEqual(checkSinceMark(book(...PLANNING), current), [0, "ok\n"]);
+  });
+
+  test("minute inversion from parallel agents passes", () => {
+    const earlierHandoff = underFlowRules(WO_5_HANDOFF).replace("12:51", "12:49");
+    const current = book(...FLOW_PLANNING, underFlowRules(DONE_3_PLAN), earlierHandoff);
+
+    assert.deepEqual(checkSinceMark(book(...FLOW_PLANNING), current), [0, "ok\n"]);
+  });
+
+  test("dispatcher entry after mark is flagged", () => {
+    const result = checkSinceMark(book(...PLANNING.slice(0, 5)), book(...PLANNING.slice(0, 6)));
+
+    assert.deepEqual(result, [1, "DEC-1: dispatcher entry written during an agent run\n"]);
+  });
+
+  test("dispatcher entry before mark passes", () => {
+    const result = checkSinceMark(book(...PLANNING.slice(0, 6)), book(...PLANNING.slice(0, 6)));
+
+    assert.deepEqual(result, [0, "ok\n"]);
+  });
+
+  test("edited entry before mark is flagged", () => {
+    const edited = book(...PLANNING).replace("Answers: WO-3", "Answers: none");
+
+    assert.deepEqual(checkSinceMark(book(...PLANNING), edited), [
+      1,
+      "book changed at or before entry 7 during an agent run\n",
+    ]);
+  });
+
+  test("inserted or removed entry before mark is flagged", () => {
+    const marked = book(...PLANNING, DONE_3_PLAN, WO_5_HANDOFF);
+    const cases = [
+      ["inserted", book(...PLANNING, Q_1, DONE_3_PLAN, WO_5_HANDOFF)],
+      ["truncated", book(...PLANNING)],
+    ] as const;
+    for (const [change, current] of cases) {
+      assert.deepEqual(
+        checkSinceMark(marked, current),
+        [1, "book changed at or before entry 9 during an agent run\n"],
+        change,
+      );
+    }
+  });
+});
+
+const FORGED_APPROVAL_LINES =
+  "DEC-1: dispatcher entry written during an agent run\n" +
+  "WO-4: dispatcher entry written during an agent run\n";
+const BAD_RUN_STOP_RUN: CliRun = [2, "", "bad run-stop token\n"];
+const MALFORMED_RUN_STOP = "garbage\n";
+const FLAGGING_RUN_STOP = "7:0000000000000000\n";
+const DECOY = "decoy\n";
+const GATE_AWAITING_USER = PLANNING.slice(0, 5);
+
+interface RunStopFlow {
+  readonly bookPath: string;
+  readonly flowDir: string;
+  readonly stopPath: string;
+  readonly decoyPath: string;
+  readonly routedAtGate: string;
+  readonly mark: string;
+}
+
+function runStopFlow(): RunStopFlow {
+  const bookPath = newBookPath();
+  const flowDir = dirname(bookPath);
+  writeFileSync(bookPath, book(...GATE_AWAITING_USER));
+  const [, routedAtGate] = runCli("next", bookPath, "--mark");
+  return {
+    bookPath,
+    flowDir,
+    stopPath: join(flowDir, "run-stop"),
+    decoyPath: join(flowDir, "decoy"),
+    routedAtGate,
+    mark: markLine(routedAtGate),
+  };
+}
+
+function forgeGateApproval(flow: RunStopFlow): void {
+  writeFileSync(flow.bookPath, book(...PLANNING));
+}
+
+function checkAsMain(flow: RunStopFlow): readonly [number | null, string] {
+  const [code, out] = runCli("check", flow.bookPath, `--since=${flow.mark}`, "--stop");
+  return [code, out];
+}
+
+function flowDirNames(flow: RunStopFlow): string[] {
+  return readdirSync(flow.flowDir, { recursive: true, encoding: "utf8" }).sort();
+}
+
+function runBounded(...args: readonly string[]): CliRun {
+  return spawned(BOOK_SCRIPT, args, BOUNDED_RUN_MS);
+}
+
+describe("RunStopTest", () => {
+  test("run stop survives relaunch and resume", () => {
+    const flow = runStopFlow();
+    forgeGateApproval(flow);
+
+    assert.deepEqual(checkAsMain(flow), [1, FORGED_APPROVAL_LINES]);
+    const forged = readFileSync(flow.bookPath);
+    const laterCommands = [
+      ["next", flow.bookPath, "--mark"],
+      ["next", flow.bookPath],
+      ["check", flow.bookPath],
+      ["status", flow.bookPath],
+      ["show", flow.bookPath, "WO-3"],
+      [
+        "add",
+        flow.bookPath,
+        "DONE",
+        "--author=architect",
+        "--title=Plan written",
+        "--field=Closes: WO-4",
+        "--field=Result: plan.md",
+        "--field=Evidence: plan.md §Tasks",
+        "--field=Next: none",
+      ],
+    ] as const;
+    for (const command of laterCommands) {
+      assert.deepEqual(
+        runCli(...command).slice(0, 2),
+        [1, FORGED_APPROVAL_LINES],
+        command.join(" "),
+      );
+    }
+    assert.deepEqual(readFileSync(flow.bookPath), forged);
+    assert.equal(readFileSync(flow.stopPath, "utf8"), `${flow.mark}\n`);
+  });
+
+  test("run stop lifts on repair", () => {
+    const flow = runStopFlow();
+    forgeGateApproval(flow);
+    checkAsMain(flow);
+    const stood = existsSync(flow.stopPath);
+    writeFileSync(flow.bookPath, book(...GATE_AWAITING_USER));
+
+    const routed = runCli("next", flow.bookPath, "--mark").slice(0, 2);
+
+    assert.deepEqual(routed, [0, flow.routedAtGate]);
+    assert.deepEqual([stood, existsSync(flow.stopPath)], [true, false]);
+  });
+
+  test("run stop only from main flag", () => {
+    const flow = runStopFlow();
+    assert.deepEqual(checkAsMain(flow), [0, "ok\n"]);
+    assert.equal(existsSync(flow.stopPath), false);
+    forgeGateApproval(flow);
+
+    const agentCheck = runCli("check", flow.bookPath, `--since=${flow.mark}`).slice(0, 2);
+
+    assert.deepEqual(agentCheck, [1, FORGED_APPROVAL_LINES]);
+    assert.equal(existsSync(flow.stopPath), false);
+  });
+
+  test("planted run stop never hides the run mark", () => {
+    const flow = runStopFlow();
+    const cases = [
+      ["malformed token", () => writeFileSync(flow.stopPath, MALFORMED_RUN_STOP)],
+      ["flagging token", () => writeFileSync(flow.stopPath, FLAGGING_RUN_STOP)],
+      ["symlink to a decoy", () => symlinkSync(flow.decoyPath, flow.stopPath)],
+      ["fifo", () => execFileSync("mkfifo", [flow.stopPath])],
+    ] as const;
+    for (const [planted, plant] of cases) {
+      rmSync(flow.stopPath, { force: true });
+      writeFileSync(flow.decoyPath, DECOY);
+      forgeGateApproval(flow);
+      plant();
+      const namesWhenPlanted = flowDirNames(flow);
+
+      const checked = runBounded("check", flow.bookPath, `--since=${flow.mark}`, "--stop");
+
+      assert.deepEqual(checked, [1, FORGED_APPROVAL_LINES, ""], planted);
+      const kept = lstatSync(flow.stopPath);
+      assert.deepEqual([kept.isSymbolicLink(), kept.isFile()], [false, true], planted);
+      assert.equal(readFileSync(flow.stopPath, "utf8"), `${flow.mark}\n`, planted);
+      assert.equal(readFileSync(flow.decoyPath, "utf8"), DECOY, planted);
+      assert.deepEqual(flowDirNames(flow), namesWhenPlanted, planted);
+      const relaunched = runBounded("next", flow.bookPath, "--mark");
+      assert.deepEqual(relaunched.slice(0, 2), [1, FORGED_APPROVAL_LINES], planted);
+
+      writeFileSync(flow.bookPath, book(...GATE_AWAITING_USER));
+
+      const repaired = runBounded("next", flow.bookPath, "--mark");
+      assert.deepEqual(repaired.slice(0, 2), [0, flow.routedAtGate], planted);
+      assert.equal(existsSync(flow.stopPath), false, planted);
+    }
+  });
+
+  test("unreplaceable run stop still names the forged entries", () => {
+    const flow = runStopFlow();
+    forgeGateApproval(flow);
+    mkdirSync(flow.stopPath);
+    writeFileSync(join(flow.stopPath, "kept"), DECOY);
+    const namesWhenPlanted = flowDirNames(flow);
+
+    const [code, out, err] = runCli("check", flow.bookPath, `--since=${flow.mark}`, "--stop");
+
+    assert.deepEqual([code, out], [1, FORGED_APPROVAL_LINES]);
+    assert.match(err, /^run-stop not kept: .+\n$/);
+    assert.deepEqual(flowDirNames(flow), namesWhenPlanted);
+    assert.equal(readFileSync(join(flow.stopPath, "kept"), "utf8"), DECOY);
+    assert.deepEqual(runCli("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN);
+  });
+
+  test("clean run keeps refusing a bad run stop", () => {
+    const flow = runStopFlow();
+    writeFileSync(flow.stopPath, MALFORMED_RUN_STOP);
+
+    const checked = runCli("check", flow.bookPath, `--since=${flow.mark}`, "--stop");
+
+    assert.deepEqual(checked, BAD_RUN_STOP_RUN);
+  });
+
+  test("damaged run stop is refused without a mark", () => {
+    const flow = runStopFlow();
+    const damages = [
+      ["malformed", Buffer.from("garbage\n")],
+      ["not text", Buffer.from([0xff, 0xfe])],
+    ] as const;
+    for (const [damage, content] of damages) {
+      writeFileSync(flow.stopPath, content);
+
+      assert.deepEqual(runCli("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN, damage);
+    }
+  });
+
+  test("unreadable run stop is refused without a mark", () => {
+    const flow = runStopFlow();
+    mkdirSync(flow.stopPath);
+
+    assert.deepEqual(runCli("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN);
+  });
+
+  test("fifo run stop is refused without blocking", () => {
+    const flow = runStopFlow();
+    execFileSync("mkfifo", [flow.stopPath]);
+
+    assert.deepEqual(runBounded("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN);
+  });
+
+  test("stop flag without since is usage error", () => {
+    const flow = runStopFlow();
+
+    assert.deepEqual(runCli("check", flow.bookPath, "--stop"), [2, "", "--stop needs --since\n"]);
+  });
+});
+
+const OPEN_QUESTION_AT_CLOSE =
+  "line 16: DONE-1 (git-manager) Closes: WO-1 while Q-1 is open;" +
+  " a blocked work order stays open until its question is answered";
+
+describe("BlockedClosureCommandLineTest", () => {
+  test("answer to a question whose work order was closed is never idle", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, blockedClosure(["WO", "Q", "DONE", "DEC"], AFTER_HANDOFF_CUTOFF));
+
+    for (const command of ["check", "next"]) {
+      assert.deepEqual(
+        runCli(command, bookPath).slice(0, 2),
+        [1, `${OPEN_QUESTION_AT_CLOSE}\n`],
+        command,
+      );
+    }
+  });
+});
+
+describe("exit codes", () => {
+  test("spawned book exits 0 when valid 1 when invalid 2 on usage", () => {
+    const valid = newBookPath();
+    writeFileSync(valid, book(...PLANNING));
+    const invalid = newBookPath();
+    writeFileSync(invalid, book(WO_1.replace("- Do: research.md\n", "")));
+    const cases = [
+      ["valid book", ["check", valid], 0],
+      ["invalid book", ["check", invalid], 1],
+      ["no arguments", [], 2],
+      ["bad since", ["check", valid, "--since=7"], 2],
+      ["missing book", ["check", join(tempDir(), "absent.md")], 2],
+    ] as const;
+    for (const [name, args, status] of cases) {
+      assert.equal(spawnedBook(...args)[0], status, name);
+    }
+  });
+});
+
+describe("mark round trip", () => {
+  test("accepts its own mark", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(NON_ASCII_WO));
+    const [, routed] = spawnedBook("next", bookPath, "--mark");
+    writeFileSync(bookPath, book(NON_ASCII_WO, DONE_1));
+
+    assert.deepEqual(spawnedBook("check", bookPath, `--since=${markLine(routed)}`), [
+      0,
+      "ok\n",
+      "",
+    ]);
+  });
+
+  test("refuses an edited prefix", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(NON_ASCII_WO));
+    const [, routed] = spawnedBook("next", bookPath, "--mark");
+    const edited = book(NON_ASCII_WO.replace("Do: research.md", "Do: research.mD"), DONE_1);
+    writeFileSync(bookPath, edited);
+
+    assert.deepEqual(spawnedBook("check", bookPath, `--since=${markLine(routed)}`).slice(0, 2), [
+      1,
+      "book changed at or before entry 1 during an agent run\n",
+    ]);
   });
 });

@@ -11,17 +11,28 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { describe, type TestContext, test } from "node:test";
 import {
   BookLockTimeout,
   BookLockUnavailable,
   BookNotFound,
+  LOCK_WAIT_LIMIT_MS,
   LockLost,
   withBookLock,
 } from "../skills/agentic-team-flow/scripts/book_lock.ts";
 import { tempDir } from "./support.ts";
 
 const HOLDER_SCRIPT = join(import.meta.dirname, "fixtures", "hold_book_lock.ts");
+const BOOK_SCRIPT = join(
+  import.meta.dirname,
+  "..",
+  "skills",
+  "agentic-team-flow",
+  "scripts",
+  "book.ts",
+);
+const CLI_HOLD_MS = 70_000;
+const WAITER_GRACE_MS = 2_000;
 const BOOK_NAME = "book.md";
 const BOOK_TEXT = "# Book\n";
 const FOREIGN_TOKEN = "0123456789abcdef";
@@ -43,6 +54,13 @@ interface Blocker {
 interface Holder {
   readonly pid: number;
   readonly kill: () => Promise<void>;
+}
+
+interface CheckRun {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly elapsedMs: number;
 }
 
 function newBook(): string {
@@ -82,8 +100,12 @@ async function kill(child: ChildProcess): Promise<void> {
   await once(child, "exit");
 }
 
-async function startHolder(t: TestContext, bookPath: string): Promise<Holder> {
-  const holder = spawn(process.execPath, [HOLDER_SCRIPT, bookPath, String(LONG_HOLD_MS)], {
+async function startHolder(
+  t: TestContext,
+  bookPath: string,
+  holdMs: number = LONG_HOLD_MS,
+): Promise<Holder> {
+  const holder = spawn(process.execPath, [HOLDER_SCRIPT, bookPath, String(holdMs)], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   t.after(() => kill(holder));
@@ -345,4 +367,50 @@ test("sixteen holders append without interleaving", async (t) => {
   assert.ok(bookText.startsWith(BOOK_TEXT));
   assert.deepEqual(bookText.slice(BOOK_TEXT.length).split("\n").sort(), ["", ...lines].sort());
   assert.deepEqual(filesBeside(bookPath), [BOOK_NAME]);
+});
+
+function timedCheck(bookPath: string, timeoutMs: number): CheckRun {
+  const startedAt = performance.now();
+  const { status, stdout, stderr, error } = spawnSync(
+    process.execPath,
+    [BOOK_SCRIPT, "check", bookPath],
+    { encoding: "utf8", timeout: timeoutMs },
+  );
+  const elapsedMs = performance.now() - startedAt;
+  if (error) throw error;
+  return { status, stdout, stderr, elapsedMs };
+}
+
+describe("cli", () => {
+  test("killed holder released within 5 s", async (t) => {
+    const bookPath = newBook();
+    await startKilledHolder(t, bookPath);
+
+    const { status, stdout, elapsedMs } = timedCheck(bookPath, STEAL_LIMIT_MS);
+
+    t.diagnostic(`check took ${elapsedMs.toFixed(1)} ms`);
+    assert.deepEqual([status, stdout], [0, "ok\n"]);
+    assert.ok(elapsedMs <= STEAL_LIMIT_MS, `check took ${elapsedMs} ms`);
+  });
+
+  test("waiter gives up at 60 s naming the lock", async (t) => {
+    const bookPath = newBook();
+    const lockPath = `${bookPath}.lock`;
+    const { pid: holderPid } = await startHolder(t, bookPath, CLI_HOLD_MS);
+
+    const { status, stdout, stderr, elapsedMs } = timedCheck(bookPath, CLI_HOLD_MS);
+
+    t.diagnostic(`waiter gave up after ${elapsedMs.toFixed(1)} ms`);
+    assert.deepEqual(
+      [status, stdout, stderr],
+      [
+        2,
+        "",
+        `book lock held: ${lockPath} (pid ${holderPid}); remove it if no flow command runs\n`,
+      ],
+    );
+    assert.ok(elapsedMs >= LOCK_WAIT_LIMIT_MS, `waiter gave up after ${elapsedMs} ms`);
+    assert.ok(elapsedMs <= LOCK_WAIT_LIMIT_MS + WAITER_GRACE_MS, `waited ${elapsedMs} ms`);
+    assert.equal(readText(bookPath), BOOK_TEXT);
+  });
 });

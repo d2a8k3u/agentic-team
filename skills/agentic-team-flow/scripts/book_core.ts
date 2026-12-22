@@ -250,7 +250,7 @@ export function bookLines(text: string): string[] {
   return text.split("\n");
 }
 
-function contentLines(text: string): string[] {
+export function contentLines(text: string): string[] {
   return bookLines(text).map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 }
 

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { type TestContext, test } from "node:test";
+import { tempDir } from "./support.ts";
+
+const BOOK_SCRIPT = join(
+  import.meta.dirname,
+  "..",
+  "skills",
+  "agentic-team-flow",
+  "scripts",
+  "book.ts",
+);
+const WORK_ORDER_COUNT = 150;
+const MIN_BOOK_BYTES = 130_000;
+const RUNS = 20;
+const NEAREST_RANK_P95_INDEX = 18;
+const P95_BUDGET_MS = 1_000;
+const TIMEOUT_MS = 30_000;
+const PAD = "x".repeat(150);
+const PACKET_COUNT = 64;
+const PACKET_FACT_LINES = 110;
+const DIGEST_HEX_CHARS = 16;
+const HEADER =
+  "# Book — load\nSlug 2026-12-01-load · Branch main · Base abc1234 · Started 2026-12-01\n";
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function cycle(number: number): string {
+  const stamp = `2026-12-01 ${twoDigits(Math.floor(number / 60))}:${twoDigits(number % 60)}`;
+  const workOrder =
+    `## WO-${number} · ${stamp} · dispatcher → researcher · Research topic ${number}\n` +
+    "- Read: brief.md\n" +
+    `- Do: research topic ${number} ${PAD}\n` +
+    `- Done when: research.md has Facts ${PAD}`;
+  const done =
+    `## DONE-${number} · ${stamp} · researcher · Research ${number} done\n` +
+    `- Closes: WO-${number}\n` +
+    `- Result: research.md for topic ${number} ${PAD}\n` +
+    `- Evidence: research.md Facts ${PAD}\n` +
+    "- Next: none";
+  return `${workOrder}\n\n${done}`;
+}
+
+function syntheticBook(): string {
+  const cycles = Array.from({ length: WORK_ORDER_COUNT }, (_, index) => cycle(index + 1));
+  return `${HEADER}\n${cycles.join("\n\n")}\n`;
+}
+
+function wholeBookMark(): string {
+  const digest = createHash("sha256").update(syntheticBook(), "utf8").digest("hex");
+  return `${2 * WORK_ORDER_COUNT}:${digest.slice(0, DIGEST_HEX_CHARS)}`;
+}
+
+function packet(number: number): string {
+  const facts = Array.from({ length: PACKET_FACT_LINES }, (_, line) => `- fact ${line}: ${PAD}`);
+  return `# Task ${number}: load\n- Owner: engineer\n- Bars: python, ui\n## Facts\n${facts.join("\n")}\n`;
+}
+
+function loadBook(): string {
+  const flowDir = tempDir();
+  const bookPath = join(flowDir, "book.md");
+  writeFileSync(bookPath, syntheticBook());
+  assert.ok(statSync(bookPath).size >= MIN_BOOK_BYTES);
+  const packets = join(flowDir, "packets");
+  mkdirSync(packets);
+  for (let number = 1; number <= PACKET_COUNT; number += 1) {
+    writeFileSync(join(packets, `task-${number}.md`), packet(number));
+  }
+  return bookPath;
+}
+
+function p95Ms(t: TestContext, args: readonly string[], expectedStdout: string): number {
+  const durations: number[] = [];
+  for (let run = 0; run < RUNS; run += 1) {
+    const startedAt = performance.now();
+    const { status, stdout, error } = spawnSync(process.execPath, [BOOK_SCRIPT, ...args], {
+      encoding: "utf8",
+      timeout: TIMEOUT_MS,
+    });
+    durations.push(performance.now() - startedAt);
+    if (error) throw error;
+    assert.deepEqual([status, stdout], [0, expectedStdout]);
+  }
+  const p95 = durations.sort((left, right) => left - right)[NEAREST_RANK_P95_INDEX] ?? Number.NaN;
+  t.diagnostic(`p95 ${p95.toFixed(1)} ms`);
+  return p95;
+}
+
+test("check on 300 entry book meets p95 budget", (t) => {
+  assert.ok(p95Ms(t, ["check", loadBook()], "ok\n") <= P95_BUDGET_MS);
+});
+
+test("check since mark on 300 entry book meets p95 budget", (t) => {
+  const args = ["check", loadBook(), `--since=${wholeBookMark()}`];
+
+  assert.ok(p95Ms(t, args, "ok\n") <= P95_BUDGET_MS);
+});
+
+test("next mark on 300 entry book meets p95 budget", (t) => {
+  const routed = `mark ${wholeBookMark()}\nidle\n`;
+
+  assert.ok(p95Ms(t, ["next", loadBook(), "--mark"], routed) <= P95_BUDGET_MS);
+});
