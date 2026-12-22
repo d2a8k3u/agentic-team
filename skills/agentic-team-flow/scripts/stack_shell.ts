@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import type { CliIo } from "./cli.ts";
+import { type CliIo, wantsHelp } from "./cli.ts";
 import { resolvePath } from "./paths.ts";
 import {
   BEHIND_A_SYMLINK,
@@ -46,6 +46,10 @@ export function main(
   io: CliIo,
   gitTimeoutMs: number = GIT_TIMEOUT_MS,
 ): number {
+  if (wantsHelp(argv)) {
+    io.out(USAGE);
+    return EXIT_OK;
+  }
   const [root, ...surplus] = argv;
   if (root === undefined || surplus.length > 0) {
     io.err(USAGE);

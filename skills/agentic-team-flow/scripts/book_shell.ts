@@ -58,7 +58,7 @@ import {
   VALID,
 } from "./book_core.ts";
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
-import type { CliIo } from "./cli.ts";
+import { type CliIo, wantsHelp } from "./cli.ts";
 import { isSystemError } from "./paths.ts";
 import { decodeUtf8 } from "./text.ts";
 
@@ -145,6 +145,10 @@ interface Shown {
 }
 
 export function main(argv: readonly string[], io: CliIo): number {
+  if (wantsHelp(argv)) {
+    io.out(helpUsage(argv));
+    return EXIT_OK;
+  }
   try {
     const command = parseCommand(argv);
     return withBookLock(command.book, () => run(command, readUtf8(command.book), io));
@@ -153,6 +157,11 @@ export function main(argv: readonly string[], io: CliIo): number {
     io.err(error.message);
     return EXIT_USAGE;
   }
+}
+
+function helpUsage(argv: readonly string[]): string {
+  const shape = COMMAND_SHAPES.get(argv[0] ?? "");
+  return shape === undefined ? USAGE : `usage: book.ts ${shape.usage}`;
 }
 
 function isRefusal(error: unknown): error is Error {

@@ -17,7 +17,7 @@ import {
   rejectSymlink,
   writeAtomically,
 } from "../hosts/host_install_shell.ts";
-import type { CliIo } from "../skills/agentic-team-flow/scripts/cli.ts";
+import { type CliIo, wantsHelp } from "../skills/agentic-team-flow/scripts/cli.ts";
 import { isSystemError } from "../skills/agentic-team-flow/scripts/paths.ts";
 import { decodeUtf8 } from "../skills/agentic-team-flow/scripts/text.ts";
 import {
@@ -39,7 +39,6 @@ import {
 
 const PROGRAM = "host_agents.ts";
 const CHECK_FLAG = "--check";
-const HELP_FLAGS: ReadonlySet<string> = new Set(["-h", "--help"]);
 const OPTION_PREFIX = "-";
 const USAGE = `usage: ${PROGRAM} [-h] [${CHECK_FLAG}] [root]`;
 const WRITE_PROBE_PREFIX = ".write-probe-";
@@ -57,7 +56,7 @@ type HostAgentsArgs =
   | { readonly kind: "invalid"; readonly message: string };
 
 function parseArgs(argv: readonly string[]): HostAgentsArgs {
-  if (argv.some((arg) => HELP_FLAGS.has(arg))) return { kind: "help" };
+  if (wantsHelp(argv)) return { kind: "help" };
   const isOption = (arg: string): boolean => arg.startsWith(OPTION_PREFIX);
   const unknownOptions = argv.filter((arg) => isOption(arg) && arg !== CHECK_FLAG);
   const [root = REPO_ROOT, ...extra] = argv.filter((arg) => !isOption(arg));

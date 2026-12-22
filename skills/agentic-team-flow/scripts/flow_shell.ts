@@ -28,7 +28,7 @@ import {
 } from "./book_core.ts";
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { appendToBook, loadRules, stampOf, standingStopLines } from "./book_shell.ts";
-import type { CliIo } from "./cli.ts";
+import { type CliIo, wantsHelp } from "./cli.ts";
 import {
   commitIdOf,
   configIncludes,
@@ -803,6 +803,10 @@ function run(invocation: Invocation, io: CliIo): number {
 }
 
 export function main(argv: readonly string[], io: CliIo): number {
+  if (wantsHelp(argv)) {
+    io.out(USAGE);
+    return EXIT_OK;
+  }
   try {
     return run(parseInvocation(argv), io);
   } catch (error) {

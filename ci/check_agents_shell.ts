@@ -8,7 +8,7 @@ import {
   statSync,
 } from "node:fs";
 import { join, parse } from "node:path";
-import type { CliIo } from "../skills/agentic-team-flow/scripts/cli.ts";
+import { type CliIo, wantsHelp } from "../skills/agentic-team-flow/scripts/cli.ts";
 import { isSystemError } from "../skills/agentic-team-flow/scripts/paths.ts";
 import { decodeUtf8 } from "../skills/agentic-team-flow/scripts/text.ts";
 import {
@@ -55,6 +55,10 @@ export class NotPluginRootError extends Error {
 }
 
 export function main(argv: readonly string[], io: CliIo): number {
+  if (wantsHelp(argv)) {
+    io.out(USAGE);
+    return EXIT_OK;
+  }
   const [root = REPO_ROOT, ...surplus] = argv;
   if (surplus.length > 0) {
     io.err(USAGE);

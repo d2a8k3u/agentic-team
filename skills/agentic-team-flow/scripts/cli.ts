@@ -4,7 +4,9 @@ export interface CliIo {
   err(line: string): void;
 }
 
-export type CliMain = (argv: readonly string[], io: CliIo) => number;
+export type CliMain = (argv: readonly string[], io: CliIo) => number | Promise<number>;
+
+const HELP_FLAGS: ReadonlySet<string> = new Set(["-h", "--help"]);
 
 export const processIo: CliIo = {
   now: () => new Date(),
@@ -16,6 +18,10 @@ export const processIo: CliIo = {
   },
 };
 
-export function runCli(main: CliMain): void {
-  process.exitCode = main(process.argv.slice(2), processIo);
+export function wantsHelp(argv: readonly string[]): boolean {
+  return argv.some((arg) => HELP_FLAGS.has(arg));
+}
+
+export async function runCli(main: CliMain): Promise<void> {
+  process.exitCode = await main(process.argv.slice(2), processIo);
 }

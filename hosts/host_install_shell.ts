@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CliIo } from "../skills/agentic-team-flow/scripts/cli.ts";
+import { type CliIo, wantsHelp } from "../skills/agentic-team-flow/scripts/cli.ts";
 import { isSystemError, resolvePath } from "../skills/agentic-team-flow/scripts/paths.ts";
 import { decodeUtf8 } from "../skills/agentic-team-flow/scripts/text.ts";
 import {
@@ -58,7 +58,6 @@ const TEMP_NAME_RANDOM_BYTES = 8;
 const MISSING_PATH_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 const FILE_NOT_FOUND = "ENOENT";
 const UNINSTALL_FLAG = "--uninstall";
-const HELP_FLAGS: ReadonlySet<string> = new Set(["-h", "--help"]);
 const PROGRAM = "host_install.ts";
 const HOST_CHOICES = [...HOSTS.keys()].sort().join(",");
 const USAGE = `usage: ${PROGRAM} [-h] [${UNINSTALL_FLAG}] {${HOST_CHOICES}}`;
@@ -78,7 +77,7 @@ function invalidArgs(message: string): InstallArgs {
 }
 
 function parseInstallArgs(argv: readonly string[]): InstallArgs {
-  if (argv.some((arg) => HELP_FLAGS.has(arg))) return { kind: "help" };
+  if (wantsHelp(argv)) return { kind: "help" };
   const options = argv.filter((arg) => arg.startsWith("-"));
   const unknown = options.find((option) => option !== UNINSTALL_FLAG);
   if (unknown !== undefined) return invalidArgs(`unrecognized arguments: ${unknown}`);
