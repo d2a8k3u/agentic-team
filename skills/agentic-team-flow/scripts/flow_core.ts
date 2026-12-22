@@ -1,0 +1,246 @@
+import { dirname, isAbsolute, normalize, posix } from "node:path";
+import { DISPATCHER, type Entry, GIT_MANAGER, PROJECT_PATTERN, worktreeName } from "./book_core.ts";
+import { isWithin } from "./paths.ts";
+
+export const SHARED_BRANCHES: readonly string[] = ["main", "master", "dev", "develop", "staging"];
+export const EXIT_OWNER_ACTION = 1;
+export const GITLINK_MODE = "160000";
+export const KEPT_CHERRY_PICKED = "cherry-picked";
+export const KEPT_OUTSIDE_SANDBOX = "outside sandbox";
+
+const DEPS_DECIDERS: ReadonlySet<string> = new Set([DISPATCHER, GIT_MANAGER]);
+const REPO_JOINERS: ReadonlySet<string> = new Set([GIT_MANAGER]);
+const MIGRATION_DIR = "migrations";
+const LONE_MIGRATION_COMMIT_COUNT = 2;
+const DEPS_DECISION_PATTERN = /^deps link (?<paths>\S.*)$/u;
+const REPO_DECISION_PATTERN = /^repo (?<name>\S+) · base (?<base>\S+)$/u;
+const COMMIT_ID_PATTERN = /^[0-9a-f]{7,40}$/u;
+const WORK_ORDER_PATTERN = /^WO-\d+$/u;
+const PROJECT_PATTERN_ALL = new RegExp(PROJECT_PATTERN.source, `${PROJECT_PATTERN.flags}g`);
+const CONFIG_FILE_ORIGIN = "file:";
+const CONFIG_INCLUDE_KEY_PATTERN = /^include(?:if\..+)?\.path$/u;
+const HOME_PREFIX = "~";
+const PATH_SEPARATOR = "/";
+const PARENT_SEGMENT = "..";
+const CURRENT_SEGMENT = ".";
+
+export type Verdict = "nothing" | "land" | "squash";
+
+export type LandSite = "session" | "outside-sandbox";
+
+export class FlowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FlowError";
+  }
+}
+
+export interface RepoJoin {
+  readonly name: string;
+  readonly base: string;
+}
+
+export interface NamedProject {
+  readonly path: string;
+  readonly repo: string | null;
+}
+
+export interface Flow {
+  readonly root: string;
+  readonly branch: string;
+  readonly links: readonly string[];
+  readonly slug: string;
+  readonly worktreeRoot: string;
+  readonly opened: readonly string[];
+  readonly checkout: string;
+  readonly repo: string | null;
+}
+
+export interface Workspace {
+  readonly flows: readonly Flow[];
+  readonly workOrderRepos: ReadonlyMap<string, string>;
+  readonly perRepo: boolean;
+  readonly scratch: string;
+}
+
+export interface ConfigInclude {
+  readonly origin: string;
+  readonly value: string;
+}
+
+export function worktreeOf(flow: Flow, workOrder: string): string {
+  return `${flow.worktreeRoot}${PATH_SEPARATOR}${worktreeName(flow.slug, workOrder)}`;
+}
+
+export function flowFor(workspace: Workspace, workOrder: string): Flow {
+  const [first] = workspace.flows;
+  if (!workspace.perRepo) {
+    if (first === undefined) throw new RangeError("a single-repo workspace holds no flow");
+    return first;
+  }
+  const repo = workspace.workOrderRepos.get(workOrder);
+  if (repo === undefined) throw new FlowError(`${workOrder} names no repo`);
+  const flow = workspace.flows.find((candidate) => candidate.repo === repo);
+  if (flow === undefined) {
+    throw new FlowError(`${workOrder} names repo ${repo}, which has not joined the flow`);
+  }
+  return flow;
+}
+
+export function landVerdict(commitCount: number, lastCommitPaths: readonly string[]): Verdict {
+  if (commitCount === 0) return "nothing";
+  if (commitCount === 1) return "land";
+  if (commitCount === LONE_MIGRATION_COMMIT_COUNT && onlyMigrations(lastCommitPaths)) return "land";
+  return "squash";
+}
+
+function onlyMigrations(paths: readonly string[]): boolean {
+  return (
+    paths.length > 0 &&
+    paths.every((path) => posixSegments(path).slice(0, -1).includes(MIGRATION_DIR))
+  );
+}
+
+function posixSegments(path: string): string[] {
+  return path
+    .split(PATH_SEPARATOR)
+    .filter((segment) => segment !== "" && segment !== CURRENT_SEGMENT);
+}
+
+function decision(entry: Entry, deciders: ReadonlySet<string>): string {
+  if (entry.kind !== "DEC" || !deciders.has(entry.author)) return "";
+  return entry.fields.find((field) => field.key === "Decision")?.value ?? "";
+}
+
+export function repoJoin(entry: Entry): RepoJoin | null {
+  const groups = REPO_DECISION_PATTERN.exec(decision(entry, REPO_JOINERS))?.groups;
+  if (groups?.name === undefined || groups.base === undefined) return null;
+  return { name: groups.name, base: groups.base };
+}
+
+export function depsLinks(entries: readonly Entry[]): readonly string[] {
+  const decisions = entries.flatMap((entry) => {
+    const paths = DEPS_DECISION_PATTERN.exec(decision(entry, DEPS_DECIDERS))?.groups?.paths;
+    return paths === undefined ? [] : [paths];
+  });
+  const latest = decisions.at(-1);
+  if (latest === undefined) return [];
+  const links = latest.split(",").map((path) => path.trim());
+  for (const link of links) {
+    if (posix.isAbsolute(link) || link.split(PATH_SEPARATOR).includes(PARENT_SEGMENT)) {
+      throw new FlowError(`deps link path outside the project: ${link}`);
+    }
+  }
+  return links;
+}
+
+export function repoLinks(links: readonly string[], repo: string): readonly string[] {
+  return links.flatMap((link) => {
+    const [first, ...rest] = posixSegments(link);
+    return first === repo && rest.length > 0 ? [rest.join(PATH_SEPARATOR)] : [];
+  });
+}
+
+export function namedProject(entry: Entry): NamedProject | null {
+  const workOrderBranch = `flow/${entry.id}`;
+  const doValue = entry.fields.find((field) => field.key === "Do")?.value ?? "";
+  for (const match of doValue.matchAll(PROJECT_PATTERN_ALL)) {
+    const groups = match.groups;
+    if (groups?.path === undefined || groups.branch !== workOrderBranch) continue;
+    return { path: groups.path, repo: groups.repo ?? null };
+  }
+  return null;
+}
+
+export function openedWorkOrders(entries: readonly Entry[]): readonly Entry[] {
+  return entries.filter(
+    (entry) => entry.kind === "WO" && entry.author === GIT_MANAGER && namedProject(entry) !== null,
+  );
+}
+
+export function integrationName(slug: string, repo: string): string {
+  return `cm-flow-${slug}-repo-${repo}-wt`;
+}
+
+export function workOrderId(value: string): string {
+  if (!WORK_ORDER_PATTERN.test(value)) {
+    throw new FlowError(`work order must look like WO-12: ${value}`);
+  }
+  return value;
+}
+
+export function commitIdOf(join: RepoJoin): string {
+  if (!COMMIT_ID_PATTERN.test(join.base)) {
+    throw new FlowError(`base ${join.base} of ${join.name} is not a commit id`);
+  }
+  return join.base;
+}
+
+export function gitlinkPaths(rawDiff: string): readonly string[] {
+  const fields = rawDiff.split("\0");
+  const paths: string[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const newMode = fields[index]?.split(/\s+/u)[1];
+    const path = fields[index + 1];
+    if (newMode === GITLINK_MODE && path !== undefined) paths.push(path);
+  }
+  return paths;
+}
+
+export function configIncludes(listing: string): readonly ConfigInclude[] {
+  const fields = listing.split("\0");
+  const includes: ConfigInclude[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const origin = fields[index] ?? "";
+    const entry = fields[index + 1] ?? "";
+    const newline = entry.indexOf("\n");
+    const key = newline === -1 ? entry : entry.slice(0, newline);
+    const value = newline === -1 ? "" : entry.slice(newline + 1);
+    if (CONFIG_INCLUDE_KEY_PATTERN.test(key)) includes.push({ origin, value });
+  }
+  return includes;
+}
+
+export function homeExpanded(value: string, home: string): string {
+  if (!value.startsWith(HOME_PREFIX)) return value;
+  if (value === HOME_PREFIX) return home;
+  if (value.startsWith(`${HOME_PREFIX}${PATH_SEPARATOR}`)) return `${home}${value.slice(1)}`;
+  throw new FlowError(`cannot check git config include ${value}: home of another user`);
+}
+
+export function includeTarget(origin: string, homeExpandedValue: string, root: string): string {
+  const originPath = origin.startsWith(CONFIG_FILE_ORIGIN)
+    ? origin.slice(CONFIG_FILE_ORIGIN.length)
+    : origin;
+  const configFile = isAbsolute(originPath) ? originPath : `${root}${PATH_SEPARATOR}${originPath}`;
+  if (isAbsolute(homeExpandedValue)) return homeExpandedValue;
+  return `${dirname(configFile)}${PATH_SEPARATOR}${homeExpandedValue}`;
+}
+
+export function routeOf(target: string): readonly string[] {
+  const steps = [target];
+  let step = target;
+  while (dirname(step) !== step) {
+    step = dirname(step);
+    steps.push(step);
+  }
+  return steps;
+}
+
+export function fileIdentity(dev: bigint, ino: bigint): string {
+  return `${dev}:${ino}`;
+}
+
+export function reachesWritableRoot(
+  target: string,
+  resolvedSteps: readonly string[],
+  writableRoots: readonly string[],
+  stepIdentities: ReadonlySet<string> = new Set(),
+  rootIdentities: ReadonlySet<string> = new Set(),
+): boolean {
+  const lexicalSteps = routeOf(target).map((step) => normalize(step));
+  const namedUnderARoot = [...lexicalSteps, ...resolvedSteps].some((step) =>
+    writableRoots.some((root) => isWithin(step, root)),
+  );
+  return namedUnderARoot || [...stepIdentities].some((identity) => rootIdentities.has(identity));
+}

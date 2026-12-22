@@ -31,6 +31,9 @@ const BOOK_SCRIPT = join(
   "scripts",
   "book.ts",
 );
+const FLOW_SCRIPT = join(dirname(BOOK_SCRIPT), "flow.ts");
+const FLOW_BOOK_HEADER =
+  "# Book — concurrent\n\nSlug concurrent · Branch feat/concurrent · Base abc1234 · Started 2026-10-01\n";
 const CLI_HOLD_MS = 70_000;
 const WAITER_GRACE_MS = 2_000;
 const BOOK_NAME = "book.md";
@@ -54,6 +57,11 @@ interface Blocker {
 interface Holder {
   readonly pid: number;
   readonly kill: () => Promise<void>;
+}
+
+interface SpawnedRun {
+  readonly code: number | null;
+  readonly stdout: string;
 }
 
 interface CheckRun {
@@ -412,5 +420,77 @@ describe("cli", () => {
     assert.ok(elapsedMs >= LOCK_WAIT_LIMIT_MS, `waiter gave up after ${elapsedMs} ms`);
     assert.ok(elapsedMs <= LOCK_WAIT_LIMIT_MS + WAITER_GRACE_MS, `waited ${elapsedMs} ms`);
     assert.equal(readText(bookPath), BOOK_TEXT);
+  });
+});
+
+function flowBook(): string {
+  const flowDir = join(tempDir(), ".agent-docs", "concurrent");
+  mkdirSync(flowDir, { recursive: true });
+  const bookPath = join(flowDir, BOOK_NAME);
+  writeFileSync(bookPath, FLOW_BOOK_HEADER);
+  return bookPath;
+}
+
+function taskDraft(bookPath: string, task: number): string {
+  const draftPath = join(dirname(bookPath), `draft-${task}.md`);
+  writeFileSync(
+    draftPath,
+    `## WO-a · dispatcher → engineer · Task ${task}\n` +
+      `- Read: packets/task-${task}.md\n` +
+      "- Do: impl per packet\n" +
+      "- Done when: Test line green\n",
+  );
+  return draftPath;
+}
+
+async function spawnedRun(script: string, args: readonly string[]): Promise<SpawnedRun> {
+  const child = spawn(process.execPath, [script, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  const [code] = await once(child, "close");
+  return { code: typeof code === "number" ? code : null, stdout };
+}
+
+describe("concurrent append", () => {
+  test("16 parallel appends keep every entry while checks stay ok", async (t) => {
+    const bookPath = flowBook();
+    const tasks = Array.from({ length: PARALLEL_HOLDERS }, (_, index) => index + 1);
+    const drafts = tasks.map((task) => taskDraft(bookPath, task));
+    const checks: SpawnedRun[] = [];
+    let appending = true;
+    const checking = (async () => {
+      while (appending) checks.push(await spawnedRun(BOOK_SCRIPT, ["check", bookPath]));
+    })();
+
+    const startedAt = performance.now();
+    const appends = await Promise.all(
+      drafts.map((draft) => spawnedRun(FLOW_SCRIPT, ["append", bookPath, draft])),
+    );
+    const wallMs = performance.now() - startedAt;
+    appending = false;
+    await checking;
+
+    const perAppendMs = wallMs / PARALLEL_HOLDERS;
+    t.diagnostic(
+      `${PARALLEL_HOLDERS} appends: ${wallMs.toFixed(0)} ms, ${perAppendMs.toFixed(0)} ms each`,
+    );
+    assert.deepEqual(
+      appends.map((run) => run.code),
+      tasks.map(() => 0),
+    );
+    const titles = new Map(
+      [...readText(bookPath).matchAll(/^## (WO-\d+) · [^·]+ · [^·]+ · (Task \d+)$/gmu)].map(
+        (match) => [match[1], match[2]],
+      ),
+    );
+    assert.deepEqual([...titles.keys()].sort(), tasks.map((task) => `WO-${task}`).sort());
+    assert.deepEqual([...titles.values()].sort(), tasks.map((task) => `Task ${task}`).sort());
+    assert.ok(checks.length > 0);
+    assert.deepEqual(
+      checks.filter((run) => run.code !== 0 || run.stdout !== "ok\n"),
+      [],
+    );
   });
 });
