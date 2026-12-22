@@ -93,6 +93,7 @@ export function withBookLock<T>(
   work: () => T,
   waitLimitMs: number = LOCK_WAIT_LIMIT_MS,
 ): T {
+  requireBoundedWait(waitLimitMs);
   requireBook(bookPath);
   const claim = newClaim(`${bookPath}.lock`);
   const deadline = performance.now() + waitLimitMs;
@@ -104,6 +105,11 @@ export function withBookLock<T>(
       release(claim);
     }
   });
+}
+
+function requireBoundedWait(waitLimitMs: number): void {
+  if (Number.isFinite(waitLimitMs) && waitLimitMs >= 0) return;
+  throw new RangeError(`wait limit must be a finite number of ms >= 0: ${waitLimitMs}`);
 }
 
 function requireBook(bookPath: string): void {

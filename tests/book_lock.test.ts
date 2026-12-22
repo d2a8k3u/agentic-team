@@ -152,6 +152,21 @@ test("missing book raises BookNotFound", () => {
   assert.deepEqual(filesBeside(bookPath), []);
 });
 
+test("unbounded wait limits are rejected before locking", () => {
+  const bookPath = newBook();
+
+  for (const waitLimitMs of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    assert.throws(
+      () =>
+        withBookLock(bookPath, () => assert.fail("work ran with an unbounded wait"), waitLimitMs),
+      (error) =>
+        error instanceof RangeError &&
+        error.message === `wait limit must be a finite number of ms >= 0: ${waitLimitMs}`,
+    );
+  }
+  assert.deepEqual(filesBeside(bookPath), [BOOK_NAME]);
+});
+
 test("work error releases the lock", () => {
   const bookPath = newBook();
   const workError = new Error("work failed");
