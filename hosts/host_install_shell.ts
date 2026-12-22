@@ -105,7 +105,7 @@ function linkStats(path: string): Stats | null {
   return unlessMissing(() => lstatSync(path));
 }
 
-function isDirectory(path: string): boolean {
+export function isDirectory(path: string): boolean {
   return unlessMissing(() => statSync(path))?.isDirectory() === true;
 }
 
@@ -138,7 +138,7 @@ export function sourceFiles(repo: string, root: string): string[] {
   return [...files.sort(), ...dirs.sort().flatMap((dir) => sourceFiles(repo, dir))];
 }
 
-function isGeneratedAgentName(name: string, host: Host): boolean {
+export function isGeneratedAgentName(name: string, host: Host): boolean {
   return (
     name.length >= AGENT_FILE_PREFIX.length + host.agentSuffix.length &&
     name.startsWith(AGENT_FILE_PREFIX) &&
