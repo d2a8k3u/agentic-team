@@ -18,6 +18,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { basename, dirname, join, relative } from "node:path";
 import { describe, type TestContext, test } from "node:test";
 import { checkBook, fieldValue, parseBook } from "../skills/agentic-team-flow/scripts/book_core.ts";
@@ -58,6 +59,9 @@ const GIT_TIMEOUT_TEST_MS = 1_000;
 const SLOW_HOOK_SECONDS = 4;
 const GIT_CHILD_TIMEOUT_MS = 60_000;
 const GIT_OUTPUT_OVER_BUFFER_BYTES = 64 * 1024 * 1024 + 1;
+const LOOPBACK = "127.0.0.1";
+const LFS_FILE = "data.bin";
+const LFS_POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12\n`;
 
 Object.assign(process.env, GIT_ENV);
 
@@ -1114,6 +1118,48 @@ describe("GitFlowTest", () => {
     assert.equal(existsSync(f.marker), true);
   });
 
+  test("outside sandbox land fetches no lfs objects", async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.statusCode = 404;
+      response.end();
+    });
+    server.listen(0, LOOPBACK);
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      assert.ok(address !== null && typeof address === "object");
+      const f = new GitFlowFixture();
+      git(f.root, "config", "filter.lfs.process", "git-lfs filter-process");
+      git(f.root, "config", "filter.lfs.required", "true");
+      f.flow("open", "WO-1");
+      const worktree = f.worktree("WO-1");
+      writeFileSync(
+        join(worktree, ".lfsconfig"),
+        `[lfs]\n\turl = http://${LOOPBACK}:${address.port}/lfs\n`,
+      );
+      writeFileSync(
+        join(worktree, ".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+      );
+      writeFileSync(join(worktree, LFS_FILE), LFS_POINTER);
+      git(worktree, "add", ".lfsconfig", ".gitattributes", LFS_FILE);
+      git(worktree, "commit", "--quiet", "-m", "feat(data): add lfs file");
+
+      const code = await spawnedExit(
+        [FLOW_SCRIPT, "land", f.bookPath, "WO-1", OUTSIDE_SANDBOX],
+        f.root,
+      );
+
+      assert.deepEqual(requests, []);
+      assert.equal(code, 0);
+      assert.equal(readFileSync(join(f.root, LFS_FILE), "utf8"), LFS_POINTER);
+    } finally {
+      server.close();
+    }
+  });
+
   test("outside sandbox refuses a submodule entry", () => {
     const f = new GitFlowFixture();
     f.flow("open", "WO-1");
@@ -1700,8 +1746,8 @@ describe("MultiRepoFlowTest", () => {
   });
 });
 
-async function spawnedExit(args: readonly string[]): Promise<number | null> {
-  const child = spawn(process.execPath, args, { stdio: "ignore" });
+async function spawnedExit(args: readonly string[], cwd?: string): Promise<number | null> {
+  const child = spawn(process.execPath, args, { cwd, stdio: "ignore" });
   const [code] = await once(child, "exit");
   return typeof code === "number" ? code : null;
 }

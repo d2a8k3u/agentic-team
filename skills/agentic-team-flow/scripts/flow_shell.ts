@@ -65,6 +65,7 @@ export const GIT_TIMEOUT_MS = 20_000;
 
 const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const HOOKS_DISABLED: readonly string[] = ["-c", "core.hooksPath=/dev/null"];
+const LFS_SMUDGE_SKIPPED: GitEnv = { GIT_LFS_SKIP_SMUDGE: "1" };
 const GIT_ENTRY = ".git";
 const IGNORE_FILE = ".gitignore";
 const IGNORE_EVERYTHING = "*\n";
@@ -78,6 +79,7 @@ const OPTIONS = {
 const PARSE_ARGS_ERROR_PREFIX = "ERR_PARSE_ARGS_";
 
 type Command = "append" | "open" | "land" | "clean";
+type GitEnv = Readonly<Record<string, string>>;
 
 interface GitResult {
   readonly status: number | null;
@@ -105,8 +107,9 @@ class GitOutputNotUtf8 extends Error {
   }
 }
 
-function runGit(cwd: string, args: readonly string[], timeoutMs: number): GitResult {
+function runGit(cwd: string, args: readonly string[], timeoutMs: number, env: GitEnv): GitResult {
   const { error, status, stdout, stderr } = spawnSync("git", ["-C", cwd, ...args], {
+    env: { ...process.env, ...env },
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
     timeout: timeoutMs,
@@ -139,17 +142,19 @@ function gitAt(
   cwd: string,
   config: readonly string[] = [],
   timeoutMs: number = GIT_TIMEOUT_MS,
+  env: GitEnv = {},
 ): Git {
   return {
     cwd,
-    run: (...args) => runGit(cwd, [...config, ...args], timeoutMs),
+    run: (...args) => runGit(cwd, [...config, ...args], timeoutMs, env),
     output: (...args) =>
-      outputOf(runGit(cwd, [...config, ...args], timeoutMs), [...config, ...args]),
+      outputOf(runGit(cwd, [...config, ...args], timeoutMs, env), [...config, ...args]),
   };
 }
 
 function landGit(root: string, site: LandSite, timeoutMs: number = GIT_TIMEOUT_MS): Git {
-  return gitAt(root, site === "outside-sandbox" ? HOOKS_DISABLED : [], timeoutMs);
+  if (site === "outside-sandbox") return gitAt(root, HOOKS_DISABLED, timeoutMs, LFS_SMUDGE_SKIPPED);
+  return gitAt(root, [], timeoutMs);
 }
 
 function isSymlink(path: string): boolean {

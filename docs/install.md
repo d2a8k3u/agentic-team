@@ -68,7 +68,7 @@ The profile covers the repositories that are there when Codex starts, so restart
   node ~/.agents/skills/agentic-team-flow/scripts/flow.ts land <book> WO-<n> --outside-sandbox
   ```
 
-  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. The command acts only on the repository you run it in, runs no git hooks and keeps the worktree and the branch. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
+  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. The command acts only on the repository you run it in, runs no git hooks and keeps the worktree and the branch. It downloads no Git LFS files: they land as pointer files, and `git lfs pull` fetches them when you want them. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
 - Answer questions in the chat. Codex offers its question dialog only in Plan mode, so the dispatcher asks in plain text.
 - Start Codex read-only when you want a read-only reviewer. Every agent runs with the sandbox and tools of your session, not the limits in its own file.
 
