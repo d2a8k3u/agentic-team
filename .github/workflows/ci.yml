@@ -42,4 +42,5 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.gates.result }}" = "success"
+      - if: needs.gates.result != 'success'
+        run: exit 1
