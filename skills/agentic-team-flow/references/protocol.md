@@ -4,7 +4,7 @@ Every agent. Read once, fully, before work.
 
 ## Start
 
-0. First `python3 {skill}/scripts/book.py check {book} --since {mark}` (`{mark}` from prompt; none → no `--since`). Not `ok` → change nothing, stop.
+0. First `node {skill}/scripts/book.ts check {book} --since {mark}` (`{mark}` from prompt; none → no `--since`). Not `ok` → change nothing, stop.
 1. Prompt gives: role, work item (`WO-n` or `Answer Q-n`), book path, project root, branch. `{skill}` = protocol.md path in your prompt minus `/references/protocol.md`; `{plugin}` = `{skill}` minus `/skills/agentic-team-flow`.
 2. Charter: only your section of `roles.md` (`grep -n '^## ' roles.md` → Read offset/limit).
 3. Book: `grep -n -A5 '^## {id} ' {book}` for your item and each id it cites. Never whole book, never all headers.
@@ -19,7 +19,7 @@ Every agent. Read once, fully, before work.
 - Per-repo book (header `Base per repo`, `{root}` holds the repos): every code WO, task and landing is in one repo. Landed work = `{branch}` in the worktree of that repo that has it checked out (`git -C {root}/{repo} worktree list | grep '\[{branch}\]'`): QA, review, audit, test runs there.
 - Squash = last git step before DONE in a worktree: `git reset --soft $(git merge-base HEAD {base})`, then `git commit -m "{type}({scope}): {summary}"` → WO = one commit, one Conventional Commits subject, no body / trailer; beats global thematic split. Migration → `git restore --staged {paths}` first, commit it alone, last. DONE Evidence shas = these; git-manager integrates.
 - Integrate WO (`Do: integrate flow/WO-j`): own worktree, `git cherry-pick {branch}..flow/WO-j`, resolve, squash → 1 commit. No rebase, no merge.
-- Scratch only in `{root}/.agent-docs/worktrees/cm-flow-{slug}-scratch/` (`{slug}` = `Slug` in `grep -m1 '^Slug ' {book}`, not book's dir name; git-ignored), never in a worktree, `/tmp`, `~` / `$HOME`. Leave scratch in place; never plan / ask to `rm` it: git-manager's `flow.py clean` removes it. Probes, servers, installs, network → `timeout 60 …`; nothing that can wait forever.
+- Scratch only in `{root}/.agent-docs/worktrees/cm-flow-{slug}-scratch/` (`{slug}` = `Slug` in `grep -m1 '^Slug ' {book}`, not book's dir name; git-ignored), never in a worktree, `/tmp`, `~` / `$HOME`. Leave scratch in place; never plan / ask to `rm` it: git-manager's `flow.ts clean` removes it. Probes, servers, installs, network → `timeout 60 …`; nothing that can wait forever.
 - No secrets, credentials, personal data in book, docs, fixtures. People by ID.
 - Scope = your item. Finding outside it (bug, debt, tooling, refactor) → DONE `Out of scope:`, never WO or Q. Work another role owns → §Routing; new scope → Q user. No silent widening.
 - Defect in approved doc (wrong AC cmd, stale TD fact) → fix WO, not a note: all fixes of one item → one WO to doc owner, `Model: sonnet`. Pure amendment lines → no own WO: into `Do:` of your next handoff WO, its agent applies them first.
@@ -55,8 +55,8 @@ Read Q + only what the answer needs.
 
 0. Work + checks finished, every process you started dead. Book entries last, then `check`, then reply. Nothing runs after.
 1. Write draft `{scratch}/{your WO-n or Q-n}.md` (scratch: §Rules): DONE (`Closes:` your WO), then the WOs its `Next:` names (Routing). Questions, consult DECs → same way. Draft header `## {KIND}-{letter} · {author}[ → {assignee}] · {title}`: letter = label, used wherever the draft names that entry (`Next: WO-a`, `flow/WO-a`). No number, no time: script sets both.
-2. `python3 {skill}/scripts/flow.py append {book} {draft}` → prints ids = written. Problem lines → nothing written: fix draft, rerun. Never edit `book.md` yourself; only exception: prompt says `Fix book`.
-3. `python3 {skill}/scripts/book.py check {book} --since {mark}` → must print `ok`.
+2. `node {skill}/scripts/flow.ts append {book} {draft}` → prints ids = written. Problem lines → nothing written: fix draft, rerun. Never edit `book.md` yourself; only exception: prompt says `Fix book`.
+3. `node {skill}/scripts/book.ts check {book} --since {mark}` → must print `ok`.
 4. Reply exactly one line: `{WO-n} done → {WO-m | none}`. Nothing else — book holds the rest. Side finding (tooling, env, repo config slowing future work) → DONE `Out of scope:`, never an extra reply line.
 
 ## Routing
@@ -74,7 +74,7 @@ Milestones: research-plan.md, research/, research.md, handover.md single; prd-M{
 ## Formats
 
 Header: `## {KIND}-{n} · {YYYY-MM-DD HH:MM} · {author}[ → {assignee}] · {title}`
-- n, time: set by `flow.py append` (§Finish). Author = your role. Assignee (role or `user`) only on WO, Q.
+- n, time: set by `flow.ts append` (§Finish). Author = your role. Assignee (role or `user`) only on WO, Q.
 - Body: `- Key: value` lines only. Caps: WO 6 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars.
 - Append-only: never edit / delete entries.
 

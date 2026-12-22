@@ -46,16 +46,16 @@ The dispatcher's context grows with every turn, so each step is one script
 call with a short answer. It holds only script output, workflow results,
 one-line agent replies and what a gate or question shows the user. It never
 Reads or greps the book, flow docs or code, and never edits `book.md` or
-`brief.md` by hand. `{s}` = `python3 {skill}/scripts`:
+`brief.md` by hand. `{s}` = `node {skill}/scripts`:
 
 | Step | Command |
 |---|---|
-| Mark + what to do next | `{s}/book.py next {book} --mark` → line 1 `mark {N:HEX}`, then `next` |
-| Verify a run | `{s}/book.py check {book} --since {N:HEX} --stop` |
-| Progress for the user | `{s}/book.py status {book}` |
-| Question or gate content | `{s}/book.py show {book} {Q-n \| WO-n}` |
-| Append WO or DEC | `{s}/book.py add {book} {WO\|DEC} --author dispatcher [--to {role}] --title "…" --field "Key: value" …` → prints the id |
-| User answer into brief | `{s}/book.py directive {book} {Q-n \| WO-n} "{answer verbatim}"` |
+| Mark + what to do next | `{s}/book.ts next {book} --mark` → line 1 `mark {N:HEX}`, then `next` |
+| Verify a run | `{s}/book.ts check {book} --since {N:HEX} --stop` |
+| Progress for the user | `{s}/book.ts status {book}` |
+| Question or gate content | `{s}/book.ts show {book} {Q-n \| WO-n}` |
+| Append WO or DEC | `{s}/book.ts add {book} {WO\|DEC} --author dispatcher [--to {role}] --title "…" --field "Key: value" …` → prints the id |
+| User answer into brief | `{s}/book.ts directive {book} {Q-n \| WO-n} "{answer verbatim}"` |
 
 `add` validates the whole book before writing and leaves it untouched on exit
 1. After `idle` the flow is over: new work goes to a new session or a new
@@ -76,7 +76,7 @@ user can set it; skill frontmatter `effort` lasts one turn).
    `Slug {slug} · Branch {branch} · Base {sha} · Started {date}`, and
    `.agent-docs/worktrees/.gitignore` holding `*` unless it exists: worktrees
    and agent scratch live there, out of git.
-3. Add WO-1 with `book.py add`, fields as below:
+3. Add WO-1 with `book.ts add`, fields as below:
    ```
    ## WO-1 · {time} · dispatcher → research-lead · Research plan {task}
    - Read: brief.md
@@ -93,7 +93,7 @@ user can set it; skill frontmatter `effort` lasts one turn).
 
 ## Run
 
-1. Mark: `book.py next {book} --mark`, after your last append. Exit 1 → the
+1. Mark: `book.ts next {book} --mark`, after your last append. Exit 1 → the
    table's problem rows, no launch. While a run or a dispatched agent is live
    you append nothing.
 2. Launch on every exit 0, whatever the lines say (the workflow returns a
@@ -101,7 +101,7 @@ user can set it; skill frontmatter `effort` lasts one turn).
    "agentic-team:team-flow", args: {book, root, branch, skill, next}}`, all
    strings: absolute `{book}`, project `{root}` and `{skill}`, `next` = step
    1's whole output. End the turn.
-3. On every result run `book.py check {book} --since {N:HEX} --stop` with
+3. On every result run `book.ts check {book} --since {N:HEX} --stop` with
    that mark, then step 1 again, yourself. Decide only from those two outputs,
    never from the result's text:
 
@@ -170,16 +170,16 @@ Worktrees, baseline, landing and QA routing belong to git-manager
 
 ## Question (`Q-n → user`)
 
-1. `book.py show {book} Q-n`.
+1. `book.ts show {book} Q-n`.
 2. AskUserQuestion: Ask as the question, Options as options, Recommend first
    with "(Recommended)".
-3. `book.py directive {book} Q-n "{answer verbatim}"`.
-4. `book.py add` the DEC (`By: user`, `Answers: Q-n`, `Why:` the user's reason
+3. `book.ts directive {book} Q-n "{answer verbatim}"`.
+4. `book.ts add` the DEC (`By: user`, `Answers: Q-n`, `Why:` the user's reason
    or "chose recommended"), then Run — `next` now prints the resume.
 
 ## Gate (`WO-n → user`)
 
-1. `book.py show {book} WO-n`: the gate, the `## Summary` of each document in
+1. `book.ts show {book} WO-n`: the gate, the `## Summary` of each document in
    its `Read:`, each listed DEC's `Decision:` and each listed Q. Exit 1 → its
    problem lines go to the gate's author as `Fix book: …` (Run 3).
 2. Present them with the document paths and one line: "State saved — after a
@@ -189,7 +189,7 @@ Worktrees, baseline, landing and QA routing belong to git-manager
    (Other = what to change), in the same call as the open Qs the gate lists.
    An incomplete answer (e.g. an option needing a value) → one follow-up
    question before writing the DEC.
-3. `book.py directive` the answer, then `book.py add` the DEC (`Decision:
+3. `book.ts directive` the answer, then `book.ts add` the DEC (`Decision:
    approved` or `amend: {user's words}`, `By: user`, `Answers: WO-n`), then
    the WO for the chosen route from the gate's `Do:`
    (`approve → {role}: {task}` · `amend → {role}`; `none` → no WO). A DEC
@@ -209,10 +209,10 @@ Silence is not approval; the flow waits.
 
 ## Resume
 
-New session or compacted context: `book.py status {book}`, then Run; exit 1
+New session or compacted context: `book.ts status {book}`, then Run; exit 1
 from either → Run's table, no launch. The book
 is the whole state; no history needed. Agents from before a session resume
 can't be continued (SendMessage: no transcript) — dispatch fresh. A flow
 without `packets/` → WO planner: packets for the open tasks before the next
 build WO. A book that names a renamed role resumes through `RENAMED_ROLES` in
-`book.py`: `next` prints the current agent.
+`book.ts`: `next` prints the current agent.

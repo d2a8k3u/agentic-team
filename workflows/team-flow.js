@@ -32,11 +32,11 @@ const RESULT = {
   type: 'object',
   properties: {
     reply: { type: 'string', description: 'Your final reply: one line per WO or Q id you were given, nothing else.' },
-    check: { type: 'string', description: 'Everything the book.py check command printed when you ran it at finish.' },
+    check: { type: 'string', description: 'Everything the book.ts check command printed when you ran it at finish.' },
     next: {
       type: 'string',
       description:
-        'Every line that book.py next --mark printed when you ran it after the check, starting with its mark line. The printed output, never the command itself.',
+        'Every line that book.ts next --mark printed when you ran it after the check, starting with its mark line. The printed output, never the command itself.',
     },
   },
   required: ['reply', 'check', 'next'],
@@ -46,7 +46,7 @@ const DISPATCH = `Role {role}. Read {skill}/references/protocol.md first, then r
 {ids} in {book}{ · resume: …}. Project {root} · branch {branch} · mark {N:HEX}.
 Final reply: exactly one line \`WO-n done → WO-m\` (or \`WO-n QUESTION Q-m\`). Nothing else.`
 const CONSULT_REPLY = 'Final reply: exactly one line `Q-n answered DEC-m` or `Q-n escalated Q-k`. Nothing else.'
-const RUN_RULES = "First run `python3 {skill}/scripts/book.py check {book} --since {N:HEX}`; not ok → change nothing and return. At finish run that check again, then `python3 {skill}/scripts/book.py next {book} --mark`. Return reply = your final reply (one line per id); check = what the check printed at finish; next = every line the next command printed, starting with its `mark N:HEX` line: its output, never the command itself."
+const RUN_RULES = "First run `node {skill}/scripts/book.ts check {book} --since {N:HEX}`; not ok → change nothing and return. At finish run that check again, then `node {skill}/scripts/book.ts next {book} --mark`. Return reply = your final reply (one line per id); check = what the check printed at finish; next = every line the next command printed, starting with its `mark N:HEX` line: its output, never the command itself."
 
 const nonEmptyLines = text => String(text).split('\n').map(line => line.trim()).filter(Boolean)
 const isQuestion = item => item.id.startsWith('Q-')

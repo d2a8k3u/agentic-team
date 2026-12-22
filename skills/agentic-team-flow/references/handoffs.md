@@ -38,13 +38,13 @@
 | git-manager | landed | QA PASS, task Risk high: packet Lenses | WO | code-reviewer / security-reviewer / performance-reviewer | user |
 | git-manager | landed | audit-gap fix QA PASS | WO | compliance-auditor | user |
 | git-manager | waiting | landed, other wave or batch tasks open | — | none | user |
-| git-manager | landed | tech-writer docs, `flow.py clean` nothing kept | — | none | user |
+| git-manager | landed | tech-writer docs, `flow.ts clean` nothing kept | — | none | user |
 | git-manager | done | `Do: clean`, nothing kept | — | none | user |
 | git-manager | fail | spot-check fails, verifier FAIL, audit gap, full-suite new failure: fix WO + worktree | WO | engineer / tech-writer | user |
 | git-manager | conflict | land prints squash → owner or conflict → owner: integrate WO + fresh worktree | WO | engineer / tech-writer | user |
 | git-manager | clean | last wave integrated, every QA + review PASS, full suite 0 new | WO | compliance-auditor | user |
 | git-manager | done | audit clean, last milestone: docs worktree | WO | tech-writer | user |
-| git-manager | error | land error, shared branch, denial, `flow.py clean` kept lines | Q | user | user |
+| git-manager | error | land error, shared branch, denial, `flow.ts clean` kept lines | Q | user | user |
 | engineer | done | task, fix or integrate committed in worktree | WO | git-manager | code-reviewer |
 | tech-writer | done | docs task committed in worktree | WO | git-manager | user |
 | tech-writer | done | handover.md + docs committed, last milestone | gate | user | user |

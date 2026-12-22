@@ -118,7 +118,7 @@ Branch {branch} · Commits {base}..{head}
 ## Summary
 ## Question (verbatim from research-plan.md)
 ## Facts (path:line or URL + read date per claim; single-source marked)
-## Stack (slice code only: `stack.py` profile, each test / lint / types cmd verified path:line)
+## Stack (slice code only: `stack.ts` profile, each test / lint / types cmd verified path:line)
 ## Gaps (what the sources could not answer)
 ```
 
