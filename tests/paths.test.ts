@@ -14,6 +14,11 @@ test("isWithin rejects sibling prefix", () => {
   assert.equal(isWithin("/r-x/a", "/r"), false);
 });
 
+test("isWithin rejects an ancestor", () => {
+  assert.equal(isWithin("/r", "/r/a"), false);
+  assert.equal(isWithin("/", "/r"), false);
+});
+
 test("isWithin root parent", () => {
   assert.equal(isWithin("/a", "/"), true);
 });
