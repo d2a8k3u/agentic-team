@@ -157,7 +157,7 @@ function addManifestFile(home: string, path: string): string {
 
 function install040(home: string, installedBook: string): string {
   const flowDir = flowDirOf(home);
-  const book = join(flowDir, "scripts", "book.py");
+  const book = join(flowDir, "scripts", "retired.py");
   mkdirSync(dirname(book), { recursive: true });
   writeFileSync(book, installedBook);
   const manifest = {
@@ -419,7 +419,7 @@ for (const [hostName, paramId, expected] of AGENT_TARGETS) {
 
 test("skill files land in flow dir and bundled without caches", () => {
   const repo = makeRepo();
-  const cacheFile = join(repo, "skills", FLOW_SKILL, "scripts", "__pycache__", "book.pyc");
+  const cacheFile = join(repo, "skills", FLOW_SKILL, "scripts", "__pycache__", "cached.pyc");
   mkdirSync(dirname(cacheFile));
   writeFileSync(cacheFile, new Uint8Array([0]));
   const target = host("codex");

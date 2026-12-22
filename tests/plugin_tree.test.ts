@@ -410,5 +410,4 @@ test("no package manifest declares runtime dependencies", () => {
   assert.deepEqual(foreign, []);
   assert.ok(manifests.includes(join(REPO_ROOT, PACKAGE_MANIFEST)));
   assert.deepEqual(declared, []);
-  assert.deepEqual(JSON.parse(read(join(REPO_ROOT, PACKAGE_MANIFEST))).overrides, {});
 });

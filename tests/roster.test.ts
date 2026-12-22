@@ -46,10 +46,7 @@ const OLD_BOOK_HEADER =
 const STALE_NAME =
   /backend-engineer|frontend-engineer|database-specialist|ai-engineer|ml-engineer|implementer|devops|design-reviewer/;
 const STALE_SCAN_DIRS = ["agents", "skills"];
-const RETIRED_ROLE_MAPPINGS = [
-  [join(BOOK_SCRIPTS_DIR, "book_core.ts"), "RENAMED_ROLES"],
-  [join(BOOK_SCRIPTS_DIR, "book.py"), "RENAMED_ROLES"],
-] as const;
+const RETIRED_ROLE_MAPPINGS = [[join(BOOK_SCRIPTS_DIR, "book_core.ts"), "RENAMED_ROLES"]] as const;
 const MAPPING_END = "}";
 const PLANNER_OWNER_LINE = "Owner agent per task:";
 const BACKTICKED = /`([^`]+)`/g;
