@@ -57,6 +57,7 @@ const DECOMPOSED_NAME = COMPOSED_NAME.normalize("NFD");
 const GIT_TIMEOUT_TEST_MS = 1_000;
 const SLOW_HOOK_SECONDS = 4;
 const GIT_CHILD_TIMEOUT_MS = 60_000;
+const GIT_OUTPUT_OVER_BUFFER_BYTES = 64 * 1024 * 1024 + 1;
 
 Object.assign(process.env, GIT_ENV);
 
@@ -1777,5 +1778,21 @@ describe("cli", () => {
       assert.equal(code, status, name);
       if (status === 2) assert.match(err, /^error: /u, name);
     }
+  });
+
+  test("git output over the buffer exits 2", () => {
+    const f = new GitFlowFixture();
+    const floodBin = join(f.base, "flood-bin");
+    mkdirSync(floodBin);
+    writeFileSync(
+      join(floodBin, "git"),
+      `#!/bin/sh\nexec head -c ${GIT_OUTPUT_OVER_BUFFER_BYTES} /dev/zero\n`,
+    );
+    chmodSync(join(floodBin, "git"), 0o755);
+
+    const flooded = withEnv({ PATH: `${floodBin}:/usr/bin:/bin` }, () => f.flow("open", "WO-1"));
+
+    const refusal = "error: git rev-parse --show-toplevel: output over 64 MiB\n";
+    assert.deepEqual(flooded, [2, "", refusal]);
   });
 });
