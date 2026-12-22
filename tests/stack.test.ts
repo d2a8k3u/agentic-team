@@ -26,6 +26,7 @@ const WALL_BUDGET_MS = 1_000;
 const P95_RUNS = 20;
 const P95_RANK = Math.ceil(0.95 * P95_RUNS);
 const SHORT_GIT_TIMEOUT_MS = 200;
+const GIT_LISTING_OVER_BUFFER_BYTES = 64 * 1024 * 1024 + 1;
 const DJANGO_PYPROJECT = [
   "[project]",
   'name = "shop"',
@@ -577,4 +578,22 @@ test("exit codes", () => {
     stderr: `error: not a git repository: ${plain}\n`,
   });
   assert.deepEqual(noArguments, { status: 2, stdout: "", stderr: "usage: stack.ts ROOT\n" });
+});
+
+test("git listing over the output buffer exits 2", () => {
+  const { root } = makeRepo({ "go.mod": GO_MOD });
+  const floodBin = tempDir();
+  writeFileSync(
+    join(floodBin, "git"),
+    `#!/bin/sh\nexec head -c ${GIT_LISTING_OVER_BUFFER_BYTES} /dev/zero\n`,
+  );
+  chmodSync(join(floodBin, "git"), 0o755);
+
+  const flooded = withPath(`${floodBin}:/usr/bin:/bin`, () => scan(root));
+
+  assert.deepEqual(flooded, {
+    code: 2,
+    outLines: [],
+    errLines: ["error: git ls-files output over 64 MiB"],
+  });
 });
