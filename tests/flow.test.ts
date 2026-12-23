@@ -21,7 +21,12 @@ import {
 import { createServer } from "node:http";
 import { basename, dirname, join, relative } from "node:path";
 import { describe, type TestContext, test } from "node:test";
-import { checkBook, fieldValue, parseBook } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import {
+  checkBook,
+  fieldValue,
+  type LandedRecord,
+  parseBook,
+} from "../skills/agentic-team-flow/scripts/book_core.ts";
 import { loadRules } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import {
   depsLinks,
@@ -30,13 +35,16 @@ import {
   fileIdentity,
   flowFor,
   landVerdict,
+  ownsPlanTask,
   reachesWritableRoot,
+  unrecordedTipShas,
 } from "../skills/agentic-team-flow/scripts/flow_core.ts";
 import {
   landWorkOrder,
   loadWorkspace,
   main,
 } from "../skills/agentic-team-flow/scripts/flow_shell.ts";
+import { parsePlan } from "../skills/agentic-team-flow/scripts/plan_core.ts";
 import { GIT_ENV, memoryIo, runNode, tempDir } from "./support.ts";
 
 const SCRIPTS = join(import.meta.dirname, "..", "skills", "agentic-team-flow", "scripts");
@@ -554,21 +562,65 @@ describe("EvidenceTipTest", () => {
     const sha1Tip = "0123456789abcdef0123456789abcdef01234567";
     const sha256Tip = `${sha1Tip}89abcdef0123456789abcdef`;
     const lacks = "DONE-1 Evidence lacks flow/WO-1 tip 0123456";
-    const cases: readonly [string, string, string, number, boolean, string | null][] = [
-      ["seven character prefix", sha1Tip, "0123456 feat(export): add · 3/3", 1, true, null],
-      ["full sha-1 id after other tokens", sha1Tip, `suite green, sha:${sha1Tip}`, 2, false, null],
-      ["full sha-256 id", sha256Tip, sha256Tip, 1, false, null],
-      ["six character prefix", sha1Tip, "012345 feat(export): add", 1, false, lacks],
-      ["sha of another commit", sha1Tip, "abcdef0123456 feat(export): add", 1, false, lacks],
-      ["tip inside a longer hex run", sha1Tip, `f${sha1Tip}`, 1, false, lacks],
-      ["no commits on a plan task WO", sha1Tip, "0123456", 0, true, "flow/WO-1 has no commits"],
-      ["no commits outside the plan", sha1Tip, "nothing to commit", 0, false, null],
+    const empty = "flow/WO-1 has no commits";
+    type Unrecorded = readonly string[];
+    type Case = readonly [string, string, string, number, boolean, Unrecorded, string | null];
+    const cases: readonly Case[] = [
+      ["seven character prefix", sha1Tip, "0123456 feat(export): add · 3/3", 1, true, [], null],
+      ["full sha-1 id after other tokens", sha1Tip, `green, sha:${sha1Tip}`, 2, false, [], null],
+      ["full sha-256 id", sha256Tip, sha256Tip, 1, false, [], null],
+      ["six character prefix", sha1Tip, "012345 feat(export): add", 1, false, [], lacks],
+      ["sha of another commit", sha1Tip, "abcdef0123456 feat(export): add", 1, false, [], lacks],
+      ["tip inside a longer hex run", sha1Tip, `f${sha1Tip}`, 1, false, [], lacks],
+      ["no commits on a plan task WO", sha1Tip, "0123456", 0, true, [], empty],
+      ["unrecorded tip of a plan task WO", sha1Tip, "0123456", 0, true, [sha1Tip], null],
+      ["no commits outside the plan", sha1Tip, "nothing to commit", 0, false, [], null],
     ];
-    for (const [name, tip, evidence, commits, planOwned, expected] of cases) {
+    for (const [name, tip, evidence, commits, planOwned, unrecorded, expected] of cases) {
       const done = parseBook(`${BOOK_HEADER}\n${closingDone(1, 1, evidence)}\n`).entries[0];
       assert.ok(done !== undefined, name);
 
-      assert.equal(evidenceTipProblem(done, "WO-1", tip, commits, planOwned), expected, name);
+      const problem = evidenceTipProblem(done, "WO-1", tip, commits, planOwned, unrecorded);
+
+      assert.equal(problem, expected, name);
+    }
+  });
+
+  test("an unrecorded tip is the named run no landed DEC holds", () => {
+    const tip = "0123456789abcdef0123456789abcdef01234567";
+    const parent = "89abcdef0123456789abcdef0123456789abcdef";
+    const both = "0123456 feat(export): add · 89abcdef01 feat(export): migrate";
+    const cases: readonly [string, string, readonly string[], readonly string[]][] = [
+      ["tip named", "0123456 feat(export): add", [], [tip]],
+      ["tip and parent named", both, [], [tip, parent]],
+      ["parent recorded", both, ["89abcde"], [tip]],
+      ["tip held by a landed DEC", both, ["0123456"], []],
+      ["tip unnamed", "89abcdef01 feat(export): migrate", [], []],
+    ];
+    for (const [name, evidence, landedShas, expected] of cases) {
+      const done = parseBook(`${BOOK_HEADER}\n${closingDone(1, 1, evidence)}\n`).entries[0];
+      assert.ok(done !== undefined, name);
+      const recorded: readonly LandedRecord[] = [
+        { workOrder: "WO-9", shas: landedShas, mode: "ff", tasks: [], tests: "none" },
+      ];
+
+      assert.deepEqual(unrecordedTipShas(done, [tip, parent], recorded), expected, name);
+    }
+  });
+
+  test("only the task owner's WO owns a plan task", () => {
+    const { plan } = parsePlan(PLAN_NAME, planOfTasks(1));
+    const opened = openedWorkOrder(1, "/wt");
+    const cases: readonly [string, string, boolean][] = [
+      ["owner reads the packet", opened, true],
+      ["verifier reads the packet", opened.replace("→ engineer", "→ qa-verifier"), false],
+      ["owner reads no packet", openedWorkOrder(1, "/wt", "DEC-1"), false],
+    ];
+    for (const [name, text, expected] of cases) {
+      const workOrder = parseBook(`${BOOK_HEADER}\n${text}\n`).entries[0];
+      assert.ok(workOrder !== undefined, name);
+
+      assert.equal(ownsPlanTask(workOrder, plan), expected, name);
     }
   });
 });
@@ -934,6 +986,74 @@ describe("GitFlowTest", () => {
     assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-2", "nothing (nothing)")]);
     const landed = landedEntry(2, "WO-2", "DONE-2", "nothing (nothing) · tasks none");
     assert.equal(f.readBook(), before + landed);
+  });
+
+  test("land refuses a fresh plan WO at a landed base", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const base = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    git(f.root, "merge", "--ff-only", "--quiet", "flow/WO-1");
+    await f.flow("open", "WO-2");
+    const closed = f.recordPlan(
+      [
+        baselineDecision(1),
+        openedWorkOrder(1, f.worktree("WO-1")),
+        openedWorkOrder(2, f.worktree("WO-2")),
+        closingDone(1, 1, base),
+        closingDone(2, 2, base),
+      ],
+      1,
+      2,
+    );
+    const before = closed + landedEntry(2, "WO-1", "DONE-1", `${base} (ff) · tasks 1`);
+    f.writeBook(before);
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-2", ...site);
+
+      assert.deepEqual(result, [1, "flow/WO-2 has no commits\n", ""], site.join());
+      assert.deepEqual([f.head(), f.readBook()], [base, before], site.join());
+    }
+  });
+
+  test("retry after an unrecorded ff records already", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const tip = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    git(f.root, "merge", "--ff-only", "--quiet", "flow/WO-1");
+    const before = f.recordPlan(
+      [baselineDecision(1), openedWorkOrder(1, f.worktree("WO-1")), closingDone(1, 1, tip)],
+      1,
+    );
+
+    const [code, out] = await f.flow("land", "WO-1");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${tip} (already)`)]);
+    const recorded = before + landedEntry(2, "WO-1", "DONE-1", `${tip} (already) · tasks 1`);
+    assert.deepEqual([f.head(), f.readBook()], [tip, recorded]);
+
+    const again = await f.flow("land", "WO-1");
+
+    assert.deepEqual(again, [0, "already recorded WO-1\n", ""]);
+    assert.deepEqual([f.head(), f.readBook()], [tip, recorded]);
+  });
+
+  test("retry of an ff'd lone-migration WO records both commits", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const worktree = f.worktree("WO-1");
+    const feature = commitFile(worktree, "app/export.py", "ON = 1\n", "feat(export): add");
+    const migrationPath = "app/migrations/0002_export.py";
+    const migration = commitFile(worktree, migrationPath, "OPS = []\n", "feat(export): migrate");
+    git(f.root, "merge", "--ff-only", "--quiet", "flow/WO-1");
+    const before = f.recordClosed(new Map([[1, `${feature} feat · ${migration} migration`]]));
+
+    const [code, out] = await f.flow("land", "WO-1");
+
+    const shas = `${migration},${feature}`;
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${shas} (already)`)]);
+    const landed = landedEntry(2, "WO-1", "DONE-1", `${shas} (already) · tasks none`);
+    assert.deepEqual([f.head(), f.readBook()], [migration, before + landed]);
   });
 
   test("land refuses a plan of record it cannot read", async () => {
@@ -1595,7 +1715,7 @@ describe("GitFlowTest", () => {
   test("empty WO outside the plan records nothing", async () => {
     const f = new GitFlowFixture();
     await f.flow("open", "WO-1");
-    const before = f.closeAtTip(1);
+    const before = f.recordClosed(new Map([[1, "nothing to commit"]]));
 
     const [code, out] = await f.flow("land", "WO-1");
 

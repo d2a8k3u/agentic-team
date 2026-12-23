@@ -3,6 +3,7 @@ import {
   DISPATCHER,
   type Entry,
   GIT_MANAGER,
+  type LandedRecord,
   landedRecordOf,
   namedProject,
   resolvers,
@@ -28,7 +29,7 @@ const COMMIT_ID_TOKEN_PATTERN = new RegExp(
 const DEPS_DECIDERS: ReadonlySet<string> = new Set([DISPATCHER, GIT_MANAGER]);
 const REPO_JOINERS: ReadonlySet<string> = new Set([GIT_MANAGER]);
 const MIGRATION_DIR = "migrations";
-const LONE_MIGRATION_COMMIT_COUNT = 2;
+export const LONE_MIGRATION_COMMIT_COUNT = 2;
 const DEPS_DECISION_PATTERN = /^deps link (?<paths>\S.*)$/u;
 const REPO_DECISION_PATTERN = /^repo (?<name>\S+) · base (?<base>\S+)$/u;
 const COMMIT_ID_PATTERN = /^[0-9a-f]{7,40}$/u;
@@ -120,15 +121,33 @@ export function evidenceTipProblem(
   tip: string,
   commits: number,
   planOwned: boolean,
+  unrecorded: readonly string[],
 ): string | null {
   const branch = `flow/${workOrder}`;
-  if (commits === 0) return planOwned ? `${branch} has no commits` : null;
-  const namesTip = done.fields
+  if (commits === 0) {
+    return planOwned && unrecorded.length === 0 ? `${branch} has no commits` : null;
+  }
+  if (evidenceNames(done, tip)) return null;
+  return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
+}
+
+export function unrecordedTipShas(
+  done: Entry,
+  firstParents: readonly string[],
+  recorded: readonly LandedRecord[],
+): readonly string[] {
+  const recordedShas = recorded.flatMap((record) => record.shas);
+  const landedUnrecorded = (sha: string) =>
+    evidenceNames(done, sha) && !recordedShas.some((held) => sha.startsWith(held));
+  const runEnd = firstParents.findIndex((sha) => !landedUnrecorded(sha));
+  return runEnd === -1 ? firstParents : firstParents.slice(0, runEnd);
+}
+
+function evidenceNames(done: Entry, sha: string): boolean {
+  return done.fields
     .filter((field) => field.key === "Evidence")
     .flatMap((field) => field.value.match(COMMIT_ID_TOKEN_PATTERN) ?? [])
-    .some((token) => tip.startsWith(token));
-  if (namesTip) return null;
-  return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
+    .some((token) => sha.startsWith(token));
 }
 
 export function closureOf(entries: readonly Entry[], workOrder: string): Closure {

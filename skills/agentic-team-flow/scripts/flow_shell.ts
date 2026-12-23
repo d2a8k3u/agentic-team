@@ -22,6 +22,7 @@ import {
   EXIT_OK,
   EXIT_USAGE,
   type LandMode,
+  landedRecordOf,
   NOTHING_LANDED,
   numberDraft,
   parseBook,
@@ -50,6 +51,7 @@ import {
   includeTarget,
   integrationName,
   type LandSite,
+  LONE_MIGRATION_COMMIT_COUNT,
   landVerdict,
   namedProject,
   openedWorkOrders,
@@ -63,6 +65,7 @@ import {
   routeOf,
   SHARED_BRANCHES,
   squashProblem,
+  unrecordedTipShas,
   type Workspace,
   workOrderId,
   worktreeOf,
@@ -439,11 +442,12 @@ function changedPaths(git: Git, commit: string): readonly string[] {
   return git.output("diff-tree", "--no-commit-id", "--name-only", "-r", commit).split("\n");
 }
 
+function commitIds(revList: string): readonly string[] {
+  return revList.split(/\s+/u).filter((line) => line !== "");
+}
+
 function listedCommits(git: Git, ...selection: string[]): readonly string[] {
-  return git
-    .output("rev-list", "--reverse", "--abbrev-commit", ...selection)
-    .split(/\s+/u)
-    .filter((line) => line !== "");
+  return commitIds(git.output("rev-list", "--reverse", "--abbrev-commit", ...selection));
 }
 
 function equivalentShas(git: Git, flowRef: string, tip: string): readonly string[] {
@@ -564,6 +568,16 @@ function planOfRecord(book: string, entries: readonly Entry[]): Plan | null {
 
 interface LandingTip extends TipReading {
   readonly sha: string;
+  readonly firstParents: readonly string[];
+}
+
+function firstParentsOf(git: Git, tip: string): readonly string[] {
+  const maxCount = `--max-count=${LONE_MIGRATION_COMMIT_COUNT}`;
+  return commitIds(git.output("rev-list", "--first-parent", maxCount, tip));
+}
+
+function abbreviated(git: Git, shas: readonly string[]): readonly string[] {
+  return commitIds(git.output("rev-list", "--no-walk=unsorted", "--abbrev-commit", ...shas));
 }
 
 function landingTip(flow: Flow, workOrder: string, site: LandSite, deadlineAt: number): LandingTip {
@@ -572,7 +586,9 @@ function landingTip(flow: Flow, workOrder: string, site: LandSite, deadlineAt: n
   const found = git.run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`);
   if (found.status !== 0) throw new FlowError(`${branch} is not a branch of ${flow.root}`);
   const sha = found.stdout.toString("utf8").trim();
-  return { sha, ...readTip(git, flow.branch, sha) };
+  const reading = readTip(git, flow.branch, sha);
+  const firstParents = reading.commits === 0 ? firstParentsOf(git, sha) : [];
+  return { sha, firstParents, ...reading };
 }
 
 type Refusal = readonly [number, string];
@@ -632,17 +648,24 @@ function landUnderLock(
   }
   const plan = planOfRecord(book, entries);
   const planOwned = ownsPlanTask(closure.workOrder, plan);
+  const recorded = entries.flatMap((entry) => landedRecordOf(entry) ?? []);
+  const unrecordedShas = unrecordedTipShas(closure.done, tip.firstParents, recorded);
   const tipProblem =
-    evidenceTipProblem(closure.done, workOrder, tip.sha, tip.commits, planOwned) ??
+    evidenceTipProblem(closure.done, workOrder, tip.sha, tip.commits, planOwned, unrecordedShas) ??
     (tip.standing === "squash" ? squashProblem(workOrder, tip.commits) : null);
   if (tipProblem !== null) return refused(EXIT_OWNER_ACTION, [tipProblem]);
   const outcome = landWorkOrder(flow, workOrder, tip.sha, site, request.deadlineAt);
   if (outcome.kind === "conflict") return unwritten({ kind: "conflict" });
+  const landedUnrecorded = outcome.mode === "nothing" && unrecordedShas.length > 0;
+  const mode: LandMode = landedUnrecorded ? "already" : outcome.mode;
+  const shas = landedUnrecorded
+    ? abbreviated(landGit(flow.root, site, request.deadlineAt), unrecordedShas)
+    : outcome.shas;
   const draft = landedDraft({
     record: {
       workOrder,
-      shas: outcome.shas,
-      mode: outcome.mode,
+      shas,
+      mode,
       tasks: plannedTasks(closure.workOrder, plan).map((task) => task.number),
       tests: "none",
     },
@@ -651,7 +674,7 @@ function landUnderLock(
   });
   return {
     addition: scriptAddition({ text, entries, rules }, draft, request.now),
-    result: { kind: "landed", mode: outcome.mode, shas: outcome.shas },
+    result: { kind: "landed", mode, shas },
   };
 }
 
