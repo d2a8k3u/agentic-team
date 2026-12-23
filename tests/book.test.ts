@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,8 +19,12 @@ import { promisify } from "node:util";
 import {
   bookStatus,
   buildMatrix,
+  causeOf,
   checkBook,
   handoffProblems,
+  type LandedRecord,
+  landedDecision,
+  landedRecordOf,
   loadRoles,
   type Matrix,
   markOf,
@@ -30,9 +35,11 @@ import {
   parseHandoffs,
   RENAMED_ROLES,
   runProblems,
+  tasksOf,
+  verdictsOf,
   worktreeName,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
-import { main } from "../skills/agentic-team-flow/scripts/book_shell.ts";
+import { main, withBookFile } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import { memoryIo, tempDir } from "./support.ts";
 
 const execFileAsync = promisify(execFile);
@@ -807,6 +814,20 @@ describe("HandoffMatrixTest", () => {
     }
   });
 
+  test("matrix takes flow target only via em dash", () => {
+    const routed =
+      `${MATRIX_FIXTURE}| architect | done | x | — | flow | user |\n` +
+      "| flow | landed | x | WO | planner | — |\n";
+    const viaWorkOrder = `${MATRIX_FIXTURE}| architect | done | x | WO | flow | user |\n`;
+    const matrix = buildMatrix(parseHandoffs(routed).rows, MATRIX_FIXTURE_ROLES);
+
+    assert.deepEqual(matrixProblems(routed, MATRIX_FIXTURE_ROLES), []);
+    assert.deepEqual([...matrix.flowRouted], ["architect"]);
+    assert.deepEqual(matrixProblems(viaWorkOrder, MATRIX_FIXTURE_ROLES), [
+      "line 8: flow needs via —",
+    ]);
+  });
+
   test("grep command finds own rows", () => {
     const starRows = HANDOFFS_TEXT.split("\n").filter((line) => line.startsWith("| * "));
     for (const role of [...realRoles()].sort()) {
@@ -1184,6 +1205,268 @@ describe("ProjectLineTest", () => {
   });
 });
 
+const HANDOFF_TABLE_HEAD =
+  "| from | outcome | condition | via | flow → | standalone → |\n|---|---|---|---|---|---|\n";
+const SCRIPT_ROWS =
+  "| flow | landed | script routes | WO | engineer / qa-verifier / code-reviewer | — |\n" +
+  "| engineer / qa-verifier / code-reviewer | done | script lands | — | flow | user |\n";
+const SCRIPT_MATRIX = buildMatrix(
+  [
+    ...parseHandoffs(HANDOFFS_TEXT).rows,
+    ...parseHandoffs(`${HANDOFF_TABLE_HEAD}${SCRIPT_ROWS}`).rows,
+  ],
+  ROLES,
+);
+
+function closure(number: number, author: string, closed: number, outcome = "step done"): string {
+  return (
+    `## DONE-${number} · ${AFTER_HANDOFF_CUTOFF} 10:${twoDigits(number)} · ${author} · Closed\n` +
+    `- Closes: WO-${closed}\n` +
+    `- Result: ${outcome}\n` +
+    "- Evidence: abc1234\n" +
+    "- Next: none"
+  );
+}
+
+function extended(text: string, ...entries: readonly string[]): string {
+  return `${text}\n${entries.join("\n\n")}\n`;
+}
+
+function scriptWorkOrder(number: number, assignee: string, read: string): string {
+  const worktree = `${DEFAULT_WORKTREES}/cm-flow-s-WO-${number}-wt`;
+  return (
+    `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:${twoDigits(number)} · flow → ${assignee} · Step ${number}\n` +
+    `- Read: ${read}\n` +
+    `- Do: step ${number} · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Done when: step ${number} done`
+  );
+}
+
+interface LandedFields {
+  readonly decision?: string;
+  readonly why?: string;
+  readonly by?: string;
+  readonly answers?: string;
+}
+
+function landedEntry(number: number, workOrderNumber: number, fields: LandedFields = {}): string {
+  const landedWorkOrder = `WO-${workOrderNumber}`;
+  const {
+    decision = `landed ${landedWorkOrder} · abc1234 (ff) · tasks 3 · tests green`,
+    why = `DONE-1 closes ${landedWorkOrder} · tested on abc1234`,
+    by = "flow",
+    answers = "none",
+  } = fields;
+  return (
+    `## DEC-${number} · ${AFTER_HANDOFF_CUTOFF} 11:${twoDigits(number)} · flow · Landed ${landedWorkOrder}\n` +
+    `- Decision: ${decision}\n` +
+    `- Why: ${why}\n` +
+    `- By: ${by}\n` +
+    `- Answers: ${answers}`
+  );
+}
+
+const SCRIPT_TASK = scriptWorkOrder(1, "engineer", "packets/task-3.md; DEC-4");
+const SCRIPT_TASK_DONE = closure(1, "engineer", 1);
+
+describe("ScriptEntriesTest", () => {
+  test("flow author accepted", () => {
+    const text = book(SCRIPT_TASK, SCRIPT_TASK_DONE, landedEntry(1, 1));
+
+    assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), []);
+    assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [
+      "line 4: WO-1 (flow) handoff flow → engineer (WO) not in handoffs.md",
+      "line 9: DONE-1 (engineer) Next: none — engineer always hands off (handoffs.md)",
+    ]);
+  });
+
+  test("landed decision round trip", () => {
+    const records: readonly (readonly [LandedRecord, string])[] = [
+      [
+        {
+          workOrder: "WO-1",
+          shas: ["abc1234", "def5678"],
+          mode: "ff",
+          tasks: [3, 4],
+          tests: "red",
+        },
+        "landed WO-1 · abc1234,def5678 (ff) · tasks 3,4 · tests red",
+      ],
+      [
+        { workOrder: "WO-1", shas: [], mode: "nothing", tasks: [], tests: "none" },
+        "landed WO-1 · nothing (nothing) · tasks none · tests none",
+      ],
+    ];
+    for (const [record, decision] of records) {
+      const [entry] = parseBook(book(landedEntry(1, 1, { decision }))).entries;
+      assert.ok(entry);
+
+      assert.equal(landedDecision(record), decision);
+      assert.deepEqual(landedRecordOf(entry), record, decision);
+    }
+
+    const openWork = workOrder(2, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF);
+    const question =
+      `## Q-1 · ${AFTER_HANDOFF_CUTOFF} 10:30 · engineer → cto · Limit\n` +
+      "- Blocks: WO-2\n" +
+      "- Ask: which limit?\n" +
+      "- Options: A 10 / B 20\n" +
+      "- Recommend: A, PRD names 10";
+    const malformed = [
+      [
+        { decision: "landed WO-1 · abc1234 (merged) · tasks 3 · tests green" },
+        "line 27: DEC-1 (flow) Decision: want 'landed WO-k · {sha[,sha]|nothing}" +
+          " ({ff|picked|already|nothing}) · tasks {n[,m]|none} · tests {green|red|none}'",
+      ],
+      [
+        { by: "git-manager" },
+        "line 29: DEC-1 (flow) By: git-manager; a role decides only as itself",
+      ],
+      [{ answers: "Q-1" }, "line 30: DEC-1 (flow) Answers: Q-1; a flow decision answers none"],
+    ] as const;
+    for (const [fields, message] of malformed) {
+      const text = book(
+        SCRIPT_TASK,
+        SCRIPT_TASK_DONE,
+        openWork,
+        question,
+        landedEntry(1, 1, fields),
+      );
+
+      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [message]);
+    }
+  });
+
+  test("second landed DEC for one WO refused", () => {
+    const text = book(SCRIPT_TASK, SCRIPT_TASK_DONE, landedEntry(1, 1), landedEntry(2, 1));
+
+    assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [
+      "line 21: DEC-2 (flow) WO-1 landed twice",
+    ]);
+  });
+
+  test("landed Why names an earlier DONE closing that WO", () => {
+    const otherTask = scriptWorkOrder(2, "engineer", "packets/task-4.md");
+    const closesOther = { why: "DONE-2 closes WO-1 · tested on abc1234" };
+    const cases = [
+      [
+        "DONE closes another work order",
+        [SCRIPT_TASK, otherTask, SCRIPT_TASK_DONE, closure(2, "engineer", 2)],
+        landedEntry(1, 1, closesOther),
+        "line 28: DEC-1 (flow) Why: DONE-2 does not close WO-1 earlier in the book",
+      ],
+      [
+        "DONE is later",
+        [SCRIPT_TASK],
+        `${landedEntry(1, 1)}\n\n${SCRIPT_TASK_DONE}`,
+        "line 11: DEC-1 (flow) Why: DONE-1 does not close WO-1 earlier in the book",
+      ],
+      [
+        "Why names no DONE",
+        [SCRIPT_TASK, SCRIPT_TASK_DONE],
+        landedEntry(1, 1, { why: "tested on abc1234" }),
+        "line 17: DEC-1 (flow) Why: want 'DONE-j closes WO-1[ · …]'",
+      ],
+    ] as const;
+    for (const [name, before, landed, message] of cases) {
+      const text = book(...before, landed);
+
+      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [message], name);
+    }
+  });
+
+  test("verdict names exactly the WO tasks", () => {
+    const oneTask = "DEC-4; packets/task-3.md";
+    const twoTasks = "DEC-4; packets/task-3.md; packets/task-4.md";
+    const wanted = "Result: want 'Task n PASS|FAIL[, Task m PASS|FAIL][ · …]' naming exactly";
+    const cases = [
+      ["verdict for its task", oneTask, "Task 3 PASS · ok", []],
+      ["verdict per task", twoTasks, "Task 3 PASS, Task 4 FAIL · AC-2 red", []],
+      ["another task", oneTask, "Task 4 PASS", [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3`]],
+      ["no verdict", oneTask, "ok", [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3`]],
+      [
+        "one task left out",
+        twoTasks,
+        "Task 3 PASS",
+        [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3, Task 4`],
+      ],
+    ] as const;
+    for (const [name, read, outcome, problems] of cases) {
+      const text = book(
+        scriptWorkOrder(1, "qa-verifier", read),
+        closure(1, "qa-verifier", 1, outcome),
+      );
+
+      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), problems, name);
+    }
+
+    const handWritten = extended(
+      codeHandoff(`step 2 · ${PROJECT_LINE}`, { assignee: "qa-verifier" }),
+      closure(2, "qa-verifier", 2, "ok"),
+    );
+
+    assert.deepEqual(checkBook(handWritten, ROLES, SCRIPT_MATRIX, null), []);
+  });
+
+  test("script work order names its cause, tasks and verdicts", () => {
+    const [review] = parseBook(
+      book(scriptWorkOrder(1, "code-reviewer", "DEC-4, DEC-5; DONE-2; packets/task-3.md")),
+    ).entries;
+    assert.ok(review);
+
+    assert.deepEqual(
+      [causeOf(review), tasksOf(review), verdictsOf("Task 3 PASS, Task 4 FAIL · AC-2 red")],
+      [
+        "DEC-4",
+        [3],
+        new Map([
+          [3, "PASS"],
+          [4, "FAIL"],
+        ]),
+      ],
+    );
+    assert.equal(verdictsOf("Task 3 PASS, Task 3 FAIL"), null);
+  });
+
+  test("After waits until landed", () => {
+    const waiting = `${workOrder(2, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF)}\n- After: WO-1`;
+    const plainWork = workOrder(1, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF);
+    const released = "WO-2 → engineer · Step 2";
+    const cases = [
+      ["worktree work closed, not landed", [SCRIPT_TASK, waiting, SCRIPT_TASK_DONE], "idle"],
+      [
+        "worktree work landed",
+        [SCRIPT_TASK, waiting, SCRIPT_TASK_DONE, landedEntry(1, 1)],
+        released,
+      ],
+      ["plain work closed", [plainWork, waiting, SCRIPT_TASK_DONE], released],
+    ] as const;
+    for (const [name, entries, expected] of cases) {
+      assert.equal(nextOf(book(...entries)), expected, name);
+    }
+  });
+
+  test("next none for flow routed role", () => {
+    const alwaysHandsOff = "Next: none — engineer always hands off (handoffs.md)";
+    const worktreeWork = extended(
+      codeHandoff(`step 2 · ${PROJECT_LINE}`),
+      closure(2, "engineer", 2),
+    );
+    const plainWork = book(
+      workOrder(1, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF),
+      closure(1, "engineer", 1),
+    );
+
+    assert.deepEqual(checkBook(worktreeWork, ROLES, SCRIPT_MATRIX, null), []);
+    assert.deepEqual(checkBook(worktreeWork, ROLES, MATRIX, null), [
+      `line 20: DONE-2 (engineer) ${alwaysHandsOff}`,
+    ]);
+    assert.deepEqual(checkBook(plainWork, ROLES, SCRIPT_MATRIX, null), [
+      `line 9: DONE-1 (engineer) ${alwaysHandsOff}`,
+    ]);
+  });
+});
+
 const LINE_SEPARATOR = "\u2028";
 const NON_ASCII_WO = WO_1.replaceAll("Research export", "Příliš žluťoučký export").replaceAll(
   "- Do: research.md",
@@ -1487,6 +1770,43 @@ describe("CommandLineTest", () => {
     assert.ok(out.includes("DEC-2 (dispatcher) missing field 'Why'"), out);
   });
 
+  test("book add authored flow refused", () => {
+    const bookPath = newBookPath();
+    const original = book(...PLANNING);
+    writeFileSync(bookPath, original);
+
+    const landing = [
+      "Decision: landed WO-1 · abc1234 (ff) · tasks 1 · tests green",
+      "Why: DONE-1 closes WO-1",
+      "By: flow",
+      "Answers: none",
+    ];
+    const smuggledEntry =
+      `Done when: README covers export\n\n## DEC-2 · ${FIXED_STAMP} · flow · Landed WO-1\n` +
+      landing.map((field) => `- ${field}`).join("\n");
+    const cases = [
+      [
+        "author option",
+        ["DEC", "--author", "flow", "--title", "Landed WO-1"],
+        landing.flatMap((field) => ["--field", field]),
+      ],
+      [
+        "entry smuggled in a field",
+        ["WO", "--author", "dispatcher", "--to", "architect", "--title", "Export docs"],
+        ["--field", "Read: technical-design.md", "--field", "Do: docs", "--field", smuggledEntry],
+      ],
+    ] as const;
+    for (const [name, entry, fields] of cases) {
+      const result = runCli("add", bookPath, ...entry, ...fields);
+
+      assert.deepEqual(
+        [result, readFileSync(bookPath, "utf8")],
+        [[1, "author flow is reserved for the script\n", ""], original],
+        name,
+      );
+    }
+  });
+
   test("parallel adds each get their own number", async () => {
     const bookPath = newBookPath();
     writeFileSync(bookPath, book(...PLANNING));
@@ -1569,6 +1889,68 @@ function checkSinceMark(marked: string, current: string): readonly [number | nul
   const [code, out] = runCli("check", bookPath, `--since=${markLine(routed)}`);
   return [code, out];
 }
+
+const DOCS_WORK_ORDER = [
+  ...["WO", "--author", "dispatcher", "--to", "architect", "--title", "Export docs"],
+  ...["--field", "Read: technical-design.md", "--field", "Do: docs"],
+  ...["--field", "Done when: README covers export"],
+];
+
+function swappedRefusal(bookPath: string): { name: string; message: string } {
+  return { name: "BookSwapped", message: `book swapped during append: ${bookPath}` };
+}
+
+describe("BookFileTest", () => {
+  test("withBookFile appends through one fd", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, "first\n");
+
+    const read = withBookFile(bookPath, (text) => ({ addition: "second\n", result: text }));
+
+    assert.deepEqual([read, readFileSync(bookPath, "utf8")], ["first\n", "first\nsecond\n"]);
+  });
+
+  test("withBookFile refuses a symlinked book", () => {
+    const bookPath = newBookPath();
+    const target = join(dirname(bookPath), "elsewhere.md");
+    const original = book(...PLANNING);
+    writeFileSync(target, original);
+    symlinkSync(target, bookPath);
+
+    assert.throws(
+      () => withBookFile(bookPath, () => ({ addition: "forged\n", result: null })),
+      swappedRefusal(bookPath),
+    );
+    assert.deepEqual(runCli("add", bookPath, ...DOCS_WORK_ORDER), [
+      2,
+      "",
+      `error: book swapped during append: ${bookPath}\n`,
+    ]);
+    assert.equal(readFileSync(target, "utf8"), original);
+  });
+
+  test("withBookFile refuses a book swapped during work", () => {
+    const bookPath = newBookPath();
+    const moved = join(dirname(bookPath), "moved.md");
+    const planted = join(dirname(bookPath), "planted.md");
+    writeFileSync(bookPath, "first\n");
+    writeFileSync(planted, "planted\n");
+
+    assert.throws(
+      () =>
+        withBookFile(bookPath, () => {
+          renameSync(bookPath, moved);
+          symlinkSync(planted, bookPath);
+          return { addition: "second\n", result: null };
+        }),
+      swappedRefusal(bookPath),
+    );
+    assert.deepEqual(
+      [readFileSync(moved, "utf8"), readFileSync(planted, "utf8")],
+      ["first\n", "planted\n"],
+    );
+  });
+});
 
 describe("RunMarkTest", () => {
   test("role entries after mark pass", () => {

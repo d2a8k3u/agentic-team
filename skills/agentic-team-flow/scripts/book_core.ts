@@ -18,6 +18,10 @@ export const LINE_CHAR_CAP = 200;
 export const FLOW_RULES_SINCE = "2026-11-19 00:00";
 export const HANDOFF_RULES_SINCE = "2026-12-07 00:00";
 export const GIT_MANAGER = "git-manager";
+export const FLOW = "flow";
+export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]);
+export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
+export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
 export const OUTCOMES: ReadonlySet<string> = new Set([
   "start",
   "done",
@@ -42,6 +46,7 @@ export const EMPTY_CELL = "—";
 export const VIAS: ReadonlySet<string> = new Set(["WO", "Q", GATE_VIA, EMPTY_CELL]);
 export const NO_HANDOFF = "none";
 export const RESUME = "resume";
+export const UNADDRESSED_TARGETS: ReadonlySet<string> = new Set([NO_HANDOFF, RESUME, FLOW]);
 export const ANY_ROLE = "*";
 export const HANDOFF_HEADER = "| from | outcome | condition | via | flow → | standalone → |";
 export const HANDOFF_SEPARATOR = /^\|(?:-+\|)+$/u;
@@ -115,6 +120,44 @@ export const MARK_PATTERN = new RegExp(
   `^(?<entries>\\d{1,${MARK_ENTRY_COUNT_MAX_DIGITS}}):(?<digest>[0-9a-f]{${MARK_DIGEST_HEX_CHARS}})$`,
   "u",
 );
+export const LAND_MODES = ["ff", "picked", "already", "nothing"] as const;
+export type LandMode = (typeof LAND_MODES)[number];
+export const TEST_RESULTS = ["green", "red", "none"] as const;
+export type TestResult = (typeof TEST_RESULTS)[number];
+export const NOTHING_LANDED = "nothing";
+export const NO_TASKS = "none";
+export const LANDED_LIST_SEPARATOR = ",";
+export const LANDED_SHAPE =
+  `'landed WO-k · {sha[,sha]|${NOTHING_LANDED}} ({${LAND_MODES.join("|")}})` +
+  ` · tasks {n[,m]|${NO_TASKS}} · tests {${TEST_RESULTS.join("|")}}'`;
+export const LANDED_PATTERN = new RegExp(
+  "^landed (?<workOrder>WO-\\d+)" +
+    ` · (?<shas>${NOTHING_LANDED}|[0-9a-f]{7,40}(?:,[0-9a-f]{7,40})*)` +
+    ` \\((?<mode>${LAND_MODES.join("|")})\\)` +
+    ` · tasks (?<tasks>${NO_TASKS}|\\d+(?:,\\d+)*)` +
+    ` · tests (?<tests>${TEST_RESULTS.join("|")})$`,
+  "u",
+);
+export const LANDED_WHY_PATTERN = /^(?<done>DONE-\d+) closes (?<workOrder>WO-\d+)(?: · .*)?$/su;
+export const VERDICTS = ["PASS", "FAIL"] as const;
+export type Verdict = (typeof VERDICTS)[number];
+export const VERDICT_ROLES: ReadonlySet<string> = new Set([
+  "qa-verifier",
+  "code-reviewer",
+  "security-reviewer",
+  "performance-reviewer",
+]);
+export const VERDICT_SHAPE = "'Task n PASS|FAIL[, Task m PASS|FAIL][ · …]'";
+const TASK_VERDICT = `Task \\d+ (?:${VERDICTS.join("|")})`;
+export const VERDICTS_PATTERN = new RegExp(
+  `^(?<verdicts>${TASK_VERDICT}(?:, ${TASK_VERDICT})*)(?: · .*)?$`,
+  "su",
+);
+export const TASK_VERDICT_PATTERN = new RegExp(`Task (\\d+) (${VERDICTS.join("|")})`, "gu");
+export const PACKET_TARGET_PATTERN = new RegExp(
+  `^${PACKETS_DIR_NAME}/task-(?<task>\\d+)\\.md$`,
+  "u",
+);
 export const RUN_STOP_NAME = "run-stop";
 export const BAD_RUN_STOP = "bad run-stop token";
 export const RUN_STOP_NOT_KEPT = "run-stop not kept";
@@ -155,6 +198,7 @@ export interface Matrix {
   readonly edges: ReadonlySet<string>;
   readonly noneRoles: ReadonlySet<string>;
   readonly gateOpeners: ReadonlySet<string>;
+  readonly flowRouted: ReadonlySet<string>;
 }
 
 export interface BookHeader {
@@ -181,6 +225,19 @@ export interface Entry {
   readonly fields: readonly Field[];
   readonly bodyLines: number;
   readonly id: string;
+}
+
+export interface NamedProject {
+  readonly path: string;
+  readonly repo: string | null;
+}
+
+export interface LandedRecord {
+  readonly workOrder: string;
+  readonly shas: readonly string[];
+  readonly mode: LandMode;
+  readonly tasks: readonly number[];
+  readonly tests: TestResult;
 }
 
 export interface Mark {
@@ -308,10 +365,10 @@ function expandedSources(row: Handoff, roles: ReadonlySet<string>): ReadonlySet<
 
 function rowValueProblems(row: Handoff, roles: ReadonlySet<string>): string[] {
   const allowed: readonly (readonly [string, readonly string[], ReadonlySet<string>])[] = [
-    ["source", row.sources, union(roles, DISPATCHER, USER, ANY_ROLE)],
+    ["source", row.sources, union(roles, DISPATCHER, USER, ANY_ROLE, FLOW)],
     ["outcome", [row.outcome], OUTCOMES],
     ["via", [row.via], VIAS],
-    ["target", row.targets, union(roles, USER, NO_HANDOFF, RESUME)],
+    ["target", row.targets, union(roles, USER, ...UNADDRESSED_TARGETS)],
     ["standalone", [row.standalone], union(roles, USER, EMPTY_CELL)],
   ];
   return allowed.flatMap(([field, values, accepted]) =>
@@ -327,7 +384,7 @@ function rowShapeProblems(row: Handoff): string[] {
     problems.push(`line ${row.line}: via gate needs target user`);
   }
   for (const target of row.targets) {
-    if ((target === NO_HANDOFF || target === RESUME) && row.via !== EMPTY_CELL) {
+    if (UNADDRESSED_TARGETS.has(target) && row.via !== EMPTY_CELL) {
       problems.push(`line ${row.line}: ${target} needs via ${EMPTY_CELL}`);
     }
   }
@@ -366,6 +423,7 @@ export function buildMatrix(rows: readonly Handoff[], roles: ReadonlySet<string>
   const edges = new Set<string>();
   const noneRoles = new Set<string>();
   const gateOpeners = new Set<string>();
+  const flowRouted = new Set<string>();
   for (const row of rows) {
     const sources = expandedSources(row, roles);
     for (const source of sources) {
@@ -375,10 +433,11 @@ export function buildMatrix(rows: readonly Handoff[], roles: ReadonlySet<string>
         }
       }
       if (row.targets.includes(NO_HANDOFF)) noneRoles.add(source);
+      if (row.targets.includes(FLOW)) flowRouted.add(source);
       if (row.via === GATE_VIA) gateOpeners.add(source);
     }
   }
-  return { edges, noneRoles, gateOpeners };
+  return { edges, noneRoles, gateOpeners, flowRouted };
 }
 
 function findHeader(text: string): BookHeader | null {
@@ -535,7 +594,7 @@ function currentRole(name: string): string {
 
 function partyProblems(entry: Entry, roles: ReadonlySet<string>): string[] {
   const problems: string[] = [];
-  if (!union(roles, DISPATCHER).has(currentRole(entry.author))) {
+  if (!union(roles, DISPATCHER, FLOW).has(currentRole(entry.author))) {
     problems.push(problem(entry.line, `unknown author '${entry.author}'`, entry));
   }
   if (entry.assignee !== null && !union(roles, USER).has(currentRole(entry.assignee))) {
@@ -782,16 +841,60 @@ function handsOffNowhere(entry: Entry): boolean {
   return fieldTokens(entry, "Next").some(([, token]) => token === NO_REFERENCE);
 }
 
-function nextNoneProblems(entry: Entry, noneRoles: ReadonlySet<string>): string[] {
+function allMatches(pattern: RegExp, text: string): RegExpExecArray[] {
+  return [...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))];
+}
+
+function projectLines(entry: Entry): RegExpExecArray[] {
+  const doValue = entry.fields.find((field) => field.key === "Do")?.value ?? "";
+  return allMatches(PROJECT_PATTERN, doValue);
+}
+
+export function namedProject(entry: Entry): NamedProject | null {
+  const workOrderBranch = `flow/${entry.id}`;
+  for (const { groups } of projectLines(entry)) {
+    if (groups?.path === undefined || groups.branch !== workOrderBranch) continue;
+    return { path: groups.path, repo: groups.repo ?? null };
+  }
+  return null;
+}
+
+export function reservedAuthorProblems(entries: readonly Entry[]): string[] {
+  return entries.some((entry) => entry.author === FLOW) ? [RESERVED_AUTHOR_PROBLEM] : [];
+}
+
+export function followedByFlow(entry: Entry): boolean {
+  return entry.kind === "WO" && (entry.author === FLOW || namedProject(entry) !== null);
+}
+
+function closesOnlyFlowFollowedWork(entry: Entry, byId: ReadonlyMap<string, Entry>): boolean {
+  const closed = fieldTokens(entry, "Closes").map(([, token]) => byId.get(token));
+  return (
+    closed.length > 0 &&
+    closed.every((workOrder) => workOrder !== undefined && followedByFlow(workOrder))
+  );
+}
+
+function nextNoneProblems(
+  entry: Entry,
+  matrix: Matrix,
+  byId: ReadonlyMap<string, Entry>,
+): string[] {
   const author = currentRole(entry.author);
-  if (entry.kind !== "DONE" || noneRoles.has(author) || !handsOffNowhere(entry)) return [];
+  if (entry.kind !== "DONE" || matrix.noneRoles.has(author) || !handsOffNowhere(entry)) return [];
+  if (matrix.flowRouted.has(author) && closesOnlyFlowFollowedWork(entry, byId)) return [];
   const message = `Next: none — ${author} always hands off (${HANDOFFS_NAME})`;
   return [problem(entry.line, message, entry)];
 }
 
-function handoffRuleProblems(entry: Entry, clock: string, matrix: Matrix): string[] {
+function handoffRuleProblems(
+  entry: Entry,
+  clock: string,
+  matrix: Matrix,
+  byId: ReadonlyMap<string, Entry>,
+): string[] {
   if (clock < HANDOFF_RULES_SINCE || entry.author === DISPATCHER) return [];
-  return [...edgeProblems(entry, matrix.edges), ...nextNoneProblems(entry, matrix.noneRoles)];
+  return [...edgeProblems(entry, matrix.edges), ...nextNoneProblems(entry, matrix, byId)];
 }
 
 function announcedHandoffs(entries: readonly Entry[]): ReadonlySet<string> {
@@ -807,7 +910,7 @@ function announcedHandoffs(entries: readonly Entry[]): ReadonlySet<string> {
 }
 
 function unannouncedProblems(entry: Entry, announced: ReadonlySet<string>): string[] {
-  if (entry.kind !== "WO" || entry.author === DISPATCHER) return [];
+  if (entry.kind !== "WO" || UNANNOUNCED_AUTHORS.has(entry.author)) return [];
   const author = currentRole(entry.author);
   if (announced.has(compositeKey(author, entry.id))) return [];
   const message = `not named in Next of any ${author} DONE; hand off through your DONE`;
@@ -870,7 +973,7 @@ function isOwnWorktree(project: RegExpExecArray, workOrder: string, header: Book
 
 function isCodeWorkOrder(entry: Entry): boolean {
   return (
-    currentRole(entry.author) === GIT_MANAGER &&
+    WORKTREE_OPENERS.has(currentRole(entry.author)) &&
     entry.assignee !== null &&
     COMMITTING_ROLES.has(currentRole(entry.assignee))
   );
@@ -881,7 +984,7 @@ function projectLineProblems(
   projects: readonly RegExpExecArray[],
   header: BookHeader | null,
 ): string[] {
-  if (currentRole(entry.author) !== GIT_MANAGER) {
+  if (!WORKTREE_OPENERS.has(currentRole(entry.author))) {
     return [problem(entry.line, `only ${GIT_MANAGER} writes a Project line`, entry)];
   }
   if (header === null) {
@@ -892,19 +995,154 @@ function projectLineProblems(
   return [problem(entry.line, `Project must be ${expected}`, entry)];
 }
 
-function allMatches(pattern: RegExp, text: string): RegExpExecArray[] {
-  return [...text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))];
-}
-
 function projectProblems(entry: Entry, clock: string, header: BookHeader | null): string[] {
   if (entry.kind !== "WO" || clock < HANDOFF_RULES_SINCE) return [];
-  const doValue = entry.fields.find((field) => field.key === "Do")?.value ?? "";
-  const projects = allMatches(PROJECT_PATTERN, doValue);
+  const projects = projectLines(entry);
   if (projects.length > 0) return projectLineProblems(entry, projects, header);
   if (isCodeWorkOrder(entry)) {
     return [problem(entry.line, `code WO needs · Project … · branch flow/${entry.id}`, entry)];
   }
   return [];
+}
+
+export function verdictsOf(result: string): ReadonlyMap<number, Verdict> | null {
+  const named = VERDICTS_PATTERN.exec(result)?.groups?.verdicts;
+  if (named === undefined) return null;
+  const verdicts = new Map<number, Verdict>();
+  for (const [, task = "", verdict = ""] of named.matchAll(TASK_VERDICT_PATTERN)) {
+    if (verdicts.has(Number(task))) return null;
+    verdicts.set(Number(task), memberOf(VERDICTS, verdict));
+  }
+  return verdicts;
+}
+
+export function readTargets(entry: Entry): readonly string[] {
+  const read = entry.fields.find((field) => field.key === "Read")?.value ?? "";
+  return read
+    .split(READ_SEPARATOR)
+    .map((token) => token.trim().split(" ")[0] ?? "")
+    .filter((token) => token !== "");
+}
+
+export function tasksOf(entry: Entry): readonly number[] {
+  return readTargets(entry).flatMap((target) => {
+    const task = PACKET_TARGET_PATTERN.exec(target)?.groups?.task;
+    return task === undefined ? [] : [Number(task)];
+  });
+}
+
+export function causeOf(entry: Entry): string | null {
+  return readTargets(entry)[0] ?? null;
+}
+
+function awaitsVerdict(workOrder: Entry): boolean {
+  return (
+    workOrder.kind === "WO" &&
+    workOrder.author === FLOW &&
+    workOrder.assignee !== null &&
+    VERDICT_ROLES.has(currentRole(workOrder.assignee))
+  );
+}
+
+function namesExactly(verdicts: ReadonlyMap<number, Verdict>, tasks: readonly number[]): boolean {
+  const expected = new Set(tasks);
+  return verdicts.size === expected.size && tasks.every((task) => verdicts.has(task));
+}
+
+function verdictProblems(entry: Entry, byId: ReadonlyMap<string, Entry>): string[] {
+  if (entry.kind !== "DONE") return [];
+  const result = entry.fields.find((field) => field.key === "Result");
+  const verdicts = verdictsOf(result?.value ?? "");
+  return fieldTokens(entry, "Closes").flatMap(([, token]) => {
+    const closed = byId.get(token);
+    if (closed === undefined || !awaitsVerdict(closed)) return [];
+    const tasks = tasksOf(closed);
+    if (verdicts !== null && namesExactly(verdicts, tasks)) return [];
+    const named = tasks.map((task) => `Task ${task}`).join(", ");
+    const message = `Result: want ${VERDICT_SHAPE} naming exactly ${named}`;
+    return [problem(result?.line ?? entry.line, message, entry)];
+  });
+}
+
+function memberOf<Member extends string>(members: readonly Member[], value: string): Member {
+  const member = members.find((candidate) => candidate === value);
+  if (member === undefined) throw new RangeError(`${value} outside ${members.join(", ")}`);
+  return member;
+}
+
+function listed(values: readonly (string | number)[], empty: string): string {
+  return values.length > 0 ? values.join(LANDED_LIST_SEPARATOR) : empty;
+}
+
+function listedValues(text: string, empty: string): readonly string[] {
+  return text === empty ? [] : text.split(LANDED_LIST_SEPARATOR);
+}
+
+export function landedDecision(record: LandedRecord): string {
+  const shas = listed(record.shas, NOTHING_LANDED);
+  const tasks = listed(record.tasks, NO_TASKS);
+  return `landed ${record.workOrder} · ${shas} (${record.mode}) · tasks ${tasks} · tests ${record.tests}`;
+}
+
+export function landedRecordOf(entry: Entry): LandedRecord | null {
+  if (entry.kind !== "DEC" || entry.author !== FLOW) return null;
+  const decision = entry.fields.find((field) => field.key === "Decision")?.value ?? "";
+  const match = LANDED_PATTERN.exec(decision);
+  if (match === null) return null;
+  return {
+    workOrder: group(match, "workOrder"),
+    shas: listedValues(group(match, "shas"), NOTHING_LANDED),
+    mode: memberOf(LAND_MODES, group(match, "mode")),
+    tasks: listedValues(group(match, "tasks"), NO_TASKS).map(Number),
+    tests: memberOf(TEST_RESULTS, group(match, "tests")),
+  };
+}
+
+function fieldLine(entry: Entry, key: string): number {
+  return entry.fields.find((field) => field.key === key)?.line ?? entry.line;
+}
+
+function landedWhyMessage(
+  entry: Entry,
+  workOrder: string,
+  byId: ReadonlyMap<string, Entry>,
+): string | null {
+  const why = entry.fields.find((field) => field.key === "Why")?.value ?? "";
+  const match = LANDED_WHY_PATTERN.exec(why);
+  if (match === null || group(match, "workOrder") !== workOrder) {
+    return `Why: want 'DONE-j closes ${workOrder}[ · …]'`;
+  }
+  const doneId = group(match, "done");
+  const done = byId.get(doneId);
+  const closesEarlier =
+    done !== undefined &&
+    done.line < entry.line &&
+    fieldTokens(done, "Closes").some(([, token]) => token === workOrder);
+  return closesEarlier ? null : `Why: ${doneId} does not close ${workOrder} earlier in the book`;
+}
+
+function landedProblems(entries: readonly Entry[], byId: ReadonlyMap<string, Entry>): string[] {
+  const problems: string[] = [];
+  const landed = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== "DEC" || entry.author !== FLOW) continue;
+    for (const [line, token] of fieldTokens(entry, "Answers")) {
+      if (token === NO_REFERENCE) continue;
+      problems.push(problem(line, `Answers: ${token}; a flow decision answers none`, entry));
+    }
+    const record = landedRecordOf(entry);
+    if (record === null) {
+      problems.push(problem(fieldLine(entry, "Decision"), `Decision: want ${LANDED_SHAPE}`, entry));
+      continue;
+    }
+    if (landed.has(record.workOrder)) {
+      problems.push(problem(entry.line, `${record.workOrder} landed twice`, entry));
+    }
+    landed.add(record.workOrder);
+    const whyMessage = landedWhyMessage(entry, record.workOrder, byId);
+    if (whyMessage !== null) problems.push(problem(fieldLine(entry, "Why"), whyMessage, entry));
+  }
+  return problems;
 }
 
 function bookClocks(entries: readonly Entry[]): readonly string[] {
@@ -932,7 +1170,7 @@ function flowProblems(entry: Entry, clock: string, context: FlowContext): string
     ...gateOpenerProblems(entry, matrix.gateOpeners),
     ...unannouncedProblems(entry, announced),
     ...nextOwnershipProblems(entry, byId),
-    ...handoffRuleProblems(entry, clock, matrix),
+    ...handoffRuleProblems(entry, clock, matrix, byId),
     ...projectProblems(entry, clock, header),
   ];
 }
@@ -1006,6 +1244,7 @@ export function checkBook(
       ...fieldProblems(entry),
       ...referenceProblems(entry, knownIds),
       ...waitingOrderProblems(entry, context.byId),
+      ...verdictProblems(entry, context.byId),
       ...flowProblems(entry, clocks[index] ?? "", context),
     );
   });
@@ -1014,6 +1253,7 @@ export function checkBook(
     ...resolutionProblems(entries),
     ...workOrderClosureProblems(entries),
     ...blockedClosureProblems(entries, clocks),
+    ...landedProblems(entries, context.byId),
   );
   if (since !== null) problems.push(...runProblemsOf(text, entries, since));
   return problems;
@@ -1055,16 +1295,33 @@ function fieldHint(workOrder: Entry, key: string): string {
   return value === undefined ? "" : ` · ${key.toLowerCase()} ${value}`;
 }
 
-function waitsOnOpenWork(workOrder: Entry, openIds: ReadonlySet<string>): boolean {
+function unfinishedWorkIds(
+  entries: readonly Entry[],
+  resolved: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const landed = new Set(entries.flatMap((entry) => landedRecordOf(entry)?.workOrder ?? []));
+  return new Set(
+    entries
+      .filter((entry) => entry.kind === "WO")
+      .filter(
+        (workOrder) =>
+          !resolved.has(workOrder.id) ||
+          (namedProject(workOrder) !== null && !landed.has(workOrder.id)),
+      )
+      .map((workOrder) => workOrder.id),
+  );
+}
+
+function waitsOnUnfinishedWork(workOrder: Entry, unfinishedIds: ReadonlySet<string>): boolean {
   const after = workOrder.fields.find((field) => field.key === "After")?.value ?? "";
-  return referenceTokens(after).some((token) => openIds.has(token));
+  return referenceTokens(after).some((token) => unfinishedIds.has(token));
 }
 
 export function nextAction(entries: readonly Entry[]): string {
   const resolved = resolvers(entries);
   const openQuestions = openEntries(entries, "Q", resolved);
   const openWorkOrders = openEntries(entries, "WO", resolved);
-  const openWorkIds = new Set(openWorkOrders.map((workOrder) => workOrder.id));
+  const unfinishedIds = unfinishedWorkIds(entries, resolved);
   const blocked = new Set(
     openQuestions.flatMap((question) => referenceTokens(fieldValue(question, "Blocks"))),
   );
@@ -1073,7 +1330,10 @@ export function nextAction(entries: readonly Entry[]): string {
       (question) => `${addressed(question)} · blocks ${fieldValue(question, "Blocks")}`,
     ),
     ...openWorkOrders
-      .filter((workOrder) => !blocked.has(workOrder.id) && !waitsOnOpenWork(workOrder, openWorkIds))
+      .filter(
+        (workOrder) =>
+          !blocked.has(workOrder.id) && !waitsOnUnfinishedWork(workOrder, unfinishedIds),
+      )
       .map(
         (workOrder) =>
           addressed(workOrder) +

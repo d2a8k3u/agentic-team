@@ -23,11 +23,12 @@ import {
   numberDraft,
   parseBook,
   parseHeader,
+  reservedAuthorProblems,
   scratchName,
   UsageError,
 } from "./book_core.ts";
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
-import { appendToBook, loadRules, stampOf, standingStopLines } from "./book_shell.ts";
+import { BookSwapped, loadRules, stampOf, standingStopLines, withBookFile } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
   commitIdOf,
@@ -696,26 +697,35 @@ export function appendDraft(
   now: Date,
   cwd: string,
 ): readonly [number, string] {
-  return withBookLock(book, () => {
-    const text = decodeUtf8(readFileSync(book), "keep");
-    const stopLines = standingStopLines(book, text);
-    if (stopLines.length > 0) return [EXIT_OWNER_ACTION, stopLines.join("\n")] as const;
-    const numbered = numberDraft(draft, parseBook(text).entries, stampOf(now));
-    const { addition, problems } = checkedAddition(text, numbered.text, loadRules());
-    if (problems.length > 0) return [EXIT_OWNER_ACTION, problems.join("\n")] as const;
-    const extended = text + addition;
-    const added = parseBook(extended).entries.filter((entry) => numbered.ids.includes(entry.id));
-    const joining = added.flatMap((entry) => repoJoin(entry) ?? []);
-    if (joining.length > 0 && parseHeader(extended).perRepo) {
-      joinRepositories(extended, book, joining);
-    }
-    const opening = openedWorkOrders(added);
-    if (opening.length > 0) {
-      openNamedWorktrees(workspaceOf(extended, book, "session", cwd), opening);
-    }
-    appendToBook(book, addition);
-    return [EXIT_OK, numbered.ids.join(" ")] as const;
-  });
+  return withBookLock(book, () =>
+    withBookFile(book, (text) => {
+      const stopLines = standingStopLines(book, text);
+      if (stopLines.length > 0) return refusedDraft(stopLines);
+      const numbered = numberDraft(draft, parseBook(text).entries, stampOf(now));
+      const reserved = reservedAuthorProblems(parseBook(numbered.text).entries);
+      if (reserved.length > 0) return refusedDraft(reserved);
+      const { addition, problems } = checkedAddition(text, numbered.text, loadRules());
+      if (problems.length > 0) return refusedDraft(problems);
+      const extended = text + addition;
+      const added = parseBook(extended).entries.filter((entry) => numbered.ids.includes(entry.id));
+      const joining = added.flatMap((entry) => repoJoin(entry) ?? []);
+      if (joining.length > 0 && parseHeader(extended).perRepo) {
+        joinRepositories(extended, book, joining);
+      }
+      const opening = openedWorkOrders(added);
+      if (opening.length > 0) {
+        openNamedWorktrees(workspaceOf(extended, book, "session", cwd), opening);
+      }
+      return { addition, result: [EXIT_OK, numbered.ids.join(" ")] as const };
+    }),
+  );
+}
+
+function refusedDraft(lines: readonly string[]): {
+  readonly addition: string;
+  readonly result: readonly [number, string];
+} {
+  return { addition: "", result: [EXIT_OWNER_ACTION, lines.join("\n")] };
 }
 
 interface Invocation {
@@ -773,7 +783,8 @@ function isRefusal(error: unknown): error is Error {
     error instanceof UsageError ||
     error instanceof BookNotFound ||
     error instanceof BookLockTimeout ||
-    error instanceof BookLockUnavailable
+    error instanceof BookLockUnavailable ||
+    error instanceof BookSwapped
   );
 }
 

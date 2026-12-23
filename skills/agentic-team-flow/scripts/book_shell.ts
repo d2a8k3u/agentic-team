@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import {
-  appendFileSync,
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -45,11 +45,12 @@ import {
   parseBook,
   parseHandoffs,
   parseMark,
-  READ_SEPARATOR,
   RUN_STOP_NAME,
   RUN_STOP_NOT_KEPT,
   type Rules,
+  readTargets,
   renderEntry,
+  reservedAuthorProblems,
   runProblems,
   SUMMARY_HEADING,
   summaryLines,
@@ -109,9 +110,12 @@ const PARSE_ARGS_ERROR_PREFIX = "ERR_PARSE_ARGS_";
 const STOP_TEMP_TOKEN_BYTES = 8;
 const STOP_FILE_MODE = 0o600;
 const OPEN_WITHOUT_BLOCKING = constants.O_RDONLY | constants.O_NONBLOCK;
+const OPEN_TO_APPEND_WITHOUT_FOLLOWING =
+  constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
+const SYMLINK_NOT_FOLLOWED_CODE = "ELOOP";
 const MARK_LINE_END = "\n";
 
-type BookCommand =
+type ReadingCommand =
   | {
       readonly name: "check";
       readonly book: string;
@@ -121,13 +125,14 @@ type BookCommand =
   | { readonly name: "next"; readonly book: string; readonly mark: boolean }
   | { readonly name: "ids" | "status"; readonly book: string }
   | { readonly name: "show"; readonly book: string; readonly entryId: string }
-  | AddCommand
   | {
       readonly name: "directive";
       readonly book: string;
       readonly source: string;
       readonly answer: string;
     };
+
+type BookCommand = ReadingCommand | AddCommand;
 
 interface AddCommand {
   readonly name: "add";
@@ -144,6 +149,11 @@ interface Shown {
   readonly problems: readonly string[];
 }
 
+interface Printed {
+  readonly exit: number;
+  readonly lines: readonly string[];
+}
+
 export function main(argv: readonly string[], io: CliIo): number {
   if (wantsHelp(argv)) {
     io.out(helpUsage(argv));
@@ -151,10 +161,12 @@ export function main(argv: readonly string[], io: CliIo): number {
   }
   try {
     const command = parseCommand(argv);
-    return withBookLock(command.book, () => run(command, readUtf8(command.book), io));
+    return withBookLock(command.book, () =>
+      command.name === "add" ? addToBook(command, io) : run(command, readUtf8(command.book), io),
+    );
   } catch (error) {
     if (!isRefusal(error)) throw error;
-    io.err(error.message);
+    io.err(error instanceof BookSwapped ? `error: ${error.message}` : error.message);
     return EXIT_USAGE;
   }
 }
@@ -169,7 +181,8 @@ function isRefusal(error: unknown): error is Error {
     error instanceof UsageError ||
     error instanceof BookNotFound ||
     error instanceof BookLockTimeout ||
-    error instanceof BookLockUnavailable
+    error instanceof BookLockUnavailable ||
+    error instanceof BookSwapped
   );
 }
 
@@ -251,7 +264,7 @@ function isKind(value: string): value is Kind {
   return KINDS.some((kind) => kind === value);
 }
 
-function run(command: BookCommand, text: string, io: CliIo): number {
+function run(command: ReadingCommand, text: string, io: CliIo): number {
   if (command.name === "ids") {
     io.out(nextIds(parseBook(text).entries));
     return EXIT_OK;
@@ -271,7 +284,6 @@ function run(command: BookCommand, text: string, io: CliIo): number {
     printLines(io, stopLines);
     return EXIT_INVALID_BOOK;
   }
-  if (command.name === "add") return add(command, text, io);
   const rules = loadRules();
   const problems = checkBook(text, rules.roles, rules.matrix, since);
   if (command.name === "check")
@@ -411,23 +423,80 @@ function documentNames(folder: string): string[] {
   return readdirSync(folder).filter((name) => name.endsWith(DOCUMENT_SUFFIX));
 }
 
-export function appendToBook(bookPath: string, addition: string): void {
-  appendFileSync(bookPath, addition, "utf8");
+export class BookSwapped extends Error {
+  constructor(bookPath: string) {
+    super(`book swapped during append: ${bookPath}`);
+    this.name = "BookSwapped";
+  }
 }
 
-function add(command: AddCommand, text: string, io: CliIo): number {
+export function withBookFile<Result>(
+  book: string,
+  work: (text: string) => { readonly addition: string; readonly result: Result },
+): Result {
+  const descriptor = openWithoutFollowing(book);
+  try {
+    const { addition, result } = work(decodeUtf8(readFileSync(descriptor), "keep"));
+    if (!namesOpenFile(book, descriptor)) throw new BookSwapped(book);
+    writeWhole(descriptor, addition);
+    return result;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function openWithoutFollowing(book: string): number {
+  try {
+    return openSync(book, OPEN_TO_APPEND_WITHOUT_FOLLOWING);
+  } catch (error) {
+    if (isSystemError(error) && error.code === SYMLINK_NOT_FOLLOWED_CODE) {
+      throw new BookSwapped(book);
+    }
+    throw error;
+  }
+}
+
+function namesOpenFile(path: string, descriptor: number): boolean {
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  const open = fstatSync(descriptor, { bigint: true });
+  return named !== undefined && named.dev === open.dev && named.ino === open.ino;
+}
+
+function writeWhole(descriptor: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  let written = 0;
+  while (written < bytes.length) written += writeSync(descriptor, bytes, written);
+}
+
+function addToBook(command: AddCommand, io: CliIo): number {
+  const stamp = stampOf(io.now());
+  const { exit, lines } = withBookFile(command.book, (text) => checkedEntry(command, text, stamp));
+  printLines(io, lines);
+  return exit;
+}
+
+function checkedEntry(
+  command: AddCommand,
+  text: string,
+  stamp: string,
+): { readonly addition: string; readonly result: Printed } {
+  const stopLines = standingStopLines(command.book, text);
+  if (stopLines.length > 0) return refusedAddition(stopLines);
   const number = (highestNumbers(parseBook(text).entries).get(command.kind) ?? 0) + 1;
   const parties = { author: command.author, assignee: command.assignee };
-  const stamp = stampOf(io.now());
   const entry = renderEntry(command.kind, number, stamp, parties, command.title, command.fields);
+  const reserved = reservedAuthorProblems(parseBook(entry).entries);
+  if (reserved.length > 0) return refusedAddition(reserved);
   const { addition, problems } = checkedAddition(text, entry, loadRules());
-  if (problems.length > 0) {
-    printLines(io, problems);
-    return EXIT_INVALID_BOOK;
-  }
-  appendToBook(command.book, addition);
-  io.out(`${command.kind}-${number}`);
-  return EXIT_OK;
+  if (problems.length > 0) return refusedAddition(problems);
+  return { addition, result: { exit: EXIT_OK, lines: [`${command.kind}-${number}`] } };
+}
+
+function refusedAddition(lines: readonly string[]): {
+  readonly addition: string;
+  readonly result: Printed;
+} {
+  return { addition: "", result: { exit: EXIT_INVALID_BOOK, lines } };
 }
 
 function appendDirective(bookPath: string, source: string, answer: string, io: CliIo): number {
@@ -436,9 +505,11 @@ function appendDirective(bookPath: string, source: string, answer: string, io: C
     io.err(`brief not found: ${brief}`);
     return EXIT_USAGE;
   }
-  const text = readUtf8(brief);
-  const separator = text === "" || text.endsWith("\n") ? "" : "\n";
-  appendFileSync(brief, `${separator}- ${dateOf(io.now())} · ${source} · ${answer}\n`, "utf8");
+  const directive = `- ${dateOf(io.now())} · ${source} · ${answer}\n`;
+  withBookFile(brief, (text) => {
+    const separator = text === "" || text.endsWith("\n") ? "" : "\n";
+    return { addition: `${separator}${directive}`, result: null };
+  });
   io.out(VALID);
   return EXIT_OK;
 }
@@ -464,14 +535,6 @@ function entryLines(lines: readonly string[], entries: readonly Entry[], entry: 
   const later = entries.filter((other) => other.line > entry.line).map((other) => other.line);
   const end = later.length > 0 ? Math.min(...later) - 1 : lines.length;
   return lines.slice(entry.line - 1, end).filter((line) => line.trim() !== "");
-}
-
-function readTargets(entry: Entry): string[] {
-  const read = entry.fields.find((field) => field.key === "Read")?.value ?? "";
-  return read
-    .split(READ_SEPARATOR)
-    .map((token) => token.trim().split(" ")[0] ?? "")
-    .filter((token) => token !== "");
 }
 
 function gateExpansion(

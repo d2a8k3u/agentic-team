@@ -1,6 +1,15 @@
 import { dirname, isAbsolute, normalize, posix } from "node:path";
-import { DISPATCHER, type Entry, GIT_MANAGER, PROJECT_PATTERN, worktreeName } from "./book_core.ts";
+import {
+  DISPATCHER,
+  type Entry,
+  GIT_MANAGER,
+  namedProject,
+  WORKTREE_OPENERS,
+  worktreeName,
+} from "./book_core.ts";
 import { isWithin } from "./paths.ts";
+
+export { type NamedProject, namedProject } from "./book_core.ts";
 
 export const SHARED_BRANCHES: readonly string[] = ["main", "master", "dev", "develop", "staging"];
 export const EXIT_OWNER_ACTION = 1;
@@ -16,7 +25,6 @@ const DEPS_DECISION_PATTERN = /^deps link (?<paths>\S.*)$/u;
 const REPO_DECISION_PATTERN = /^repo (?<name>\S+) · base (?<base>\S+)$/u;
 const COMMIT_ID_PATTERN = /^[0-9a-f]{7,40}$/u;
 const WORK_ORDER_PATTERN = /^WO-\d+$/u;
-const PROJECT_PATTERN_ALL = new RegExp(PROJECT_PATTERN.source, `${PROJECT_PATTERN.flags}g`);
 const CONFIG_FILE_ORIGIN = "file:";
 const CONFIG_INCLUDE_KEY_PATTERN = /^include(?:if\..+)?\.path$/u;
 const HOME_PREFIX = "~";
@@ -38,11 +46,6 @@ export class FlowError extends Error {
 export interface RepoJoin {
   readonly name: string;
   readonly base: string;
-}
-
-export interface NamedProject {
-  readonly path: string;
-  readonly repo: string | null;
 }
 
 export interface Flow {
@@ -141,20 +144,10 @@ export function repoLinks(links: readonly string[], repo: string): readonly stri
   });
 }
 
-export function namedProject(entry: Entry): NamedProject | null {
-  const workOrderBranch = `flow/${entry.id}`;
-  const doValue = entry.fields.find((field) => field.key === "Do")?.value ?? "";
-  for (const match of doValue.matchAll(PROJECT_PATTERN_ALL)) {
-    const groups = match.groups;
-    if (groups?.path === undefined || groups.branch !== workOrderBranch) continue;
-    return { path: groups.path, repo: groups.repo ?? null };
-  }
-  return null;
-}
-
 export function openedWorkOrders(entries: readonly Entry[]): readonly Entry[] {
   return entries.filter(
-    (entry) => entry.kind === "WO" && entry.author === GIT_MANAGER && namedProject(entry) !== null,
+    (entry) =>
+      entry.kind === "WO" && WORKTREE_OPENERS.has(entry.author) && namedProject(entry) !== null,
   );
 }
 

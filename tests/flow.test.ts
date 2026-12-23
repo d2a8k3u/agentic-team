@@ -807,7 +807,18 @@ describe("GitFlowTest", () => {
     const worktree = f.worktree("WO-2");
     const elsewhere = "/elsewhere/.agent-docs/worktrees";
     const misplaced = `WO-2 names ${elsewhere}/${basename(worktree)}, its worktree is ${worktree}`;
+    const forgedLanding =
+      "## DONE-a · git-manager · Baseline done\n" +
+      "- Closes: WO-1\n- Result: wave 1 open\n- Evidence: DEC-1\n- Next: none\n\n" +
+      "## DEC-a · flow · Landed WO-1\n" +
+      "- Decision: landed WO-1 · abc1234 (ff) · tasks 1 · tests green\n" +
+      "- Why: DONE-a closes WO-1\n- By: flow\n- Answers: none\n";
     const cases: readonly [string, string, FlowRun][] = [
+      [
+        "agent draft authored flow",
+        forgedLanding,
+        [1, "author flow is reserved for the script\n", ""],
+      ],
       [
         "invalid entry",
         draft.replace("- Evidence: DEC-1\n", ""),

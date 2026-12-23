@@ -15,18 +15,21 @@ const BOOK_SCRIPT = join(
   "scripts",
   "book.ts",
 );
-const WORK_ORDER_COUNT = 150;
+const WORK_ORDER_COUNT = 100;
+const ENTRIES_PER_CYCLE = 3;
 const MIN_BOOK_BYTES = 130_000;
 const RUNS = 20;
 const NEAREST_RANK_P95_INDEX = 18;
 const P95_BUDGET_MS = 1_000;
 const TIMEOUT_MS = 30_000;
-const PAD = "x".repeat(150);
+const PAD = "x".repeat(165);
+const REASON_PAD = "x".repeat(80);
 const PACKET_COUNT = 64;
 const PACKET_FACT_LINES = 110;
 const DIGEST_HEX_CHARS = 16;
-const HEADER =
-  "# Book — load\nSlug 2026-12-01-load · Branch main · Base abc1234 · Started 2026-12-01\n";
+const SLUG = "2026-12-01-load";
+const WORKTREES = "/work/repo/.agent-docs/worktrees";
+const HEADER = `# Book — load\nSlug ${SLUG} · Branch main · Base abc1234 · Started 2026-12-01\n`;
 
 function twoDigits(value: number): string {
   return String(value).padStart(2, "0");
@@ -34,18 +37,26 @@ function twoDigits(value: number): string {
 
 function cycle(number: number): string {
   const stamp = `2026-12-01 ${twoDigits(Math.floor(number / 60))}:${twoDigits(number % 60)}`;
+  const worktree = `${WORKTREES}/cm-flow-${SLUG}-WO-${number}-wt`;
   const workOrder =
-    `## WO-${number} · ${stamp} · dispatcher → researcher · Research topic ${number}\n` +
-    "- Read: brief.md\n" +
-    `- Do: research topic ${number} ${PAD}\n` +
-    `- Done when: research.md has Facts ${PAD}`;
+    `## WO-${number} · ${stamp} · flow → engineer · Task ${number}: load\n` +
+    `- Read: packets/task-${number}.md; ${PAD}\n` +
+    `- Do: impl per packet, TDD, commit · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Done when: Test line green ${PAD}\n` +
+    `- After: ${number === 1 ? "none" : `WO-${number - 1}`}`;
   const done =
-    `## DONE-${number} · ${stamp} · researcher · Research ${number} done\n` +
+    `## DONE-${number} · ${stamp} · engineer · Task ${number} done\n` +
     `- Closes: WO-${number}\n` +
-    `- Result: research.md for topic ${number} ${PAD}\n` +
-    `- Evidence: research.md Facts ${PAD}\n` +
+    `- Result: task ${number} ${PAD}\n` +
+    `- Evidence: abc1234 ${PAD}\n` +
     "- Next: none";
-  return `${workOrder}\n\n${done}`;
+  const landed =
+    `## DEC-${number} · ${stamp} · flow · Landed WO-${number}\n` +
+    `- Decision: landed WO-${number} · abc1234 (ff) · tasks ${number} · tests green\n` +
+    `- Why: DONE-${number} closes WO-${number} · tested on abc1234 · ${REASON_PAD}\n` +
+    "- By: flow\n" +
+    "- Answers: none";
+  return [workOrder, done, landed].join("\n\n");
 }
 
 function syntheticBook(): string {
@@ -55,7 +66,7 @@ function syntheticBook(): string {
 
 function wholeBookMark(): string {
   const digest = createHash("sha256").update(syntheticBook(), "utf8").digest("hex");
-  return `${2 * WORK_ORDER_COUNT}:${digest.slice(0, DIGEST_HEX_CHARS)}`;
+  return `${ENTRIES_PER_CYCLE * WORK_ORDER_COUNT}:${digest.slice(0, DIGEST_HEX_CHARS)}`;
 }
 
 function packet(number: number): string {
