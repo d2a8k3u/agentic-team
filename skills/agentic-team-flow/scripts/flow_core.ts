@@ -29,7 +29,8 @@ const COMMIT_ID_TOKEN_PATTERN = new RegExp(
 const DEPS_DECIDERS: ReadonlySet<string> = new Set([DISPATCHER, GIT_MANAGER]);
 const REPO_JOINERS: ReadonlySet<string> = new Set([GIT_MANAGER]);
 const MIGRATION_DIR = "migrations";
-export const LONE_MIGRATION_COMMIT_COUNT = 2;
+const LONE_MIGRATION_COMMIT_COUNT = 2;
+export const OWN_COMMITS_READ_LIMIT = LONE_MIGRATION_COMMIT_COUNT + 1;
 const DEPS_DECISION_PATTERN = /^deps link (?<paths>\S.*)$/u;
 const REPO_DECISION_PATTERN = /^repo (?<name>\S+) · base (?<base>\S+)$/u;
 const COMMIT_ID_PATTERN = /^[0-9a-f]{7,40}$/u;
@@ -124,23 +125,26 @@ export function evidenceTipProblem(
   unrecorded: readonly string[],
 ): string | null {
   const branch = `flow/${workOrder}`;
-  if (commits === 0) {
-    return planOwned && unrecorded.length === 0 ? `${branch} has no commits` : null;
+  if (commits === 0 && unrecorded.length === 0) {
+    return planOwned ? `${branch} has no commits` : null;
   }
   if (evidenceNames(done, tip)) return null;
   return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
 }
 
-export function unrecordedTipShas(
-  done: Entry,
-  firstParents: readonly string[],
+export function unrecordedOwnShas(
+  own: readonly string[],
+  ownLastCommitPaths: readonly string[],
   recorded: readonly LandedRecord[],
 ): readonly string[] {
+  if (landVerdict(own.length, ownLastCommitPaths) !== "land") return [];
   const recordedShas = recorded.flatMap((record) => record.shas);
-  const landedUnrecorded = (sha: string) =>
-    evidenceNames(done, sha) && !recordedShas.some((held) => sha.startsWith(held));
-  const runEnd = firstParents.findIndex((sha) => !landedUnrecorded(sha));
-  return runEnd === -1 ? firstParents : firstParents.slice(0, runEnd);
+  const held = own.some((sha) => recordedShas.some((landed) => namesSameCommit(sha, landed)));
+  return held ? [] : own;
+}
+
+function namesSameCommit(sha: string, other: string): boolean {
+  return sha.startsWith(other) || other.startsWith(sha);
 }
 
 function evidenceNames(done: Entry, sha: string): boolean {
