@@ -285,7 +285,11 @@ class FlowBook {
 }
 
 test("opens tasks whose deps landed", () => {
-  const book = FlowBook.of([{}, { deps: [1], qa: "spot-check" }, { deps: [1], qa: "spot-check" }]);
+  const book = FlowBook.of([
+    {},
+    { deps: [1], qa: "spot-check" },
+    { deps: [1, 2], qa: "spot-check" },
+  ]);
   const first = book.routeOne();
   assert.equal(first.title, "Task 1: Step 1");
 
@@ -293,12 +297,16 @@ test("opens tasks whose deps landed", () => {
   assert.deepEqual(book.route(), []);
 
   book.land(first.id, "red");
-  assert.deepEqual(brief(book.route()), [
+  const [fix, second, ...rest] = book.route();
+  assert.ok(fix !== undefined && second !== undefined);
+  assert.deepEqual(brief([fix, second, ...rest]), [
     "engineer · Fix Task 1: red",
     "engineer · Task 2: Step 2",
-    "engineer · Task 3: Step 3",
   ]);
   assert.deepEqual(book.route(), []);
+
+  book.finish(second.id, "green");
+  assert.deepEqual(brief(book.route()), ["engineer · Task 3: Step 3"]);
 });
 
 test("red landing opens a fix WO", () => {
@@ -375,7 +383,9 @@ test("QA FAIL opens a fix then QA again", () => {
   const qa = book.routeOne();
   const question = book.ask(qa.id);
   const answer = book.decide("cto", "use fixture A", question);
-  const failed = book.pass(qa.id, "Task 1 FAIL");
+  const failed = book.close(qa.id, "Task 1 FAIL");
+  assert.deepEqual(book.route(), []);
+  book.land(qa.id, "none", 0);
 
   const fix = book.routeOne();
 
@@ -542,6 +552,11 @@ test("idempotent by cause", () => {
   ]);
 
   assert.equal(book.pending(), "");
+
+  const suite = FlowBook.of([{ qa: "spot-check" }]);
+  suite.finish(suite.routeOne().id, "green");
+  assert.equal(suite.routeOne().title, `Full suite ${PLAN}`);
+  assert.equal(suite.pending(), "");
 });
 
 test("cap and draft bound", () => {
