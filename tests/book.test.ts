@@ -952,6 +952,10 @@ describe("HandoffRulesTest", () => {
         codeHandoff(`step 2 · ${PROJECT_LINE}`, { assignee: "qa-verifier" }),
       ],
       [
+        "git-manager → compliance-auditor re-audit after every audit-gap fix QA PASS",
+        handoff("git-manager", "compliance-auditor", AFTER_HANDOFF_CUTOFF),
+      ],
+      [
         "engineer → flow",
         extended(codeHandoff(`step 2 · ${PROJECT_LINE}`), closure(2, "engineer", 2)),
       ],
