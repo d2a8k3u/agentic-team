@@ -348,6 +348,15 @@ function landingsWithCommits(history: TaskHistory): readonly Landed[] {
     .sort(byIndex);
 }
 
+function isRetest(landing: Landed): boolean {
+  return !hasCommits(landing) && landing.record.tests !== "none";
+}
+
+function latestVerdict(history: TaskHistory): Landed | undefined {
+  const retests = history.ownerLandings.filter(isRetest);
+  return [...landingsWithCommits(history), ...retests].sort(byIndex).at(-1);
+}
+
 function qaDue(task: PlanTask): boolean {
   return task.qa.kind !== "spot-check" || task.riskHigh;
 }
@@ -573,7 +582,7 @@ function ruleStep(task: PlanTask, context: RouteContext): Step {
   }
   const lastCode = history.ownerLandings.filter(hasCommits).at(-1);
   if (lastCode === undefined) return WAIT;
-  const latest = landingsWithCommits(history).at(-1) ?? lastCode;
+  const latest = latestVerdict(history) ?? lastCode;
   if (latest.record.tests === "red") {
     return opens(fixDraft(task, "red", [latest.id], [latest.record.workOrder], ledger));
   }
@@ -742,7 +751,7 @@ export function trialCommands(
   const dependencyWith = (task: PlanTask, tests: TestResult): boolean =>
     deps.has(task.number) &&
     !own.has(task.number) &&
-    landingsWithCommits(historyOf(ledger, task.number)).at(-1)?.record.tests === tests;
+    latestVerdict(historyOf(ledger, task.number))?.record.tests === tests;
   const run = plan.tasks.filter((task) => own.has(task.number) || dependencyWith(task, "green"));
   return {
     kind: "run",

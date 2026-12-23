@@ -27,6 +27,7 @@ import {
   fieldValue,
   type LandedRecord,
   parseBook,
+  type TestResult,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import { loadRules } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import {
@@ -38,6 +39,7 @@ import {
   landVerdict,
   ownsPlanTask,
   reachesWritableRoot,
+  requiresCommits,
   trialWhy,
   unrecordedOwnShas,
 } from "../skills/agentic-team-flow/scripts/flow_core.ts";
@@ -646,6 +648,25 @@ describe("EvidenceTipTest", () => {
       assert.ok(workOrder !== undefined, name);
 
       assert.equal(ownsPlanTask(workOrder, plan), expected, name);
+    }
+  });
+
+  test("only a fix WO for a red landing may close without commits", () => {
+    const { plan } = parsePlan(PLAN_NAME, planOfTasks(1));
+    const built = "0123456";
+    const history = [closingDone(1, 1, built), testedLanding(3, 1, 1, built, "red")];
+    const cases: readonly [string, string, boolean][] = [
+      ["task WO", openedWorkOrder(2, "/wt", "packets/task-1.md"), true],
+      ["fix WO for the red landing", redFixWorkOrder(2, "DEC-3", "/wt"), false],
+      ["fix WO for a QA FAIL", redFixWorkOrder(2, "DONE-1", "/wt"), true],
+    ];
+    for (const [name, text, expected] of cases) {
+      const book = [openedWorkOrder(1, "/wt"), ...history, text].join("\n\n");
+      const { entries } = parseBook(`${BOOK_HEADER}\n${book}\n`);
+      const workOrder = entries.at(-1);
+      assert.ok(workOrder !== undefined, name);
+
+      assert.equal(requiresCommits(workOrder, plan, entries), expected, name);
     }
   });
 });
@@ -2508,10 +2529,16 @@ function landingDone(
   );
 }
 
-function greenLanding(number: number, workOrder: number, done: number, sha: string): string {
+function testedLanding(
+  number: number,
+  workOrder: number,
+  done: number,
+  sha: string,
+  tests: TestResult,
+): string {
   return (
     `## DEC-${number} · 2026-10-01 12:0${number} · flow · Landed WO-${workOrder}\n` +
-    `- Decision: landed WO-${workOrder} · ${sha} (ff) · tasks 1 · tests green\n` +
+    `- Decision: landed WO-${workOrder} · ${sha} (ff) · tasks 1 · tests ${tests}\n` +
     `- Why: DONE-${done} closes WO-${workOrder}\n` +
     "- By: flow\n" +
     "- Answers: none"
@@ -2524,6 +2551,15 @@ function qaWorkOrder(number: number, landing: string, worktree: string): string 
     `- Read: ${landing}; ${PACKETS_DIR}/task-1.md\n` +
     `- Do: verify, fixes committed · Project ${worktree} · branch flow/WO-${number}\n` +
     "- Done when: Result Task 1 PASS|FAIL"
+  );
+}
+
+function redFixWorkOrder(number: number, landing: string, worktree: string): string {
+  return (
+    `## WO-${number} · 2026-10-01 12:0${number + 2} · flow → engineer · Fix Task 1: red\n` +
+    `- Read: ${landing}; ${PACKETS_DIR}/task-1.md\n` +
+    `- Do: fix per ${landing}, TDD, commit · Project ${worktree} · branch flow/WO-${number}\n` +
+    "- Done when: packet Test line green"
   );
 }
 
@@ -2623,7 +2659,7 @@ describe("append landing", () => {
       [1],
       [
         closingDone(1, 1, built),
-        greenLanding(3, 1, 1, built),
+        testedLanding(3, 1, 1, built, "green"),
         qaWorkOrder(2, "DEC-3", f.worktree("WO-2")),
       ],
     );
@@ -2703,6 +2739,35 @@ describe("append landing", () => {
       `fix per DEC-3, TDD, commit · Project ${f.worktree("WO-2")} · branch flow/WO-2`,
     ]);
     assert.deepEqual(f.trialLeftovers(), []);
+  });
+
+  test("a red that needs no change closes without a commit and retests", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const built = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    git(f.root, "merge", "--ff-only", "--quiet", "flow/WO-1");
+    await f.flow("open", "WO-2");
+    f.recordMilestone(
+      [{ test: "test -f app/export.py" }],
+      [1],
+      [
+        closingDone(1, 1, built),
+        testedLanding(3, 1, 1, built, "red"),
+        redFixWorkOrder(2, "DEC-3", f.worktree("WO-2")),
+      ],
+    );
+
+    const [code, out, err] = await f.append(landingDone(2, "flaky red, retest only"));
+
+    const landed = `landed WO-2 nothing (nothing) · tests green · ${LOCK_HOLD_MASK}\n`;
+    assert.deepEqual([code, lockHoldMasked(out), err], [0, `DONE-2 DEC-4 WO-3\n${landed}`, ""]);
+    const [landing, next] = scriptEntries(f.readBook());
+    assert.deepEqual(landing, [
+      "DEC-4 Landed WO-2",
+      "landed WO-2 · nothing (nothing) · tasks 1 · tests green",
+      `DONE-2 closes WO-2 · tested on ${built} · log ${f.testLog("WO-2")}`,
+    ]);
+    assert.equal(next?.[0], `WO-3 Full suite ${MILESTONE_PLAN}`);
   });
 
   test("append retry records already", async () => {

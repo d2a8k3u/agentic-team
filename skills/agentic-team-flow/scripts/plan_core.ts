@@ -367,19 +367,21 @@ export function planProblems(
   return [...perTask, ...batchProblems(plan), ...uncovered];
 }
 
-function planToken(entry: Entry): string | undefined {
+function planTokens(entry: Entry): readonly string[] {
   if (entry.kind === "DEC" && entry.author === GIT_MANAGER) {
-    return BASELINE_PATTERN.exec(fieldValue(entry, "Decision"))?.groups?.plan;
+    const plan = BASELINE_PATTERN.exec(fieldValue(entry, "Decision"))?.groups?.plan;
+    return plan === undefined ? [] : [plan];
   }
   if (entry.kind === "WO" && entry.author === PLANNER && entry.assignee === USER) {
-    return fieldValue(entry, "Read").split(READ_SEPARATOR)[0]?.trim();
+    return fieldValue(entry, "Read")
+      .split(READ_SEPARATOR)
+      .map((token) => token.trim());
   }
-  return undefined;
+  return [];
 }
 
 export function planNameOf(entry: Entry): string | null {
-  const token = planToken(entry);
-  return token !== undefined && PLAN_NAME_PATTERN.test(token) ? token : null;
+  return planTokens(entry).find((token) => PLAN_NAME_PATTERN.test(token)) ?? null;
 }
 
 export function prdNameOf(plan: string): string {

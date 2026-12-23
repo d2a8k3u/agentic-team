@@ -58,6 +58,7 @@ Delivers: TD review lens (query count per request, N+1, cache keys + invalidatio
 ## engineer
 
 Delivers: task code + tests in any stack + commits. Raise: contract gap → Q to architect, never improvised contract; unbuildable spec → Q to designer.
+Fix WO for a red landing whose code needs no change (flaky, env, trial conflict, Test line re-baselined) → DONE without commit; landing reruns Test cmds.
 
 ## qa-verifier
 

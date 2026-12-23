@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, normalize, posix } from "node:path";
 import {
+  causeOf,
   DISPATCHER,
   type Entry,
   GIT_MANAGER,
@@ -130,12 +131,12 @@ export function evidenceTipProblem(
   workOrder: string,
   tip: string,
   commits: number,
-  planOwned: boolean,
+  commitsRequired: boolean,
   unrecorded: readonly string[],
 ): string | null {
   const branch = `flow/${workOrder}`;
   if (commits === 0 && unrecorded.length === 0) {
-    return planOwned ? `${branch} has no commits` : null;
+    return commitsRequired ? `${branch} has no commits` : null;
   }
   if (evidenceNames(done, tip)) return null;
   return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
@@ -194,6 +195,20 @@ export function plannedTasks(workOrder: Entry, plan: Plan | null): readonly Plan
 
 export function ownsPlanTask(workOrder: Entry, plan: Plan | null): boolean {
   return plannedTasks(workOrder, plan).some((task) => task.owner === workOrder.assignee);
+}
+
+export function requiresCommits(
+  workOrder: Entry,
+  plan: Plan | null,
+  entries: readonly Entry[],
+): boolean {
+  return ownsPlanTask(workOrder, plan) && !retestsRedLanding(workOrder, entries);
+}
+
+function retestsRedLanding(workOrder: Entry, entries: readonly Entry[]): boolean {
+  const cause = causeOf(workOrder);
+  const landing = entries.find((entry) => entry.id === cause);
+  return landing !== undefined && landedRecordOf(landing)?.tests === "red";
 }
 
 export function planOfRecordName(entries: readonly Entry[]): string | null {

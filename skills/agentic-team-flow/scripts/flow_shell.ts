@@ -77,13 +77,13 @@ import {
   namedProject,
   OWN_COMMITS_READ_LIMIT,
   openedWorkOrders,
-  ownsPlanTask,
   plannedTasks,
   planOfRecordName,
   type RepoJoin,
   reachesWritableRoot,
   repoJoin,
   repoLinks,
+  requiresCommits,
   routeOf,
   SHARED_BRANCHES,
   squashProblem,
@@ -753,11 +753,12 @@ function tipCheck(
   tip: LandingTip,
 ): TipCheck {
   const workOrder = closing.workOrder.id;
-  const planOwned = ownsPlanTask(closing.workOrder, plan);
+  const commitsRequired = requiresCommits(closing.workOrder, plan, entries);
   const recorded = entries.flatMap((entry) => landedRecordOf(entry) ?? []);
   const unrecordedShas = unrecordedOwnShas(tip.own, tip.ownLastCommitPaths, recorded);
+  const { done } = closing;
   const problem =
-    evidenceTipProblem(closing.done, workOrder, tip.sha, tip.commits, planOwned, unrecordedShas) ??
+    evidenceTipProblem(done, workOrder, tip.sha, tip.commits, commitsRequired, unrecordedShas) ??
     (tip.standing === "squash" ? squashProblem(workOrder, tip.commits) : null);
   return { problem, unrecordedShas };
 }

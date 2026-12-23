@@ -305,6 +305,13 @@ test("plan name of entry", () => {
     "- Done when: approved",
   );
   assert.equal(planNameOf(gate), "plan.md");
+  const planAfterPrd = onlyEntry(
+    "## WO-3 · 2026-12-23 12:00 · planner → user · Plan gate M2",
+    "- Read: prd-M2.md, DEC-4; plan-M2.md; packets/",
+    "- Do: approve → git-manager · amend → planner",
+    "- Done when: approved",
+  );
+  assert.equal(planNameOf(planAfterPrd), "plan-M2.md");
   assert.equal(prdNameOf("plan-M2.md"), "prd-M2.md");
   assert.equal(prdNameOf("plan.md"), "prd.md");
 });

@@ -324,6 +324,21 @@ test("red landing opens a fix WO", () => {
   assert.deepEqual(brief(book.route()), [`git-manager · Full suite ${PLAN}`]);
 });
 
+test("a retest without commits holds the latest verdict", () => {
+  const book = FlowBook.of([{ qa: "spot-check" }]);
+  const task = book.routeOne();
+  book.finish(task.id, "red");
+  const fix = book.routeOne();
+
+  const stillRed = book.finish(fix.id, "red", "flaky, retest only", 0);
+
+  const again = book.routeOne();
+  assert.equal(again.title, "Fix Task 1: red");
+  assert.equal(fieldValue(again, "Read"), `${stillRed}; packets/task-1.md`);
+  book.finish(again.id, "green", "flaky, retest only", 0);
+  assert.deepEqual(brief(book.route()), [`git-manager · Full suite ${PLAN}`]);
+});
+
 test("QA by plan mode", () => {
   const book = FlowBook.of([
     { qa: "own" },
