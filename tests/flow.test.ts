@@ -25,12 +25,12 @@ import { checkBook, fieldValue, parseBook } from "../skills/agentic-team-flow/sc
 import { loadRules } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import {
   depsLinks,
+  evidenceTipProblem,
   FlowError,
   fileIdentity,
   flowFor,
   landVerdict,
   reachesWritableRoot,
-  worktreeOf,
 } from "../skills/agentic-team-flow/scripts/flow_core.ts";
 import {
   landWorkOrder,
@@ -47,7 +47,13 @@ const PARALLEL_WRITERS = 6;
 const FLOW_BRANCH = "feat/export";
 const SLUG = "2026-10-01-export";
 const SHARED_BRANCH_NAMES = ["main", "master", "dev", "develop", "staging"];
-const OUTSIDE_SANDBOX = "--outside-sandbox";
+const IN_SESSION = "--in-session";
+const REMOVED_FLAG = "--outside-sandbox";
+const OUTSIDE_WHY = "outside sandbox, tests none";
+const IN_SESSION_WHY = "in session, tests none";
+const LOCK_HOLD_PATTERN = /lock \d+ ms/u;
+const LOCK_HOLD_MASK = "lock N ms";
+const PLAN_NAME = "plan.md";
 const TREE_HOOKS_DIR = ".githooks";
 const GITLINK_MODE = "160000";
 const SUBMODULE_PATH = "vendor/sub";
@@ -87,13 +93,72 @@ function depsDecision(number: number, paths: string, author = "dispatcher"): str
   );
 }
 
-function openedWorkOrder(number: number, worktree: string): string {
+function openedWorkOrder(
+  number: number,
+  worktree: string,
+  read: string = `packets/task-${number}.md`,
+): string {
   return (
     `## WO-${number} · 2026-10-01 11:0${number} · git-manager → engineer · Task ${number}\n` +
-    `- Read: packets/task-${number}.md\n` +
-    `- Do: impl per packet, TDD, commit · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Read: ${read}\n` +
+    `- Do: impl · Project ${worktree} · branch flow/WO-${number}\n` +
     "- Done when: Test line green"
   );
+}
+
+function closingDone(number: number, workOrder: number, evidence: string): string {
+  return (
+    `## DONE-${number} · 2026-10-01 12:0${number} · engineer · Task ${workOrder} done\n` +
+    `- Closes: WO-${workOrder}\n` +
+    "- Result: built\n" +
+    `- Evidence: ${evidence}\n` +
+    "- Next: none"
+  );
+}
+
+function baselineDecision(number: number): string {
+  return (
+    `## DEC-${number} · 2026-10-01 10:0${number} · git-manager · Baseline\n` +
+    `- Decision: baseline ${PLAN_NAME} · tests 00000000\n` +
+    "- Why: suite green\n" +
+    "- By: git-manager\n" +
+    "- Answers: none"
+  );
+}
+
+function planOfTasks(...numbers: number[]): string {
+  const tasks = numbers.map(
+    (number) =>
+      `- Task ${number}: Step ${number} · Owner engineer · Deps none · Model opus · ` +
+      `Lenses none · Risk normal · QA own · packets/task-${number}.md`,
+  );
+  const wave = `W1: ${numbers.map((number) => `Task ${number}`).join(" ∥ ")}`;
+  return ["# Plan", "", "## Tasks", ...tasks, "", "## Waves", wave, ""].join("\n");
+}
+
+function landedEntry(
+  number: number,
+  workOrder: string,
+  done: string,
+  landed: string,
+  why: string = OUTSIDE_WHY,
+): string {
+  return (
+    `\n## DEC-${number} · 2026-12-13 09:00 · flow · Landed ${workOrder}\n` +
+    `- Decision: landed ${workOrder} · ${landed} · tests none\n` +
+    `- Why: ${done} closes ${workOrder} · ${why}\n` +
+    "- By: flow\n" +
+    "- Answers: none\n"
+  );
+}
+
+function landedLine(workOrder: string, landed: string, repo: string | null = null): string {
+  const suffix = repo === null ? "" : ` · repo ${repo}`;
+  return `landed ${workOrder} ${landed} · tests none · ${LOCK_HOLD_MASK}${suffix}\n`;
+}
+
+function lockHoldMasked(output: string): string {
+  return output.replace(LOCK_HOLD_PATTERN, LOCK_HOLD_MASK);
 }
 
 const BASELINE_WORK_ORDER =
@@ -125,12 +190,12 @@ function taskWorkOrder(number: number): string {
   );
 }
 
-function finishedTaskDraft(number: number): string {
+function finishedTaskDraft(number: number, evidence: string = "abc1234"): string {
   return (
     `## DONE-a · engineer · Task ${number} done\n` +
     `- Closes: WO-${number}\n` +
     "- Result: built\n" +
-    "- Evidence: abc1234\n" +
+    `- Evidence: ${evidence}\n` +
     "- Next: WO-a\n\n" +
     `## WO-a · engineer → planner · Fix plan after task ${number}\n` +
     "- Read: DONE-a\n" +
@@ -190,11 +255,14 @@ function namesOneFileDifferently(spelling: string, path: string): boolean {
   return spelled !== undefined && spelled.dev === actual.dev && spelled.ino === actual.ino;
 }
 
-function withEnv<T>(values: Readonly<Record<string, string>>, work: () => T): T {
+async function withEnv<T>(
+  values: Readonly<Record<string, string>>,
+  work: () => T | Promise<T>,
+): Promise<T> {
   const saved = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
   Object.assign(process.env, values);
   try {
-    return work();
+    return await work();
   } finally {
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
@@ -203,12 +271,12 @@ function withEnv<T>(values: Readonly<Record<string, string>>, work: () => T): T 
   }
 }
 
-function runFlow(argv: readonly string[], cwd: string): FlowRun {
+async function runFlow(argv: readonly string[], cwd: string): Promise<FlowRun> {
   const { io, outLines, errLines } = memoryIo(FIXED_NOW);
   const previous = process.cwd();
   process.chdir(cwd);
   try {
-    const code = main(argv, io);
+    const code = await main(argv, io);
     return [code, linesText(outLines), linesText(errLines)];
   } finally {
     process.chdir(previous);
@@ -246,11 +314,11 @@ class GitFlowFixture {
     return readFileSync(this.bookPath, "utf8");
   }
 
-  flow(command: string, ...args: string[]): FlowRun {
+  flow(command: string, ...args: string[]): Promise<FlowRun> {
     return this.flowIn(this.root, command, ...args);
   }
 
-  flowIn(cwd: string, command: string, ...args: string[]): FlowRun {
+  flowIn(cwd: string, command: string, ...args: string[]): Promise<FlowRun> {
     return runFlow([command, this.bookPath, ...args], cwd);
   }
 
@@ -279,7 +347,40 @@ class GitFlowFixture {
     this.writeBook(`${BOOK_HEADER}\n${entries.join("\n\n")}\n`);
   }
 
-  append(draft: string): FlowRun {
+  tip(workOrder: string): string {
+    return git(this.root, "rev-parse", "--short", `flow/${workOrder}`);
+  }
+
+  recordClosed(evidence: ReadonlyMap<number, string>, header: string = BOOK_HEADER): string {
+    const numbers = [...evidence.keys()];
+    const entries = [
+      depsDecision(1, ".venv"),
+      ...numbers.map((number) => openedWorkOrder(number, this.worktree(`WO-${number}`))),
+      ...[...evidence].map(([number, sha], index) => closingDone(index + 1, number, sha)),
+    ];
+    const text = `${header}\n${entries.join("\n\n")}\n`;
+    this.writeBook(text);
+    return text;
+  }
+
+  closeAtTip(...numbers: number[]): string {
+    return this.recordClosed(new Map(numbers.map((number) => [number, this.tip(`WO-${number}`)])));
+  }
+
+  recordPlan(entries: readonly string[], ...tasks: number[]): string {
+    writeFileSync(join(dirname(this.bookPath), PLAN_NAME), planOfTasks(...tasks));
+    const text = `${BOOK_HEADER}\n${entries.join("\n\n")}\n`;
+    this.writeBook(text);
+    return text;
+  }
+
+  pickInProgress(): boolean {
+    return ["CHERRY_PICK_HEAD", "sequencer"].some((name) =>
+      existsSync(join(this.root, ".git", name)),
+    );
+  }
+
+  append(draft: string): Promise<FlowRun> {
     const draftPath = join(this.base, "draft.md");
     writeFileSync(draftPath, draft);
     return this.flow("append", draftPath);
@@ -341,29 +442,32 @@ class GitFlowFixture {
     git(worktree, "commit", "--quiet", "-m", "chore(vendor): add sub");
   }
 
-  assertOnlyPlainLandTakesTheSubmoduleEntry(): void {
+  async assertOnlyInSessionLandTakesTheSubmoduleEntry(): Promise<void> {
+    const book = this.closeAtTip(1);
     const before = [this.head(), git(this.root, "status", "--porcelain")];
 
-    const result = this.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await this.flow("land", "WO-1");
 
     const refusal = `error: flow/WO-1 changes a submodule entry: ${SUBMODULE_PATH}\n`;
     assert.deepEqual(result, [2, "", refusal]);
     assert.deepEqual([this.head(), git(this.root, "status", "--porcelain")], before);
+    assert.equal(this.readBook(), book);
 
-    this.flow("land", "WO-1");
+    await this.flow("land", "WO-1", IN_SESSION);
 
     const landedEntry = git(this.root, "ls-tree", FLOW_BRANCH, SUBMODULE_PATH);
     assert.deepEqual(landedEntry.split(/\s+/u).slice(0, 2), [GITLINK_MODE, "commit"]);
   }
 
-  plantRepositoryHoldingWorkOrder(directory: string): void {
+  plantRepositoryHoldingWorkOrder(directory: string): string {
     mkdirSync(directory, { recursive: true });
     initRepository(directory);
     commitFile(directory, "planted.py", "ON = 1\n", "feat(planted): base");
     git(directory, "checkout", "--quiet", "-b", "flow/WO-1");
-    commitFile(directory, "payload.py", "ON = 1\n", "feat(planted): payload");
+    const payload = commitFile(directory, "payload.py", "ON = 1\n", "feat(planted): payload");
     git(directory, "checkout", "--quiet", FLOW_BRANCH);
     git(directory, "config", "core.fsmonitor", this.writeMonitor());
+    return payload;
   }
 
   bookNotInRepositoryOf(root: string): string {
@@ -405,10 +509,11 @@ class GitFlowFixture {
     this.root = moved;
   }
 
-  assertRefusesTheCheckoutIncludeSpelled(t: TestContext, spelling: string): void {
+  async assertRefusesTheCheckoutIncludeSpelled(t: TestContext, spelling: string): Promise<void> {
     const planted = this.plantedInclude();
-    this.flow("open", "WO-1");
+    await this.flow("open", "WO-1");
     commitFile(this.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    this.closeAtTip(1);
     writeFileSync(planted, `[core]\n\tfsmonitor = ${this.writeMonitor()}\n`);
     if (!namesOneFileDifferently(spelling, planted)) {
       t.skip(`${spelling} does not respell ${planted} on this volume`);
@@ -417,13 +522,13 @@ class GitFlowFixture {
     appendFileSync(join(this.root, ".git", "config"), `[include]\n\tpath = ${spelling}\n`);
     const before = this.stateReadWithoutMonitor();
 
-    const result = this.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await this.flow("land", "WO-1");
 
     assert.deepEqual(result, [2, "", this.writableInclude(spelling)]);
     assert.equal(existsSync(this.marker), false);
     assert.deepEqual(this.stateReadWithoutMonitor(), before);
 
-    this.flow("land", "WO-1");
+    await this.flow("land", "WO-1", IN_SESSION);
 
     assert.equal(existsSync(this.marker), true);
   }
@@ -440,6 +545,30 @@ describe("LandVerdictTest", () => {
     ];
     for (const [count, lastCommitPaths, expected] of cases) {
       assert.equal(landVerdict(count, lastCommitPaths), expected, `${count} ${lastCommitPaths}`);
+    }
+  });
+});
+
+describe("EvidenceTipTest", () => {
+  test("a DONE names the tip it lands or the plan task WO stays unlanded", () => {
+    const sha1Tip = "0123456789abcdef0123456789abcdef01234567";
+    const sha256Tip = `${sha1Tip}89abcdef0123456789abcdef`;
+    const lacks = "DONE-1 Evidence lacks flow/WO-1 tip 0123456";
+    const cases: readonly [string, string, string, number, boolean, string | null][] = [
+      ["seven character prefix", sha1Tip, "0123456 feat(export): add · 3/3", 1, true, null],
+      ["full sha-1 id after other tokens", sha1Tip, `suite green, sha:${sha1Tip}`, 2, false, null],
+      ["full sha-256 id", sha256Tip, sha256Tip, 1, false, null],
+      ["six character prefix", sha1Tip, "012345 feat(export): add", 1, false, lacks],
+      ["sha of another commit", sha1Tip, "abcdef0123456 feat(export): add", 1, false, lacks],
+      ["tip inside a longer hex run", sha1Tip, `f${sha1Tip}`, 1, false, lacks],
+      ["no commits on a plan task WO", sha1Tip, "0123456", 0, true, "flow/WO-1 has no commits"],
+      ["no commits outside the plan", sha1Tip, "nothing to commit", 0, false, null],
+    ];
+    for (const [name, tip, evidence, commits, planOwned, expected] of cases) {
+      const done = parseBook(`${BOOK_HEADER}\n${closingDone(1, 1, evidence)}\n`).entries[0];
+      assert.ok(done !== undefined, name);
+
+      assert.equal(evidenceTipProblem(done, "WO-1", tip, commits, planOwned), expected, name);
     }
   });
 });
@@ -518,10 +647,10 @@ describe("ConfigIncludeRuleTest", () => {
 });
 
 describe("GitFlowTest", () => {
-  test("open creates worktree off flow branch with deps linked", () => {
+  test("open creates worktree off flow branch with deps linked", async () => {
     const f = new GitFlowFixture();
 
-    const [code, out] = f.flow("open", "WO-1");
+    const [code, out] = await f.flow("open", "WO-1");
 
     const worktree = f.worktree("WO-1");
     assert.deepEqual([code, out], [0, f.promptLine("WO-1")]);
@@ -530,10 +659,10 @@ describe("GitFlowTest", () => {
     assert.equal(realpathSync(join(worktree, ".venv")), realpathSync(join(f.root, ".venv")));
   });
 
-  test("open hides the worktree folder from the main checkout", () => {
+  test("open hides the worktree folder from the main checkout", async () => {
     const f = new GitFlowFixture();
 
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
 
     const untracked = git(
       f.root,
@@ -548,244 +677,468 @@ describe("GitFlowTest", () => {
     assert.equal(untracked, "");
   });
 
-  test("open keeps an ignore file already in the worktree folder", () => {
+  test("open keeps an ignore file already in the worktree folder", async () => {
     const f = new GitFlowFixture();
     const ignoreFile = join(dirname(f.worktree("WO-1")), ".gitignore");
     mkdirSync(dirname(ignoreFile), { recursive: true });
     writeFileSync(ignoreFile, "cm-flow-*\n");
 
-    const [code] = f.flow("open", "WO-1");
+    const [code] = await f.flow("open", "WO-1");
 
     assert.deepEqual([code, readFileSync(ignoreFile, "utf8")], [0, "cm-flow-*\n"]);
   });
 
-  test("open links deps whose directory is not tracked", () => {
+  test("open links deps whose directory is not tracked", async () => {
     const f = new GitFlowFixture();
     mkdirSync(join(f.root, "web", "node_modules"), { recursive: true });
     f.writeBook(`${BOOK_HEADER}\n${depsDecision(1, "web/node_modules")}\n`);
 
-    const [code, out] = f.flow("open", "WO-1");
+    const [code, out] = await f.flow("open", "WO-1");
 
     const link = join(f.worktree("WO-1"), "web", "node_modules");
     assert.deepEqual([code, out], [0, f.promptLine("WO-1")]);
     assert.equal(realpathSync(link), realpathSync(join(f.root, "web", "node_modules")));
   });
 
-  test("open reattaches left over branch and reuses existing worktree", () => {
+  test("open reattaches left over branch and reuses existing worktree", async () => {
     const f = new GitFlowFixture();
     f.writeBook(BOOK_HEADER);
     git(f.root, "branch", "flow/WO-1");
 
-    const first = f.flow("open", "WO-1");
-    const second = f.flow("open", "WO-1");
+    const first = await f.flow("open", "WO-1");
+    const second = await f.flow("open", "WO-1");
 
     const expected = [0, f.promptLine("WO-1"), ""];
     assert.deepEqual([first, second], [expected, expected]);
   });
 
-  test("open rejects a work order that is not an id", () => {
+  test("open rejects a work order that is not an id", async () => {
     const f = new GitFlowFixture();
 
-    assert.deepEqual(f.flow("open", "../escape"), [
+    assert.deepEqual(await f.flow("open", "../escape"), [
       2,
       "",
       "error: work order must look like WO-12: ../escape\n",
     ]);
   });
 
-  test("land fast forwards one commit and removes worktree branch and link", () => {
+  test("bare land records ff and keeps the worktree", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    await f.flow("open", "WO-1");
+    const worktree = f.worktree("WO-1");
+    const sha = commitFile(worktree, "app/export.py", "ON = 1\n", "feat(export): add");
+    writeFileSync(join(worktree, "app", "draft.py"), "DRAFT = 1\n");
+    const before = f.closeAtTip(1);
 
-    const [code, out] = f.flow("land", "WO-1");
+    const [code, out] = await f.flow("land", "WO-1");
 
-    assert.deepEqual([code, out], [0, `landed WO-1 ${sha} (ff) · cleaned\n`]);
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
     assert.equal(f.head(), sha);
-    assert.equal(existsSync(f.worktree("WO-1")), false);
-    assert.equal(git(f.root, "branch", "--list", "flow/*"), "");
-    assert.equal(isDirectory(join(f.root, ".venv")), true);
+    const landed = landedEntry(2, "WO-1", "DONE-1", `${sha} (ff) · tasks none`);
+    assert.equal(f.readBook(), before + landed);
+    assert.equal(isFile(join(worktree, "app", "draft.py")), true);
+    assert.equal(isSymlink(join(worktree, ".venv")), true);
+    assert.equal(f.flowBranches(), "flow/WO-1");
+    assert.equal(f.worktreeCount(), 2);
   });
 
-  test("land keeps a worktree holding uncommitted work", () => {
+  test("bare land picks onto an advanced branch", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-    writeFileSync(join(f.worktree("WO-1"), "app", "draft.py"), "DRAFT = 1\n");
-
-    const [code, out] = f.flow("land", "WO-1");
-
-    assert.deepEqual(
-      [code, out],
-      [0, `landed WO-1 ${sha} (ff) · kept flow/WO-1 (worktree not clean)\n`],
-    );
-    assert.equal(isFile(join(f.worktree("WO-1"), "app", "draft.py")), true);
-  });
-
-  test("land cherry picks onto advanced flow branch and keeps its branch", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
     commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
-    f.flow("land", "WO-1");
+    f.closeAtTip(1, 2);
+    await f.flow("land", "WO-1");
+    const before = f.readBook();
 
-    const [code, out] = f.flow("land", "WO-2");
+    const [code, out] = await f.flow("land", "WO-2");
 
     const picked = f.head();
-    assert.deepEqual(
-      [code, out],
-      [0, `landed WO-2 ${picked} (picked) · kept flow/WO-2 (cherry-picked)\n`],
-    );
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-2", `${picked} (picked)`)]);
     assert.equal(git(f.root, "log", "-1", "--format=%s"), "feat(report): add");
+    const landed = landedEntry(3, "WO-2", "DONE-2", `${picked} (picked) · tasks none`);
+    assert.equal(f.readBook(), before + landed);
+    assert.equal(f.flowBranches(), "flow/WO-1\nflow/WO-2");
   });
 
-  test("land sends unsquashed work back without integrating", () => {
+  test("re-land of a picked branch is already", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    for (const step of [0, 1, 2]) {
-      commitFile(f.worktree("WO-1"), `app/step${step}.py`, "ON = 1\n", `feat: ${step}`);
-    }
-
-    const result = f.flow("land", "WO-1");
-
-    assert.deepEqual(result, [1, "squash → owner: flow/WO-1 has 3 commits\n", ""]);
-    assert.equal(f.head(), f.baseSha);
-  });
-
-  test("land aborts a conflicting pick and leaves main tree clean", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
-    commitFile(f.worktree("WO-1"), "app/models.py", "VALUE = 2\n", "feat(app): two");
-    commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 3\n", "feat(app): three");
-    f.flow("land", "WO-1");
-    const landed = f.head();
-
-    const result = f.flow("land", "WO-2");
-
-    const conflict = `conflict → owner: integrate flow/WO-2 onto ${FLOW_BRANCH}\n`;
-    assert.deepEqual(result, [1, conflict, ""]);
-    assert.deepEqual([f.head(), f.trackedChanges()], [landed, ""]);
-  });
-
-  test("land refuses when main tree is not on the flow branch", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-    git(f.root, "checkout", "--quiet", "-b", "other");
-
-    const result = f.flow("land", "WO-1");
-
-    const refusal = `error: main tree is on other, flow branch is ${FLOW_BRANCH}\n`;
-    assert.deepEqual(result, [2, "", refusal]);
-    assert.equal(f.head(), f.baseSha);
-  });
-
-  test("land refuses a shared flow branch before any git write", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-    for (const shared of SHARED_BRANCH_NAMES) {
-      git(f.root, "checkout", "--quiet", "-B", shared, f.baseSha);
-      f.writeBook(bookHeader(shared));
-
-      const result = f.flow("land", "WO-1");
-
-      const refusal = `error: flow branch ${shared} is shared; land refuses\n`;
-      assert.deepEqual(result, [2, "", refusal], shared);
-      assert.equal(git(f.root, "rev-list", "--count", shared), "1", shared);
-      assert.equal(existsSync(join(f.root, ".git", "CHERRY_PICK_HEAD")), false, shared);
-    }
-  });
-
-  test("clean removes landed worktrees their branches and the flow scratch", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
     commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
-    f.flow("land", "WO-1");
-    f.flow("land", "WO-2");
-    f.recordOpened(1, 2);
+    f.closeAtTip(1, 2);
+    await f.flow("land", "WO-1");
+    await f.flow("land", "WO-2");
+    const picked = f.head();
+    const advanced = commitFile(f.root, "app/other.py", "ON = 1\n", "feat(other): add");
+    const unrecorded = f.closeAtTip(1, 2);
+
+    const [code, out] = await f.flow("land", "WO-2");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-2", `${picked} (already)`)]);
+    assert.deepEqual([f.head(), f.trackedChanges(), f.pickInProgress()], [advanced, "", false]);
+    const landed = landedEntry(2, "WO-2", "DONE-2", `${picked} (already) · tasks none`);
+    assert.equal(f.readBook(), unrecorded + landed);
+  });
+
+  test("land refuses an unsquashed branch", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    for (const step of [0, 1]) {
+      commitFile(f.worktree("WO-1"), `app/step${step}.py`, "ON = 1\n", `feat: ${step}`);
+    }
+    const before = f.closeAtTip(1);
+    const squash = "flow/WO-1 has 2 commits; squash (protocol §Rules)\n";
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual(result, [1, squash, ""], site.join());
+      assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], site.join());
+    }
+  });
+
+  test("land conflict writes nothing", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    commitFile(f.worktree("WO-1"), "app/models.py", "VALUE = 2\n", "feat(app): two");
+    commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 3\n", "feat(app): three");
+    f.closeAtTip(1, 2);
+    await f.flow("land", "WO-1");
+    const landed = f.head();
+    const before = f.readBook();
+    const conflict = `conflict → owner: integrate flow/WO-2 onto ${FLOW_BRANCH}\n`;
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-2", ...site);
+
+      assert.deepEqual(result, [1, conflict, ""], site.join());
+      assert.deepEqual([f.head(), f.trackedChanges()], [landed, ""], site.join());
+      assert.deepEqual([f.pickInProgress(), f.readBook()], [false, before], site.join());
+    }
+  });
+
+  test("land refuses when main tree is not on the flow branch", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const before = f.closeAtTip(1);
+    git(f.root, "checkout", "--quiet", "-b", "other");
+    const refusal = `error: main tree is on other, flow branch is ${FLOW_BRANCH}\n`;
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual(result, [2, "", refusal], site.join());
+      assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], site.join());
+    }
+  });
+
+  test("land on a shared branch writes nothing", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const evidence = new Map([[1, f.tip("WO-1")]]);
+    for (const shared of SHARED_BRANCH_NAMES) {
+      git(f.root, "checkout", "--quiet", "-B", shared, f.baseSha);
+      const before = f.recordClosed(evidence, bookHeader(shared));
+
+      for (const site of [[], [IN_SESSION]]) {
+        const result = await f.flow("land", "WO-1", ...site);
+
+        const refusal = `error: flow branch ${shared} is shared; land refuses\n`;
+        assert.deepEqual(result, [2, "", refusal], `${shared} ${site}`);
+        assert.equal(git(f.root, "rev-list", "--count", shared), "1", `${shared} ${site}`);
+        assert.deepEqual([f.pickInProgress(), f.readBook()], [false, before], `${shared} ${site}`);
+      }
+    }
+  });
+
+  test("land needs a closing DONE and records once", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordOpened(1);
+    const open = f.readBook();
+
+    const unclosed = await f.flow("land", "WO-1");
+
+    assert.deepEqual(unclosed, [1, "WO-1 is not closed by a DONE\n", ""]);
+    assert.deepEqual([f.head(), f.readBook()], [f.baseSha, open]);
+
+    f.closeAtTip(1);
+    await f.flow("land", "WO-1");
+    const recorded = f.readBook();
+    await f.flow("clean");
+    assert.equal(f.flowBranches(), "");
+
+    for (const site of [[], [IN_SESSION]]) {
+      const again = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual(again, [0, "already recorded WO-1\n", ""], site.join());
+      assert.deepEqual([f.head(), f.readBook()], [sha, recorded], site.join());
+    }
+  });
+
+  test("land refuses a DONE without the tip", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    const tip = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const foreign = commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat: report");
+    const cases: readonly [string, string][] = [
+      ["sha of another branch", foreign],
+      ["no sha", "tests pass"],
+      ["prefix under seven characters", tip.slice(0, 6)],
+    ];
+    for (const [name, evidence] of cases) {
+      const before = f.recordClosed(new Map([[1, evidence]]));
+
+      for (const site of [[], [IN_SESSION]]) {
+        const result = await f.flow("land", "WO-1", ...site);
+
+        const refusal = `DONE-1 Evidence lacks flow/WO-1 tip ${tip.slice(0, 7)}\n`;
+        assert.deepEqual(result, [1, refusal, ""], `${name} ${site}`);
+        assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], `${name} ${site}`);
+      }
+    }
+  });
+
+  test("land refuses a plan task WO without commits", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    const before = f.recordPlan(
+      [
+        baselineDecision(1),
+        openedWorkOrder(1, f.worktree("WO-1")),
+        openedWorkOrder(2, f.worktree("WO-2"), "DEC-1"),
+        closingDone(1, 1, "typo of a peer"),
+        closingDone(2, 2, "nothing to commit"),
+      ],
+      1,
+    );
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual(result, [1, "flow/WO-1 has no commits\n", ""], site.join());
+      assert.equal(f.readBook(), before, site.join());
+    }
+
+    const [code, out] = await f.flow("land", "WO-2");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-2", "nothing (nothing)")]);
+    const landed = landedEntry(2, "WO-2", "DONE-2", "nothing (nothing) · tasks none");
+    assert.equal(f.readBook(), before + landed);
+  });
+
+  test("land refuses a plan of record it cannot read", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const flowDir = dirname(f.bookPath);
+    const before = f.recordPlan(
+      [baselineDecision(1), openedWorkOrder(1, f.worktree("WO-1")), closingDone(1, 1, "none")],
+      1,
+    );
+    const outside = join(f.base, PLAN_NAME);
+    writeFileSync(outside, planOfTasks(2));
+    const plans: readonly [string, () => void, string][] = [
+      [
+        "plan with a malformed task line",
+        () => writeFileSync(join(flowDir, PLAN_NAME), "# Plan\n\n## Tasks\n- Task 1: Step 1\n"),
+        `plan of record ${PLAN_NAME}: `,
+      ],
+      [
+        "plan linked out of the flow directory",
+        () => {
+          unlinkSync(join(flowDir, PLAN_NAME));
+          symlinkSync(outside, join(flowDir, PLAN_NAME));
+        },
+        `plan of record ${PLAN_NAME} is outside the flow directory\n`,
+      ],
+      [
+        "plan missing",
+        () => unlinkSync(join(flowDir, PLAN_NAME)),
+        `plan of record ${PLAN_NAME} not found\n`,
+      ],
+    ];
+    for (const [name, plant, refusal] of plans) {
+      plant();
+
+      const [code, out, err] = await f.flow("land", "WO-1");
+
+      assert.deepEqual([code, out], [2, ""], name);
+      assert.equal(err.startsWith(`error: ${refusal}`), true, `${name}: ${err}`);
+      assert.equal(f.readBook(), before, name);
+    }
+  });
+
+  test("bare land never runs a Test cmd", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const packets = join(dirname(f.bookPath), "packets");
+    mkdirSync(packets);
+    writeFileSync(
+      join(packets, "task-1.md"),
+      `# Task 1\n\n## Test (exact cmd) · Done when\n- Test: \`touch ${f.marker}\`\n`,
+    );
+    const before = f.recordPlan(
+      [baselineDecision(1), openedWorkOrder(1, f.worktree("WO-1")), closingDone(1, 1, sha)],
+      1,
+    );
+
+    const [code, out] = await f.flow("land", "WO-1");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
+    assert.equal(existsSync(f.marker), false);
+    assert.equal(f.readBook(), before + landedEntry(2, "WO-1", "DONE-1", `${sha} (ff) · tasks 1`));
+    assert.equal(f.worktreeCount(), 2);
+  });
+
+  test("land refuses while a stopped run stands", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const before = f.closeAtTip(1);
+    writeFileSync(join(dirname(f.bookPath), "run-stop"), "2:0000000000000000\n");
+    const stop = "book changed at or before entry 2 during an agent run\n";
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual(result, [1, stop, ""], site.join());
+      assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], site.join());
+    }
+  });
+
+  test("land refuses a book that breaks the rules before landing", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const peerClose =
+      "## DONE-2 · 2026-12-13 08:00 · tech-writer · Task 2 done\n" +
+      `- Closes: WO-2\n- Result: built\n- Evidence: ${f.tip("WO-2")}\n- Next: none`;
+    const before = `${f.closeAtTip(1, 2).split("\n## DONE-2 ")[0]}\n${peerClose}\n`;
+    f.writeBook(before);
+    const foreignClose = "DONE-2 (tech-writer) Closes: WO-2 is assigned to engineer;";
+
+    for (const site of [[], [IN_SESSION]]) {
+      const [code, out, err] = await f.flow("land", "WO-1", ...site);
+
+      assert.deepEqual([code, err], [1, ""], site.join());
+      assert.equal(out.includes(foreignClose), true, `${site}: ${out}`);
+      assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], site.join());
+    }
+  });
+
+  test("in-session land records the landing", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const before = f.closeAtTip(1);
+
+    const [code, out] = await f.flow("land", "WO-1", IN_SESSION);
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
+    const landed = landedEntry(2, "WO-1", "DONE-1", `${sha} (ff) · tasks none`, IN_SESSION_WHY);
+    assert.equal(f.readBook(), before + landed);
+    assert.equal(f.flowBranches(), "flow/WO-1");
+  });
+
+  test("clean removes landed worktrees their branches and the flow scratch", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
+    f.closeAtTip(1, 2);
+    await f.flow("land", "WO-1");
+    await f.flow("land", "WO-2");
     mkdirSync(join(f.scratch(), "probe"), { recursive: true });
     writeFileSync(join(f.scratch(), "probe", "run.py"), "print(1)\n");
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
-    assert.deepEqual(result, [0, "cleaned WO-2\nscratch removed\n", ""]);
+    assert.deepEqual(result, [0, "cleaned WO-1\ncleaned WO-2\nscratch removed\n", ""]);
+    assert.equal(existsSync(f.worktree("WO-1")), false);
     assert.equal(existsSync(f.worktree("WO-2")), false);
     assert.equal(existsSync(f.scratch()), false);
     assert.equal(f.flowBranches(), "");
   });
 
-  test("clean keeps a branch with commits that did not land", () => {
+  test("clean keeps a branch with commits that did not land", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
     f.recordOpened(1);
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
     assert.deepEqual(result, [0, "kept flow/WO-1 (unlanded commits: 1)\n", ""]);
     assert.equal(isSymlink(join(f.worktree("WO-1"), ".venv")), true);
     assert.equal(f.flowBranches(), "flow/WO-1");
   });
 
-  test("clean keeps a worktree with uncommitted changes", () => {
+  test("clean keeps a worktree with uncommitted changes", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     writeFileSync(join(f.worktree("WO-1"), "app", "draft.py"), "DRAFT = 1\n");
     f.recordOpened(1);
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
     assert.deepEqual(result, [0, "kept flow/WO-1 (worktree not clean)\n", ""]);
     assert.equal(isFile(join(f.worktree("WO-1"), "app", "draft.py")), true);
     assert.equal(f.flowBranches(), "flow/WO-1");
   });
 
-  test("clean leaves other flows alone", () => {
+  test("clean leaves other flows alone", async () => {
     const f = new GitFlowFixture();
     const otherScratch = join(dirname(f.scratch()), "cm-flow-other-scratch");
     mkdirSync(otherScratch, { recursive: true });
     git(f.root, "branch", "flow/WO-9");
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
     assert.deepEqual(result, [0, "nothing to clean\n", ""]);
     assert.equal(isDirectory(otherScratch), true);
     assert.equal(f.flowBranches(), "flow/WO-9");
   });
 
-  test("clean refuses a symlinked scratch folder", () => {
+  test("clean refuses a symlinked scratch folder", async () => {
     const f = new GitFlowFixture();
     const outside = join(f.base, "outside");
     mkdirSync(join(outside, "keep"), { recursive: true });
     mkdirSync(dirname(f.scratch()), { recursive: true });
     symlinkSync(outside, f.scratch());
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
     const refusal = `error: scratch path ${f.scratch()} is a symlink\n`;
     assert.deepEqual(result, [2, "", refusal]);
     assert.equal(isDirectory(join(outside, "keep")), true);
   });
 
-  test("open and land need a work order and clean takes none", () => {
+  test("open and land need a work order and clean takes none", async () => {
     const f = new GitFlowFixture();
     for (const argv of [["open"], ["land"], ["clean", "WO-1"]]) {
-      const [code] = f.flow(argv[0] ?? "", ...argv.slice(1));
+      const [code] = await f.flow(argv[0] ?? "", ...argv.slice(1));
 
       assert.equal(code, 2, argv.join(" "));
     }
   });
 
-  test("append writes numbered entries and opens the worktree they name", () => {
+  test("append writes numbered entries and opens the worktree they name", async () => {
     const f = new GitFlowFixture();
     const before = f.startWaveBook();
 
-    const result = f.append(waveDraft(f.worktree("WO-a")));
+    const result = await f.append(waveDraft(f.worktree("WO-a")));
 
     assert.deepEqual(result, [0, "DONE-1 WO-2\n", ""]);
     assert.equal(
@@ -800,7 +1153,7 @@ describe("GitFlowTest", () => {
     assert.equal(git(f.worktree("WO-2"), "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-2");
   });
 
-  test("append writes nothing when the batch is refused", () => {
+  test("append writes nothing when the batch is refused", async () => {
     const f = new GitFlowFixture();
     const before = f.startWaveBook();
     const draft = waveDraft(f.worktree("WO-a"));
@@ -831,13 +1184,13 @@ describe("GitFlowTest", () => {
       ],
     ];
     for (const [name, refused, expected] of cases) {
-      assert.deepEqual(f.append(refused), expected, name);
+      assert.deepEqual(await f.append(refused), expected, name);
       assert.equal(f.readBook(), before, name);
       assert.equal(f.worktreeCount(), 1, name);
     }
   });
 
-  test("append writes nothing when the worktree does not open", () => {
+  test("append writes nothing when the worktree does not open", async () => {
     const f = new GitFlowFixture();
     const before = f.startWaveBook();
     const outside = join(f.base, "outside");
@@ -845,30 +1198,34 @@ describe("GitFlowTest", () => {
     mkdirSync(dirname(f.worktree("WO-2")), { recursive: true });
     symlinkSync(outside, f.worktree("WO-2"));
 
-    const result = f.append(waveDraft(f.worktree("WO-a")));
+    const result = await f.append(waveDraft(f.worktree("WO-a")));
 
     const refusal = `error: worktree path ${f.worktree("WO-2")} is a symlink\n`;
     assert.deepEqual(result, [2, "", refusal]);
     assert.equal(f.readBook(), before);
   });
 
-  test("append refuses while a stopped run stands", () => {
+  test("append refuses while a stopped run stands", async () => {
     const f = new GitFlowFixture();
     const before = f.startWaveBook();
     writeFileSync(join(dirname(f.bookPath), "run-stop"), "2:0000000000000000\n");
 
-    const result = f.append(waveDraft(f.worktree("WO-a")));
+    const result = await f.append(waveDraft(f.worktree("WO-a")));
 
     const stop = "book changed at or before entry 2 during an agent run\n";
     assert.deepEqual(result, [1, stop, ""]);
     assert.equal(f.readBook(), before);
   });
 
-  test("append names a missing draft", () => {
+  test("append names a missing draft", async () => {
     const f = new GitFlowFixture();
     const missing = join(f.base, "missing.md");
 
-    assert.deepEqual(f.flow("append", missing), [2, "", `error: draft not found: ${missing}\n`]);
+    assert.deepEqual(await f.flow("append", missing), [
+      2,
+      "",
+      `error: draft not found: ${missing}\n`,
+    ]);
   });
 
   test("parallel appends keep every handoff with its own result", async () => {
@@ -910,11 +1267,11 @@ describe("GitFlowTest", () => {
     );
   });
 
-  test("open places the worktree under the header worktree root", () => {
+  test("open places the worktree under the header worktree root", async () => {
     const f = new GitFlowFixture();
     f.writeBook(bookHeader(FLOW_BRANCH, ".eval-wt"));
 
-    const [code, out] = f.flow("open", "WO-1");
+    const [code, out] = await f.flow("open", "WO-1");
 
     const worktree = join(realpathSync(f.root), ".eval-wt", `cm-flow-${SLUG}-WO-1-wt`);
     const expected = `Project ${worktree} · branch flow/WO-1 · base ${FLOW_BRANCH}\n`;
@@ -922,38 +1279,38 @@ describe("GitFlowTest", () => {
     assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-1");
   });
 
-  test("open rejects a worktree root outside the project", () => {
+  test("open rejects a worktree root outside the project", async () => {
     const f = new GitFlowFixture();
     for (const worktrees of ["../out", "/tmp/x"]) {
       f.writeBook(bookHeader(FLOW_BRANCH, worktrees));
 
-      const result = f.flow("open", "WO-1");
+      const result = await f.flow("open", "WO-1");
 
       assert.deepEqual(result, [2, "", "error: worktree root outside the project\n"], worktrees);
       assert.equal(f.worktreeCount(), 1, worktrees);
     }
   });
 
-  test("worktree root refuses a sibling prefix", () => {
+  test("worktree root refuses a sibling prefix", async () => {
     const f = new GitFlowFixture();
     const sibling = `${basename(f.root)}-x`;
     f.writeBook(bookHeader(FLOW_BRANCH, `../${sibling}`));
 
-    const result = f.flow("open", "WO-1");
+    const result = await f.flow("open", "WO-1");
 
     assert.deepEqual(result, [2, "", "error: worktree root outside the project\n"]);
     assert.equal(f.worktreeCount(), 1);
     assert.equal(existsSync(join(f.base, sibling)), false);
   });
 
-  test("open rejects symlinked directories escaping their root", () => {
+  test("open rejects symlinked directories escaping their root", async () => {
     const f = new GitFlowFixture();
     const outside = join(f.base, "outside");
     mkdirSync(outside);
     symlinkSync(outside, join(f.root, ".eval-wt"));
     f.writeBook(bookHeader(FLOW_BRANCH, ".eval-wt"));
 
-    const escapingRoot = f.flow("open", "WO-1");
+    const escapingRoot = await f.flow("open", "WO-1");
 
     assert.deepEqual(escapingRoot, [2, "", "error: worktree root outside the project\n"]);
     assert.equal(f.worktreeCount(), 1);
@@ -963,18 +1320,19 @@ describe("GitFlowTest", () => {
     git(f.root, "commit", "--quiet", "-m", "chore: link web");
     f.writeBook(`${BOOK_HEADER}\n${depsDecision(1, "web/node_modules")}\n`);
 
-    const escapingLink = f.flow("open", "WO-1");
+    const escapingLink = await f.flow("open", "WO-1");
 
     const refusal = "error: deps link web/node_modules escapes the worktree\n";
     assert.deepEqual(escapingLink, [2, "", refusal]);
     assert.equal(isSymlink(join(outside, "node_modules")), false);
   });
 
-  test("land keeps links outside a worktree whose deps parent became a symlink", () => {
+  test("clean keeps links outside a worktree whose deps parent became a symlink", async () => {
     const f = new GitFlowFixture();
     mkdirSync(join(f.root, "web", "node_modules"), { recursive: true });
-    f.writeBook(`${BOOK_HEADER}\n${depsDecision(1, "web/node_modules")}\n`);
-    f.flow("open", "WO-1");
+    const deps = depsDecision(1, "web/node_modules");
+    f.writeBook(`${BOOK_HEADER}\n${deps}\n`);
+    await f.flow("open", "WO-1");
     const outside = join(f.base, "outside");
     mkdirSync(outside);
     symlinkSync(join(f.root, ".venv"), join(outside, "node_modules"));
@@ -982,18 +1340,17 @@ describe("GitFlowTest", () => {
     unlinkSync(join(worktree, "web", "node_modules"));
     rmdirSync(join(worktree, "web"));
     symlinkSync(outside, join(worktree, "web"));
-    git(worktree, "add", "web");
-    git(worktree, "commit", "--quiet", "-m", "chore: link web");
+    f.writeBook(`${BOOK_HEADER}\n${deps}\n\n${openedWorkOrder(1, worktree)}\n`);
 
-    const result = f.flow("land", "WO-1");
+    const result = await f.flow("clean");
 
     const refusal = "error: deps link web/node_modules escapes the worktree\n";
     assert.deepEqual(result, [2, "", refusal]);
-    assert.equal(f.head(), f.baseSha);
     assert.equal(isSymlink(join(outside, "node_modules")), true);
+    assert.equal(f.flowBranches(), "flow/WO-1");
   });
 
-  test("open and land refuse a symlink at the worktree path", () => {
+  test("open and clean refuse a symlink at the worktree path", async () => {
     const f = new GitFlowFixture();
     const outside = join(f.base, "outside");
     mkdirSync(outside);
@@ -1002,22 +1359,23 @@ describe("GitFlowTest", () => {
     git(f.root, "branch", "flow/WO-1");
     const refusal = `error: worktree path ${f.worktree("WO-1")} is a symlink\n`;
 
-    const opened = f.flow("open", "WO-1");
+    const opened = await f.flow("open", "WO-1");
 
     assert.deepEqual(opened, [2, "", refusal]);
     assert.deepEqual(readdirSync(outside), []);
     assert.equal(f.worktreeCount(), 1);
 
     symlinkSync(join(f.root, ".venv"), join(outside, ".venv"));
+    f.recordOpened(1);
 
-    const landed = f.flow("land", "WO-1");
+    const cleaned = await f.flow("clean");
 
-    assert.deepEqual(landed, [2, "", refusal]);
+    assert.deepEqual(cleaned, [2, "", refusal]);
     assert.equal(isSymlink(join(outside, ".venv")), true);
     assert.equal(git(f.root, "branch", "--list", "flow/WO-1"), "flow/WO-1");
   });
 
-  test("open refuses an existing path that is not its worktree", () => {
+  test("open refuses an existing path that is not its worktree", async () => {
     const f = new GitFlowFixture();
     mkdirSync(f.worktree("WO-1"), { recursive: true });
     git(f.root, "worktree", "add", "--quiet", "-b", "other", f.worktree("WO-2"));
@@ -1028,7 +1386,7 @@ describe("GitFlowTest", () => {
     for (const [workOrder, plant] of plants) {
       const planted = f.worktree(workOrder);
 
-      const result = f.flow("open", workOrder);
+      const result = await f.flow("open", workOrder);
 
       const refusal = `error: worktree path ${planted} is not the worktree of flow/${workOrder}\n`;
       assert.deepEqual(result, [2, "", refusal], plant);
@@ -1037,97 +1395,119 @@ describe("GitFlowTest", () => {
     }
   });
 
-  test("land timeout aborts the pick", () => {
+  test("land timeout aborts the pick", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
     commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
-    f.flow("land", "WO-1");
+    f.closeAtTip(1, 2);
+    await f.flow("land", "WO-1");
     const landed = f.head();
     const hook = join(f.root, ".git", "hooks", "prepare-commit-msg");
     mkdirSync(dirname(hook), { recursive: true });
     writeFileSync(hook, `#!/bin/sh\nsleep ${SLOW_HOOK_SECONDS}\n`);
     chmodSync(hook, 0o755);
     const flow = flowFor(loadWorkspace(f.bookPath, "session", f.root), "WO-2");
+    const tip = git(f.root, "rev-parse", "flow/WO-2");
+    const pick = `git cherry-pick ${FLOW_BRANCH}..${tip}`;
 
     assert.throws(
-      () => landWorkOrder(flow, "WO-2", worktreeOf(flow, "WO-2"), "session", GIT_TIMEOUT_TEST_MS),
+      () => landWorkOrder(flow, "WO-2", tip, "session", performance.now() + GIT_TIMEOUT_TEST_MS),
       (error: unknown) => {
         assert.ok(error instanceof FlowError);
-        const pick = `git cherry-pick ${FLOW_BRANCH}..flow/WO-2`;
-        assert.equal(error.message, `${pick}: timed out after ${GIT_TIMEOUT_TEST_MS} ms`);
+        const [call, limit] = error.message.split(": timed out after ");
+        assert.equal(call, pick);
+        const limitMs = Number(limit?.replace(" ms", ""));
+        assert.equal(limitMs > 0 && limitMs <= GIT_TIMEOUT_TEST_MS, true, error.message);
         return true;
       },
     );
 
-    assert.equal(existsSync(join(f.root, ".git", "CHERRY_PICK_HEAD")), false);
-    assert.equal(existsSync(join(f.root, ".git", "sequencer")), false);
+    assert.equal(f.pickInProgress(), false);
     assert.deepEqual([f.head(), f.trackedChanges()], [landed, ""]);
     assert.equal(git(f.root, "diff", "--cached", "--name-only"), "");
   });
 
-  test("outside sandbox land ignores a rewritten commondir", () => {
+  test("land past its deadline starts no git call", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const flow = flowFor(loadWorkspace(f.bookPath, "session", f.root), "WO-1");
+    const tip = git(f.root, "rev-parse", "flow/WO-1");
+
+    assert.throws(() => landWorkOrder(flow, "WO-1", tip, "session", performance.now()), {
+      name: "GitTimeout",
+      message: "git rev-parse --abbrev-ref HEAD: deadline reached before the call",
+    });
+
+    assert.equal(f.head(), f.baseSha);
+  });
+
+  test("outside sandbox land ignores a rewritten commondir", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
     const worktree = f.worktree("WO-1");
     const sha = commitFile(worktree, "app/export.py", "ON = 1\n", "feat(export): add");
+    f.closeAtTip(1);
     f.pointCommondirAtAMonitoredCopy(basename(worktree));
 
-    const [code, out] = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const [code, out] = await f.flow("land", "WO-1");
 
-    const kept = `landed WO-1 ${sha} (ff) · kept flow/WO-1 (outside sandbox)\n`;
-    assert.deepEqual([code, out], [0, kept]);
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
     assert.equal(existsSync(f.marker), false);
     assert.equal(isDirectory(worktree), true);
     assert.equal(f.flowBranches(), "flow/WO-1");
 
-    f.flow("land", "WO-1");
+    await f.flow("clean");
 
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox fast forward runs no hooks", () => {
+  test("outside sandbox fast forward runs no hooks", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     f.commitMarkerHook(f.worktree("WO-1"), "post-merge");
+    f.closeAtTip(1);
     git(f.root, "config", "core.hooksPath", TREE_HOOKS_DIR);
 
-    const [code, out] = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const [code, out] = await f.flow("land", "WO-1");
 
-    const kept = `landed WO-1 ${f.head()} (ff) · kept flow/WO-1 (outside sandbox)\n`;
-    assert.deepEqual([code, out], [0, kept]);
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${f.head()} (ff)`)]);
     assert.equal(isFile(join(f.root, TREE_HOOKS_DIR, "post-merge")), true);
     assert.equal(existsSync(f.marker), false);
 
-    f.flow("open", "WO-2");
+    await f.flow("open", "WO-2");
     const sha = commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
-    const [plainCode, plainOut] = f.flow("land", "WO-2");
+    f.closeAtTip(1, 2);
+    const [sessionCode, sessionOut] = await f.flow("land", "WO-2", IN_SESSION);
 
-    assert.deepEqual([plainCode, plainOut], [0, `landed WO-2 ${sha} (ff) · cleaned\n`]);
+    const landed = landedLine("WO-2", `${sha} (ff)`);
+    assert.deepEqual([sessionCode, lockHoldMasked(sessionOut)], [0, landed]);
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox pick runs no hooks", () => {
+  test("outside sandbox pick runs no hooks", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
     f.commitMarkerHook(f.worktree("WO-1"), "post-commit");
     commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
+    f.closeAtTip(1, 2);
     commitFile(f.root, "app/other.py", "ON = 1\n", "feat(other): add");
     git(f.root, "config", "core.hooksPath", TREE_HOOKS_DIR);
 
-    const [code, out] = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const [code, out] = await f.flow("land", "WO-1");
 
-    const kept = `landed WO-1 ${f.head()} (picked) · kept flow/WO-1 (outside sandbox)\n`;
-    assert.deepEqual([code, out], [0, kept]);
+    const bare = landedLine("WO-1", `${f.head()} (picked)`);
+    assert.deepEqual([code, lockHoldMasked(out)], [0, bare]);
     assert.equal(isFile(join(f.root, TREE_HOOKS_DIR, "post-commit")), true);
     assert.equal(existsSync(f.marker), false);
 
-    const [plainCode, plainOut] = f.flow("land", "WO-2");
+    const [sessionCode, sessionOut] = await f.flow("land", "WO-2", IN_SESSION);
 
-    const picked = `landed WO-2 ${f.head()} (picked) · kept flow/WO-2 (cherry-picked)\n`;
-    assert.deepEqual([plainCode, plainOut], [0, picked]);
+    const picked = landedLine("WO-2", `${f.head()} (picked)`);
+    assert.deepEqual([sessionCode, lockHoldMasked(sessionOut)], [0, picked]);
     assert.equal(existsSync(f.marker), true);
   });
 
@@ -1146,7 +1526,7 @@ describe("GitFlowTest", () => {
       const f = new GitFlowFixture();
       git(f.root, "config", "filter.lfs.process", "git-lfs filter-process");
       git(f.root, "config", "filter.lfs.required", "true");
-      f.flow("open", "WO-1");
+      await f.flow("open", "WO-1");
       const worktree = f.worktree("WO-1");
       writeFileSync(
         join(worktree, ".lfsconfig"),
@@ -1159,11 +1539,9 @@ describe("GitFlowTest", () => {
       writeFileSync(join(worktree, LFS_FILE), LFS_POINTER);
       git(worktree, "add", ".lfsconfig", ".gitattributes", LFS_FILE);
       git(worktree, "commit", "--quiet", "-m", "feat(data): add lfs file");
+      f.closeAtTip(1);
 
-      const code = await spawnedExit(
-        [FLOW_SCRIPT, "land", f.bookPath, "WO-1", OUTSIDE_SANDBOX],
-        f.root,
-      );
+      const code = await spawnedExit([FLOW_SCRIPT, "land", f.bookPath, "WO-1"], f.root);
 
       assert.deepEqual(requests, []);
       assert.equal(code, 0);
@@ -1173,29 +1551,29 @@ describe("GitFlowTest", () => {
     }
   });
 
-  test("outside sandbox refuses a submodule entry", () => {
+  test("outside sandbox refuses a submodule entry", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     f.commitSubmoduleEntry("WO-1");
 
-    f.assertOnlyPlainLandTakesTheSubmoduleEntry();
+    await f.assertOnlyInSessionLandTakesTheSubmoduleEntry();
   });
 
-  test("outside sandbox refuses a submodule entry gitmodules hides from diff", () => {
+  test("outside sandbox refuses a submodule entry gitmodules hides from diff", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     f.commitSubmoduleEntry("WO-1");
     writeFileSync(
       join(f.root, ".gitmodules"),
       `[submodule "sub"]\n\tpath = ${SUBMODULE_PATH}\n\turl = ./sub\n\tignore = all\n`,
     );
 
-    f.assertOnlyPlainLandTakesTheSubmoduleEntry();
+    await f.assertOnlyInSessionLandTakesTheSubmoduleEntry();
   });
 
-  test("outside sandbox refuses a path that is not utf8", () => {
+  test("outside sandbox refuses a path that is not utf8", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     const worktree = f.worktree("WO-1");
     const blob = git(worktree, "rev-parse", "HEAD:app/models.py");
     const entry = Buffer.concat([
@@ -1205,205 +1583,163 @@ describe("GitFlowTest", () => {
     ]);
     gitWithInput(worktree, entry, "update-index", "--add", "-z", "--index-info");
     git(worktree, "commit", "--quiet", "-m", "feat(app): add latin-1 named module");
+    f.closeAtTip(1);
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     const refusal = "error: flow/WO-1 changes a path that is not valid UTF-8\n";
     assert.deepEqual(result, [2, "", refusal]);
     assert.equal(f.head(), f.baseSha);
   });
 
-  test("outside sandbox nothing to land keeps worktree and branch", () => {
+  test("empty WO outside the plan records nothing", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
+    const before = f.closeAtTip(1);
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const [code, out] = await f.flow("land", "WO-1");
 
-    const kept = "nothing to land for WO-1 · kept flow/WO-1 (outside sandbox)\n";
-    assert.deepEqual(result, [0, kept, ""]);
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", "nothing (nothing)")]);
+    const landed = landedEntry(2, "WO-1", "DONE-1", "nothing (nothing) · tasks none");
+    assert.equal(f.readBook(), before + landed);
     assert.equal(isDirectory(f.worktree("WO-1")), true);
     assert.equal(f.flowBranches(), "flow/WO-1");
   });
 
-  test("plain land after outside sandbox land cleans", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-    f.flow("land", "WO-1", OUTSIDE_SANDBOX);
-
-    const result = f.flow("land", "WO-1");
-
-    assert.deepEqual(result, [0, "nothing to land for WO-1 · cleaned\n", ""]);
-    assert.equal(existsSync(f.worktree("WO-1")), false);
-    assert.equal(f.flowBranches(), "");
-  });
-
-  test("outside sandbox keeps deps links", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-
-    f.flow("land", "WO-1", OUTSIDE_SANDBOX);
-
-    assert.equal(isSymlink(join(f.worktree("WO-1"), ".venv")), true);
-  });
-
-  test("outside sandbox keeps refusals", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    for (const step of [0, 1]) {
-      commitFile(f.worktree("WO-1"), `app/step${step}.py`, "ON = 1\n", `feat: ${step}`);
-    }
-
-    const unsquashed = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
-
-    assert.deepEqual(unsquashed, [1, "squash → owner: flow/WO-1 has 2 commits\n", ""]);
-    assert.equal(f.head(), f.baseSha);
-
-    git(f.root, "checkout", "--quiet", "-b", "other");
-
-    const offBranch = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
-
-    const offRefusal = `error: main tree is on other, flow branch is ${FLOW_BRANCH}\n`;
-    assert.deepEqual(offBranch, [2, "", offRefusal]);
-    assert.equal(f.head(), f.baseSha);
-
-    git(f.root, "checkout", "--quiet", "-B", "main", f.baseSha);
-    f.writeBook(bookHeader("main"));
-
-    const shared = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
-
-    assert.deepEqual(shared, [2, "", "error: flow branch main is shared; land refuses\n"]);
-    assert.equal(git(f.root, "rev-list", "--count", "main"), "1");
-  });
-
-  test("outside sandbox conflict aborts cleanly", () => {
-    const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
-    f.flow("open", "WO-2");
-    commitFile(f.worktree("WO-1"), "app/models.py", "VALUE = 2\n", "feat(app): two");
-    commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 3\n", "feat(app): three");
-    f.flow("land", "WO-1");
-    const landed = f.head();
-
-    const result = f.flow("land", "WO-2", OUTSIDE_SANDBOX);
-
-    const conflict = `conflict → owner: integrate flow/WO-2 onto ${FLOW_BRANCH}\n`;
-    assert.deepEqual(result, [1, conflict, ""]);
-    assert.deepEqual([f.head(), f.trackedChanges()], [landed, ""]);
-  });
-
-  test("outside sandbox refuses a repository planted in the book dir", () => {
+  test("outside sandbox refuses a repository planted in the book dir", async () => {
     const f = new GitFlowFixture();
     const bookDir = dirname(f.bookPath);
-    f.plantRepositoryHoldingWorkOrder(bookDir);
+    f.recordClosed(new Map([[1, f.plantRepositoryHoldingWorkOrder(bookDir)]]));
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     const nested = `error: book is in a nested repository: ${realpathSync(bookDir)}\n`;
     assert.deepEqual(result, [2, "", nested]);
     assert.equal(existsSync(f.marker), false);
 
-    f.flow("land", "WO-1");
+    await f.flow("land", "WO-1", IN_SESSION);
 
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox refuses a book symlinked into a planted repository", () => {
+  test("outside sandbox refuses a book symlinked into a planted repository", async () => {
     const f = new GitFlowFixture();
     const planted = join(dirname(f.root), "planted");
-    f.plantRepositoryHoldingWorkOrder(planted);
-    writeFileSync(join(planted, "book.md"), BOOK_HEADER);
+    const plantedBook = join(planted, "book.md");
+    const closed = f.recordClosed(new Map([[1, f.plantRepositoryHoldingWorkOrder(planted)]]));
+    writeFileSync(plantedBook, closed);
     unlinkSync(f.bookPath);
-    symlinkSync(join(planted, "book.md"), f.bookPath);
+    symlinkSync(plantedBook, f.bookPath);
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     assert.deepEqual(result, [2, "", f.bookNotInRepositoryOf(f.root)]);
     assert.equal(existsSync(f.marker), false);
 
-    f.flow("land", "WO-1");
+    await runFlow(["land", plantedBook, "WO-1", IN_SESSION], f.root);
 
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox refuses a book outside the current directory repository", () => {
+  test("land refuses a book that is a symlink", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const closed = f.closeAtTip(1);
+    const target = join(dirname(f.bookPath), "target.md");
+    writeFileSync(target, closed);
+    unlinkSync(f.bookPath);
+    symlinkSync(target, f.bookPath);
+
+    for (const site of [[], [IN_SESSION]]) {
+      const result = await f.flow("land", "WO-1", ...site);
+
+      const swapped = `error: book swapped during append: ${f.bookPath}\n`;
+      assert.deepEqual(result, [2, "", swapped], site.join());
+      assert.deepEqual([f.head(), readFileSync(target, "utf8")], [f.baseSha, closed], site.join());
+    }
+  });
+
+  test("outside sandbox refuses a book outside the current directory repository", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.closeAtTip(1);
     const elsewhere = join(dirname(f.root), "elsewhere");
     mkdirSync(elsewhere);
     initRepository(elsewhere);
 
-    const result = f.flowIn(elsewhere, "land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flowIn(elsewhere, "land", "WO-1");
 
     assert.deepEqual(result, [2, "", f.bookNotInRepositoryOf(elsewhere)]);
     assert.equal(f.head(), f.baseSha);
   });
 
-  test("book outside repo refuses a sibling prefix", () => {
+  test("book outside repo refuses a sibling prefix", async () => {
     const f = new GitFlowFixture();
     const siblingFlowDir = join(`${f.root}-x`, ".agent-docs", "f");
     mkdirSync(siblingFlowDir, { recursive: true });
     f.bookPath = join(siblingFlowDir, "book.md");
     f.writeBook(BOOK_HEADER);
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     assert.deepEqual(result, [2, "", f.bookNotInRepositoryOf(f.root)]);
   });
 
-  test("outside sandbox refuses a linked checkout with a rewritten commondir", () => {
+  test("outside sandbox refuses a linked checkout with a rewritten commondir", async () => {
     const f = new GitFlowFixture();
     const project = f.linkedProject();
-    f.flowIn(project, "open", "WO-1");
+    await f.flowIn(project, "open", "WO-1");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.closeAtTip(1);
     f.pointCommondirAtAMonitoredCopy(basename(project));
     const before = git(project, "rev-parse", "HEAD");
 
-    const result = f.flowIn(project, "land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flowIn(project, "land", "WO-1");
 
     assert.deepEqual(result, [2, "", f.notAMainCheckout(project)]);
     assert.equal(existsSync(f.marker), false);
     assert.equal(git(project, "rev-parse", "HEAD"), before);
 
-    f.flowIn(project, "land", "WO-1");
+    await f.flowIn(project, "land", "WO-1", IN_SESSION);
 
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox refuses a symlinked git directory", () => {
+  test("outside sandbox refuses a symlinked git directory", async () => {
     const f = new GitFlowFixture();
     const realGitDir = join(dirname(f.root), "real.git");
     renameSync(join(f.root, ".git"), realGitDir);
     symlinkSync(realGitDir, join(f.root, ".git"));
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     assert.deepEqual(result, [2, "", f.notAMainCheckout(f.root)]);
   });
 
-  test("outside sandbox refuses a config include from the checkout", () => {
+  test("outside sandbox refuses a config include from the checkout", async () => {
     const f = new GitFlowFixture();
-    f.flow("open", "WO-1");
+    await f.flow("open", "WO-1");
     commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.closeAtTip(1);
     git(f.root, "config", "include.path", "../.gitconfig");
     writeFileSync(join(f.root, ".gitconfig"), `[core]\n\tfsmonitor = ${f.writeMonitor()}\n`);
     const before = f.stateReadWithoutMonitor();
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     const included = join(realpathSync(f.root), ".gitconfig");
     assert.deepEqual(result, [2, "", f.writableInclude(included)]);
     assert.equal(existsSync(f.marker), false);
     assert.deepEqual(f.stateReadWithoutMonitor(), before);
 
-    f.flow("land", "WO-1");
+    await f.flow("land", "WO-1", IN_SESSION);
 
     assert.equal(existsSync(f.marker), true);
   });
 
-  test("outside sandbox refuses each include form agents can write", () => {
+  test("outside sandbox refuses each include form agents can write", async () => {
     const f = new GitFlowFixture();
     const base = dirname(f.root);
     const checkout = realpathSync(f.root);
@@ -1418,11 +1754,11 @@ describe("GitFlowTest", () => {
       ["path through the checkout", "include.path", "a/../../x", join(checkout, "x")],
       ["home-relative target", "include.path", "~/work.cfg", join(home, "work.cfg")],
     ];
-    withEnv({ HOME: home }, () => {
+    await withEnv({ HOME: home }, async () => {
       for (const [name, key, value, target] of cases) {
         git(f.root, "config", key, value);
 
-        const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+        const result = await f.flow("land", "WO-1");
 
         git(f.root, "config", "--unset", key);
         assert.deepEqual(result, [2, "", f.writableInclude(target)], name);
@@ -1430,40 +1766,40 @@ describe("GitFlowTest", () => {
     });
   });
 
-  test("outside sandbox refuses a global config include into the checkout", () => {
+  test("outside sandbox refuses a global config include into the checkout", async () => {
     const f = new GitFlowFixture();
     const globalConfig = join(dirname(f.root), "global.cfg");
     writeFileSync(globalConfig, `[include]\n\tpath = ${basename(f.root)}/shared.cfg\n`);
 
-    const result = withEnv({ GIT_CONFIG_GLOBAL: globalConfig }, () =>
-      f.flow("land", "WO-1", OUTSIDE_SANDBOX),
-    );
+    const result = await withEnv({ GIT_CONFIG_GLOBAL: globalConfig }, () => f.flow("land", "WO-1"));
 
     assert.deepEqual(result, [2, "", f.writableInclude(join(f.root, "shared.cfg"))]);
   });
 
-  test("outside sandbox refuses a recased checkout include", (t) => {
+  test("outside sandbox refuses a recased checkout include", async (t) => {
     const f = new GitFlowFixture();
     const recased = f.plantedInclude().replace("/private/", "/Private/");
 
-    f.assertRefusesTheCheckoutIncludeSpelled(t, recased);
+    await f.assertRefusesTheCheckoutIncludeSpelled(t, recased);
   });
 
-  test("outside sandbox refuses a checkout include through the data volume", (t) => {
+  test("outside sandbox refuses a checkout include through the data volume", async (t) => {
     const f = new GitFlowFixture();
 
-    f.assertRefusesTheCheckoutIncludeSpelled(t, `${DATA_VOLUME}${f.plantedInclude()}`);
+    await f.assertRefusesTheCheckoutIncludeSpelled(t, `${DATA_VOLUME}${f.plantedInclude()}`);
   });
 
-  test("outside sandbox refuses a decomposed checkout include", (t) => {
+  test("outside sandbox refuses a decomposed checkout include", async (t) => {
     const f = new GitFlowFixture();
     f.moveCheckoutInto(join(dirname(f.root), COMPOSED_NAME));
     const decomposed = f.plantedInclude().replace(COMPOSED_NAME, DECOMPOSED_NAME);
 
-    withEnv({ TMPDIR: f.temp }, () => f.assertRefusesTheCheckoutIncludeSpelled(t, decomposed));
+    await withEnv({ TMPDIR: f.temp }, () =>
+      f.assertRefusesTheCheckoutIncludeSpelled(t, decomposed),
+    );
   });
 
-  test("outside sandbox refuses an include it cannot inspect", () => {
+  test("outside sandbox refuses an include it cannot inspect", async () => {
     const f = new GitFlowFixture();
     const locked = join(dirname(f.root), "locked");
     mkdirSync(locked);
@@ -1471,7 +1807,7 @@ describe("GitFlowTest", () => {
     git(f.root, "config", "includeIf.onbranch:never.path", target);
     chmodSync(locked, 0);
     try {
-      const result = withEnv({ TMPDIR: f.temp }, () => f.flow("land", "WO-1", OUTSIDE_SANDBOX));
+      const result = await withEnv({ TMPDIR: f.temp }, () => f.flow("land", "WO-1"));
 
       const refusal = `error: cannot check git config include ${target}: permission denied\n`;
       assert.deepEqual(result, [2, "", refusal]);
@@ -1480,26 +1816,43 @@ describe("GitFlowTest", () => {
     }
   });
 
-  test("outside sandbox refuses a config value that is not utf8", () => {
+  test("outside sandbox refuses a config value that is not utf8", async () => {
     const f = new GitFlowFixture();
     appendFileSync(
       join(f.root, ".git", "config"),
       Buffer.concat([Buffer.from("[flow]\n\tnote = caf"), Buffer.from([0xe9]), Buffer.from("\n")]),
     );
 
-    const result = f.flow("land", "WO-1", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-1");
 
     const refusal = "error: git config holds a value that is not valid UTF-8\n";
     assert.deepEqual(result, [2, "", refusal]);
   });
 
-  test("open rejects the outside sandbox flag", () => {
+  test("removed and misplaced flags are usage errors", async () => {
     const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const before = f.closeAtTip(1);
+    const draft = join(f.base, "draft.md");
+    writeFileSync(draft, waveDraft(f.worktree("WO-a")));
+    const usage = "usage: flow.ts {append,open,land,clean} BOOK [TARGET] [--in-session]";
+    const removed = `error: ${REMOVED_FLAG} was removed: run land without flags\n`;
+    const misplaced = `error: ${usage}: ${IN_SESSION} applies to land only\n`;
+    const cases: readonly [readonly string[], string][] = [
+      [["land", "WO-1", REMOVED_FLAG], removed],
+      [["land", "WO-1", IN_SESSION, REMOVED_FLAG], removed],
+      [["append", draft, IN_SESSION], misplaced],
+      [["open", "WO-2", IN_SESSION], misplaced],
+      [["clean", IN_SESSION], misplaced],
+    ];
+    for (const [argv, refusal] of cases) {
+      const result = await f.flow(argv[0] ?? "", ...argv.slice(1));
 
-    const [code] = f.flow("open", "WO-1", OUTSIDE_SANDBOX);
-
-    assert.equal(code, 2);
-    assert.equal(existsSync(f.worktree("WO-1")), false);
+      assert.deepEqual(result, [2, "", refusal], argv.join(" "));
+      assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before], argv.join(" "));
+      assert.deepEqual([f.flowBranches(), f.worktreeCount()], ["flow/WO-1", 2], argv.join(" "));
+    }
   });
 });
 
@@ -1546,11 +1899,11 @@ class MultiRepoFixture {
     return sha;
   }
 
-  flow(command: string, ...args: string[]): FlowRun {
+  flow(command: string, ...args: string[]): Promise<FlowRun> {
     return runFlow([command, this.bookPath, ...args], this.workspace);
   }
 
-  append(draft: string): FlowRun {
+  append(draft: string): Promise<FlowRun> {
     const draftPath = join(this.base, "draft.md");
     writeFileSync(draftPath, draft);
     return this.flow("append", draftPath);
@@ -1569,7 +1922,7 @@ class MultiRepoFixture {
     return join(dirname(this.integration("x")), `cm-flow-${SLUG}-${workOrder}-wt`);
   }
 
-  openIn(repo: string | null): FlowRun {
+  openIn(repo: string | null): Promise<FlowRun> {
     const draft = waveDraft(this.worktree("WO-a"));
     if (repo === null) return this.append(draft);
     return this.append(
@@ -1577,18 +1930,52 @@ class MultiRepoFixture {
     );
   }
 
-  join(...names: string[]): void {
+  async join(...names: string[]): Promise<void> {
     for (const name of names) {
-      assert.equal(this.append(repoJoinDraft(name, this.baseSha(name)))[0], 0, name);
+      const [code] = await this.append(repoJoinDraft(name, this.baseSha(name)));
+      assert.equal(code, 0, name);
     }
+  }
+
+  async openWave(...repos: string[]): Promise<void> {
+    const orders = repos.map((repo, index) => {
+      const label = `WO-${String.fromCharCode("a".charCodeAt(0) + index)}`;
+      const entry =
+        `## ${label} · git-manager → engineer · Task ${index + 1}\n` +
+        `- Read: packets/task-${index + 1}.md\n` +
+        `- Do: impl · Project ${this.worktree(label)} · branch flow/${label} · repo ${repo}\n` +
+        "- Done when: Test line green\n";
+      return { label, entry };
+    });
+    const done =
+      "## DONE-a · git-manager · Baseline done\n" +
+      "- Closes: WO-1\n" +
+      "- Result: wave 1 open\n" +
+      "- Evidence: DEC-1\n" +
+      `- Next: ${orders.map(({ label }) => label).join(", ")}\n`;
+    const draft = [done, ...orders.map(({ entry }) => entry)].join("\n");
+    const [code, out] = await this.append(draft);
+    assert.equal(code, 0, out);
+  }
+
+  async finish(workOrder: string, evidence: string): Promise<string> {
+    const draft =
+      `## DONE-a · engineer · ${workOrder} done\n` +
+      `- Closes: ${workOrder}\n` +
+      "- Result: built\n" +
+      `- Evidence: ${evidence}\n` +
+      "- Next: none\n";
+    const [code] = await this.append(draft);
+    assert.equal(code, 0, workOrder);
+    return this.readBook();
   }
 }
 
 describe("MultiRepoFlowTest", () => {
-  test("join creates the ticket branch at the base and its integration worktree", () => {
+  test("join creates the ticket branch at the base and its integration worktree", async () => {
     const f = new MultiRepoFixture();
 
-    const result = f.append(repoJoinDraft("back-end", f.baseSha("back-end")));
+    const result = await f.append(repoJoinDraft("back-end", f.baseSha("back-end")));
 
     const integration = f.integration("back-end");
     assert.deepEqual(result, [0, "DEC-1\n", ""]);
@@ -1599,7 +1986,7 @@ describe("MultiRepoFlowTest", () => {
     assert.equal(git(f.repository("web"), "branch", "--list", FLOW_BRANCH), "");
   });
 
-  test("join refuses what would put the ticket branch on a wrong base", () => {
+  test("join refuses what would put the ticket branch on a wrong base", async () => {
     const f = new MultiRepoFixture();
     const web = f.repository("web");
     const backEnd = f.repository("back-end");
@@ -1621,7 +2008,7 @@ describe("MultiRepoFlowTest", () => {
     ];
     const before = f.readBook();
     for (const [name, repository, base, refusal] of cases) {
-      const result = f.append(repoJoinDraft(repository, base));
+      const result = await f.append(repoJoinDraft(repository, base));
 
       assert.deepEqual(result, [2, "", `error: ${refusal}\n`], name);
       assert.equal(f.readBook(), before, name);
@@ -1630,11 +2017,11 @@ describe("MultiRepoFlowTest", () => {
     assert.equal(existsSync(f.integration("back-end")), false);
   });
 
-  test("append opens a work order worktree from the repository it names", () => {
+  test("append opens a work order worktree from the repository it names", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end");
+    await f.join("back-end");
 
-    const result = f.openIn("back-end");
+    const result = await f.openIn("back-end");
 
     const worktree = f.worktree("WO-2");
     assert.deepEqual(result, [0, "DONE-1 WO-2\n", ""]);
@@ -1644,16 +2031,16 @@ describe("MultiRepoFlowTest", () => {
     assert.equal(common, realpathSync(join(f.repository("back-end"), ".git")));
   });
 
-  test("append refuses a work order whose repository has not joined", () => {
+  test("append refuses a work order whose repository has not joined", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end");
+    await f.join("back-end");
     const before = f.readBook();
     const cases: readonly [string, string | null, string][] = [
       ["no repo", null, "WO-2 names no repo"],
       ["repo not joined", "web", "WO-2 names repo web, which has not joined the flow"],
     ];
     for (const [name, repo, refusal] of cases) {
-      const result = f.openIn(repo);
+      const result = await f.openIn(repo);
 
       assert.deepEqual(result, [2, "", `error: ${refusal}\n`], name);
       assert.equal(f.readBook(), before, name);
@@ -1661,46 +2048,65 @@ describe("MultiRepoFlowTest", () => {
     }
   });
 
-  test("land lands on the ticket branch and leaves the checkout alone", () => {
+  test("in-session land lands each repo on its own branch", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end");
-    f.openIn("back-end");
-    const landed = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
-
-    const result = f.flow("land", "WO-2");
-
+    await f.join("back-end", "web");
+    await f.openWave("back-end", "web");
     const backEnd = f.repository("back-end");
-    assert.deepEqual(result, [0, `landed WO-2 ${landed} (ff) · cleaned · repo back-end\n`, ""]);
-    assert.equal(git(backEnd, "rev-parse", "--short", FLOW_BRANCH), landed);
+    const web = f.repository("web");
+    const exported = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
+    const shown = commitFile(f.worktree("WO-3"), "app/page.py", "ON = 1\n", "feat: page");
+    await f.finish("WO-2", exported);
+    const before = await f.finish("WO-3", shown);
+
+    const first = await f.flow("land", "WO-2", IN_SESSION);
+    const second = await f.flow("land", "WO-3", IN_SESSION);
+
+    const lines = [first, second].map(([code, out, err]) => [code, lockHoldMasked(out), err]);
+    assert.deepEqual(lines, [
+      [0, landedLine("WO-2", `${exported} (ff)`, "back-end"), ""],
+      [0, landedLine("WO-3", `${shown} (ff)`, "web"), ""],
+    ]);
+    assert.equal(git(backEnd, "rev-parse", "--short", FLOW_BRANCH), exported);
+    assert.equal(git(web, "rev-parse", "--short", FLOW_BRANCH), shown);
     assert.equal(git(backEnd, "rev-parse", "--abbrev-ref", "HEAD"), REPO_BASE_BRANCH);
     assert.equal(git(backEnd, "rev-parse", "--short", "HEAD"), f.baseSha("back-end"));
-    assert.equal(git(backEnd, "branch", "--list", "flow/*"), "");
+    const kept = git(backEnd, "for-each-ref", "--format=%(refname:short)", "refs/heads/flow");
+    assert.equal(kept, "flow/WO-2");
+    assert.equal(
+      f.readBook(),
+      before +
+        landedEntry(3, "WO-2", "DONE-2", `${exported} (ff) · tasks none`, IN_SESSION_WHY) +
+        landedEntry(4, "WO-3", "DONE-3", `${shown} (ff) · tasks none`, IN_SESSION_WHY),
+    );
   });
 
-  test("land conflict names the repository and lands nothing", () => {
+  test("land conflict names the repository and lands nothing", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end");
-    f.openIn("back-end");
-    commitFile(f.worktree("WO-2"), "app/core.py", "ON = 2\n", "feat: two");
+    await f.join("back-end");
+    await f.openIn("back-end");
+    const two = commitFile(f.worktree("WO-2"), "app/core.py", "ON = 2\n", "feat: two");
     const tip = commitFile(f.integration("back-end"), "app/core.py", "ON = 3\n", "feat: three");
+    const before = await f.finish("WO-2", two);
 
-    const result = f.flow("land", "WO-2");
+    const result = await f.flow("land", "WO-2", IN_SESSION);
 
     const conflict = `conflict → owner: integrate flow/WO-2 onto ${FLOW_BRANCH} · repo back-end\n`;
     assert.deepEqual(result, [1, conflict, ""]);
     const integration = f.integration("back-end");
     assert.equal(git(integration, "rev-parse", "--short", "HEAD"), tip);
     assert.equal(git(integration, "status", "--porcelain"), "");
+    assert.equal(f.readBook(), before);
   });
 
-  test("clean works per repository and keeps every ticket branch", () => {
+  test("clean works per repository and keeps every ticket branch", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end", "web");
-    f.openIn("web");
+    await f.join("back-end", "web");
+    await f.openIn("web");
     commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
     writeFileSync(join(f.integration("back-end"), "draft.py"), "DRAFT = 1\n");
 
-    const result = f.flow("clean");
+    const result = await f.flow("clean");
 
     const cleaned =
       "kept flow/WO-2 (unlanded commits: 1)\n" +
@@ -1713,49 +2119,52 @@ describe("MultiRepoFlowTest", () => {
     }
   });
 
-  test("open links only the deps of the work order repository", () => {
+  test("open links only the deps of the work order repository", async () => {
     const f = new MultiRepoFixture();
     for (const name of REPO_NAMES) mkdirSync(join(f.repository(name), ".venv"));
     writeFileSync(
       f.bookPath,
       `${PER_REPO_HEADER}\n${depsDecision(1, "back-end/.venv, web/.venv")}\n\n${BASELINE_WORK_ORDER}\n`,
     );
-    f.join("back-end");
+    await f.join("back-end");
 
-    f.openIn("back-end");
+    await f.openIn("back-end");
 
     const link = join(f.worktree("WO-2"), ".venv");
     assert.equal(realpathSync(link), realpathSync(join(f.repository("back-end"), ".venv")));
   });
 
-  test("join reuses a ticket branch checked out in the repository and lands there", () => {
+  test("join reuses a ticket branch checked out in the repository and lands there", async () => {
     const f = new MultiRepoFixture();
     const backEnd = f.repository("back-end");
     git(backEnd, "switch", "--quiet", "-c", FLOW_BRANCH);
-    f.join("back-end");
-    f.openIn("back-end");
+    await f.join("back-end");
+    await f.openIn("back-end");
     const landed = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
+    await f.finish("WO-2", landed);
 
-    const result = f.flow("land", "WO-2");
+    const [code, out] = await f.flow("land", "WO-2", IN_SESSION);
 
-    assert.deepEqual(result, [0, `landed WO-2 ${landed} (ff) · cleaned · repo back-end\n`, ""]);
+    const line = landedLine("WO-2", `${landed} (ff)`, "back-end");
+    assert.deepEqual([code, lockHoldMasked(out)], [0, line]);
     assert.equal(git(backEnd, "rev-parse", "--short", "HEAD"), landed);
     assert.equal(existsSync(f.integration("back-end")), false);
   });
 
-  test("outside sandbox land refuses a per repo book", () => {
+  test("per-repo bare land names no flag", async () => {
     const f = new MultiRepoFixture();
-    f.join("back-end");
-    f.openIn("back-end");
-    commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
+    await f.join("back-end");
+    await f.openIn("back-end");
+    const sha = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
+    const before = await f.finish("WO-2", sha);
 
-    const result = f.flow("land", "WO-2", OUTSIDE_SANDBOX);
+    const result = await f.flow("land", "WO-2");
 
-    const refusal =
-      "error: a per-repo book lands inside the sandbox: run land without --outside-sandbox\n";
+    const refusal = "error: a per-repo book lands from the git-manager session\n";
     assert.deepEqual(result, [2, "", refusal]);
     const integration = f.integration("back-end");
     assert.equal(git(integration, "rev-parse", "--short", "HEAD"), f.baseSha("back-end"));
+    assert.equal(f.readBook(), before);
   });
 });
 
@@ -1788,28 +2197,29 @@ function openWaveThroughNode(f: GitFlowFixture): void {
 }
 
 describe("end to end", () => {
-  test("end to end", () => {
+  test("end to end", async () => {
     const f = new GitFlowFixture();
     openWaveThroughNode(f);
     const sha = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat(export): add");
-    const finished = writeDraft(f, "finished.md", finishedTaskDraft(2));
+    const finished = writeDraft(f, "finished.md", finishedTaskDraft(2, sha));
 
     const appended = nodeFlow(f, "append", f.bookPath, finished);
-    const landed = nodeFlow(f, "land", f.bookPath, "WO-2");
+    const [code, out, err] = nodeFlow(f, "land", f.bookPath, "WO-2");
 
     assert.deepEqual(appended, [0, "DONE-2 WO-3\n", ""]);
-    assert.deepEqual(landed, [0, `landed WO-2 ${sha} (ff) · cleaned\n`, ""]);
+    assert.deepEqual([code, lockHoldMasked(out), err], [0, landedLine("WO-2", `${sha} (ff)`), ""]);
     assert.equal(f.head(), sha);
     const [nextCode, nextOut] = nodeBook(f, "next", f.bookPath);
     assert.deepEqual([nextCode, nextOut.split(" ")[0]], [0, "WO-3"]);
     assert.deepEqual(nodeBook(f, "check", f.bookPath), [0, "ok\n", ""]);
   });
 
-  test("end to end conflict leg", () => {
+  test("end to end conflict leg", async () => {
     const f = new GitFlowFixture();
     openWaveThroughNode(f);
-    commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 2\n", "feat(app): two");
+    const two = commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 2\n", "feat(app): two");
     const tip = commitFile(f.root, "app/models.py", "VALUE = 3\n", "feat(app): three");
+    nodeFlow(f, "append", f.bookPath, writeDraft(f, "finished.md", finishedTaskDraft(2, two)));
 
     const result = nodeFlow(f, "land", f.bookPath, "WO-2");
 
@@ -1820,11 +2230,12 @@ describe("end to end", () => {
 });
 
 describe("cli", () => {
-  test("exit codes", () => {
+  test("exit codes", async () => {
     const f = new GitFlowFixture();
     openWaveThroughNode(f);
-    commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 2\n", "feat(app): two");
+    const two = commitFile(f.worktree("WO-2"), "app/models.py", "VALUE = 2\n", "feat(app): two");
     commitFile(f.root, "app/models.py", "VALUE = 3\n", "feat(app): three");
+    nodeFlow(f, "append", f.bookPath, writeDraft(f, "finished.md", finishedTaskDraft(2, two)));
     const cases: readonly [string, readonly string[], number][] = [
       ["land conflict", ["land", f.bookPath, "WO-2"], 1],
       ["unknown command", ["merge", f.bookPath, "WO-2"], 2],
@@ -1839,7 +2250,7 @@ describe("cli", () => {
     }
   });
 
-  test("git output over the buffer exits 2", () => {
+  test("git output over the buffer exits 2", async () => {
     const f = new GitFlowFixture();
     const floodBin = join(f.base, "flood-bin");
     mkdirSync(floodBin);
@@ -1849,7 +2260,9 @@ describe("cli", () => {
     );
     chmodSync(join(floodBin, "git"), 0o755);
 
-    const flooded = withEnv({ PATH: `${floodBin}:/usr/bin:/bin` }, () => f.flow("open", "WO-1"));
+    const flooded = await withEnv({ PATH: `${floodBin}:/usr/bin:/bin` }, () =>
+      f.flow("open", "WO-1"),
+    );
 
     const refusal = "error: git rev-parse --show-toplevel: output over 64 MiB\n";
     assert.deepEqual(flooded, [2, "", refusal]);

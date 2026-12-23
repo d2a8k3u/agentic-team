@@ -15,14 +15,18 @@ import { getSystemErrorMessage, type ParseArgsOptionsConfig, parseArgs } from "n
 import {
   AGENT_DOCS,
   type BookHeader,
+  checkBook,
   checkedAddition,
   DEFAULT_WORKTREES,
   type Entry,
   EXIT_OK,
   EXIT_USAGE,
+  type LandMode,
+  NOTHING_LANDED,
   numberDraft,
   parseBook,
   parseHeader,
+  type Rules,
   reservedAuthorProblems,
   scratchName,
   UsageError,
@@ -31,10 +35,12 @@ import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from
 import { BookSwapped, loadRules, stampOf, standingStopLines, withBookFile } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
+  closureOf,
   commitIdOf,
   configIncludes,
   depsLinks,
   EXIT_OWNER_ACTION,
+  evidenceTipProblem,
   type Flow,
   FlowError,
   fileIdentity,
@@ -43,27 +49,51 @@ import {
   homeExpanded,
   includeTarget,
   integrationName,
-  KEPT_CHERRY_PICKED,
-  KEPT_OUTSIDE_SANDBOX,
   type LandSite,
   landVerdict,
   namedProject,
   openedWorkOrders,
+  ownsPlanTask,
+  plannedTasks,
+  planOfRecordName,
   type RepoJoin,
   reachesWritableRoot,
   repoJoin,
   repoLinks,
   routeOf,
   SHARED_BRANCHES,
+  squashProblem,
   type Workspace,
   workOrderId,
   worktreeOf,
 } from "./flow_core.ts";
 import { contained, isSystemError, isWithin, resolvePath } from "./paths.ts";
+import { type Plan, parsePlan } from "./plan_core.ts";
+import { landedDraft } from "./route_core.ts";
 import { decodeUtf8 } from "./text.ts";
 
 export const GIT_TIMEOUT_MS = 20_000;
+export const TEST_RUN_LIMIT_MS = 420_000;
+export const APPEND_DEADLINE_MS = 540_000;
+export const LOCKED_RESERVE_MS = 90_000;
+export const MAX_OPENED_PER_APPEND = 5;
 
+export interface LandLimits {
+  readonly testRunLimitMs: number;
+  readonly appendDeadlineMs: number;
+  readonly maxOpened: number;
+}
+
+export type LandOutcome =
+  | { readonly kind: "landed"; readonly mode: LandMode; readonly shas: readonly string[] }
+  | { readonly kind: "conflict"; readonly reason: string };
+
+const DEFAULT_LAND_LIMITS: LandLimits = {
+  testRunLimitMs: TEST_RUN_LIMIT_MS,
+  appendDeadlineMs: APPEND_DEADLINE_MS,
+  maxOpened: MAX_OPENED_PER_APPEND,
+};
+const NO_DEADLINE = Number.POSITIVE_INFINITY;
 const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const HOOKS_DISABLED: readonly string[] = ["-c", "core.hooksPath=/dev/null"];
 const LFS_SMUDGE_SKIPPED: GitEnv = { GIT_LFS_SKIP_SMUDGE: "1" };
@@ -73,11 +103,17 @@ const IGNORE_EVERYTHING = "*\n";
 const SHARED_TEMP_DIR = "/tmp";
 const ABSENT_PATH_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
 const COMMANDS: ReadonlySet<string> = new Set(["append", "open", "land", "clean"]);
-const USAGE = "usage: flow.ts {append,open,land,clean} BOOK [TARGET] [--outside-sandbox]";
+const USAGE = "usage: flow.ts {append,open,land,clean} BOOK [TARGET] [--in-session]";
 const OPTIONS = {
-  "outside-sandbox": { type: "boolean" },
+  "in-session": { type: "boolean" },
 } as const satisfies ParseArgsOptionsConfig;
+const REMOVED_FLAG = "--outside-sandbox";
 const PARSE_ARGS_ERROR_PREFIX = "ERR_PARSE_ARGS_";
+const EQUIVALENT_COMMIT_MARK = "=";
+const UNTESTED_WHY: Readonly<Record<LandSite, string>> = {
+  "outside-sandbox": "outside sandbox, tests none",
+  session: "in session, tests none",
+};
 
 type Command = "append" | "open" | "land" | "clean";
 type GitEnv = Readonly<Record<string, string>>;
@@ -92,11 +128,12 @@ interface Git {
   readonly cwd: string;
   run(...args: string[]): GitResult;
   output(...args: string[]): string;
+  recover(...args: string[]): string;
 }
 
 class GitTimeout extends FlowError {
-  constructor(args: readonly string[], timeoutMs: number) {
-    super(`git ${args.join(" ")}: timed out after ${timeoutMs} ms`);
+  constructor(args: readonly string[], reason: string) {
+    super(`git ${args.join(" ")}: ${reason}`);
     this.name = "GitTimeout";
   }
 }
@@ -108,7 +145,9 @@ class GitOutputNotUtf8 extends Error {
   }
 }
 
-function runGit(cwd: string, args: readonly string[], timeoutMs: number, env: GitEnv): GitResult {
+function runGit(cwd: string, args: readonly string[], deadlineAt: number, env: GitEnv): GitResult {
+  const timeoutMs = Math.floor(Math.min(GIT_TIMEOUT_MS, deadlineAt - performance.now()));
+  if (timeoutMs <= 0) throw new GitTimeout(args, "deadline reached before the call");
   const { error, status, stdout, stderr } = spawnSync("git", ["-C", cwd, ...args], {
     env: { ...process.env, ...env },
     shell: false,
@@ -118,7 +157,7 @@ function runGit(cwd: string, args: readonly string[], timeoutMs: number, env: Gi
   });
   if (error !== undefined) {
     const code = isSystemError(error) ? error.code : undefined;
-    if (code === "ETIMEDOUT") throw new GitTimeout(args, timeoutMs);
+    if (code === "ETIMEDOUT") throw new GitTimeout(args, `timed out after ${timeoutMs} ms`);
     if (code === "ENOBUFS") throw new FlowError(`git ${args.join(" ")}: output over 64 MiB`);
     if (code === "ENOENT") throw new FlowError("git not found");
     throw error;
@@ -142,20 +181,24 @@ function outputOf(result: GitResult, args: readonly string[]): string {
 function gitAt(
   cwd: string,
   config: readonly string[] = [],
-  timeoutMs: number = GIT_TIMEOUT_MS,
+  deadlineAt: number = NO_DEADLINE,
   env: GitEnv = {},
 ): Git {
+  const outputBy = (args: readonly string[], limitAt: number): string =>
+    outputOf(runGit(cwd, [...config, ...args], limitAt, env), [...config, ...args]);
   return {
     cwd,
-    run: (...args) => runGit(cwd, [...config, ...args], timeoutMs, env),
-    output: (...args) =>
-      outputOf(runGit(cwd, [...config, ...args], timeoutMs, env), [...config, ...args]),
+    run: (...args) => runGit(cwd, [...config, ...args], deadlineAt, env),
+    output: (...args) => outputBy(args, deadlineAt),
+    recover: (...args) => outputBy(args, NO_DEADLINE),
   };
 }
 
-function landGit(root: string, site: LandSite, timeoutMs: number = GIT_TIMEOUT_MS): Git {
-  if (site === "outside-sandbox") return gitAt(root, HOOKS_DISABLED, timeoutMs, LFS_SMUDGE_SKIPPED);
-  return gitAt(root, [], timeoutMs);
+function landGit(root: string, site: LandSite, deadlineAt: number = NO_DEADLINE): Git {
+  if (site === "outside-sandbox") {
+    return gitAt(root, HOOKS_DISABLED, deadlineAt, LFS_SMUDGE_SKIPPED);
+  }
+  return gitAt(root, [], deadlineAt);
 }
 
 function isSymlink(path: string): boolean {
@@ -174,9 +217,13 @@ function refuseSymlinkedWorktree(worktree: string): void {
   if (isSymlink(worktree)) throw new FlowError(`worktree path ${worktree} is a symlink`);
 }
 
-function worktreeBranches(root: string): ReadonlyMap<string, string> {
+function worktreeBranches(
+  root: string,
+  deadlineAt: number = NO_DEADLINE,
+): ReadonlyMap<string, string> {
   const branches = new Map<string, string>();
-  for (const block of gitAt(root).output("worktree", "list", "--porcelain").split("\n\n")) {
+  const listing = gitAt(root, [], deadlineAt).output("worktree", "list", "--porcelain");
+  for (const block of listing.split("\n\n")) {
     const fields = new Map(
       block.split("\n").map((line) => {
         const space = line.indexOf(" ");
@@ -248,19 +295,28 @@ function joinStart(repository: string, branch: string, join: RepoJoin): string |
   return base;
 }
 
-function branchCheckout(repository: string, branch: string): string | null {
-  for (const [path, ref] of worktreeBranches(repository)) {
+function branchCheckout(
+  repository: string,
+  branch: string,
+  deadlineAt: number = NO_DEADLINE,
+): string | null {
+  for (const [path, ref] of worktreeBranches(repository, deadlineAt)) {
     if (ref === `refs/heads/${branch}`) return path;
   }
   return null;
 }
 
-function ensureCheckout(repository: string, branch: string, integration: string): string {
-  const existing = branchCheckout(repository, branch);
+function ensureCheckout(
+  repository: string,
+  branch: string,
+  integration: string,
+  deadlineAt: number = NO_DEADLINE,
+): string {
+  const existing = branchCheckout(repository, branch, deadlineAt);
   if (existing !== null) return existing;
   refuseSymlinkedWorktree(integration);
   ignoreInMainCheckout(dirname(integration));
-  gitAt(repository).output("worktree", "add", "--quiet", integration, branch);
+  gitAt(repository, [], deadlineAt).output("worktree", "add", "--quiet", integration, branch);
   return integration;
 }
 
@@ -321,16 +377,8 @@ function removeWorktree(flow: Flow, worktree: string, links: readonly string[]):
   return gitAt(flow.root).run("worktree", "remove", worktree).status === 0;
 }
 
-function cleanUp(flow: Flow, branch: string, worktree: string, links: readonly string[]): string {
-  if (!removeWorktree(flow, worktree, links)) return `kept ${branch} (worktree not clean)`;
-  if (gitAt(flow.checkout).run("branch", "-d", branch).status !== 0) {
-    return `kept ${branch} (not merged)`;
-  }
-  return "cleaned";
-}
-
-function unlandedCommitCount(root: string, flowBranch: string, head: string): number {
-  const listing = gitAt(root).output("cherry", flowBranch, head);
+function unlandedCommitCount(git: Git, flowBranch: string, head: string): number {
+  const listing = git.output("cherry", flowBranch, head);
   return listing.split("\n").filter((line) => line.startsWith("+")).length;
 }
 
@@ -340,7 +388,7 @@ function cleanWorkOrder(flow: Flow, workOrder: string): string | null {
   refuseSymlinkedWorktree(worktree);
   if (!branchExists(flow.root, branch)) return null;
   const head = gitAt(flow.root).output("rev-parse", `refs/heads/${branch}`);
-  const unlanded = unlandedCommitCount(flow.root, flow.branch, head);
+  const unlanded = unlandedCommitCount(gitAt(flow.root), flow.branch, head);
   if (unlanded > 0) return `kept ${branch} (unlanded commits: ${unlanded})`;
   if (!removeWorktree(flow, worktree, linkPaths(flow, worktree))) {
     return `kept ${branch} (worktree not clean)`;
@@ -391,15 +439,20 @@ function changedPaths(git: Git, commit: string): readonly string[] {
   return git.output("diff-tree", "--no-commit-id", "--name-only", "-r", commit).split("\n");
 }
 
-function landedShas(git: Git, before: string): string {
-  const shas = git.output("rev-list", "--reverse", `${before}..HEAD`).split(/\s+/u);
-  return shas
-    .filter((sha) => sha !== "")
-    .map((sha) => git.output("rev-parse", "--short", sha))
-    .join(",");
+function listedCommits(git: Git, ...selection: string[]): readonly string[] {
+  return git
+    .output("rev-list", "--reverse", "--abbrev-commit", ...selection)
+    .split(/\s+/u)
+    .filter((line) => line !== "");
 }
 
-function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string): void {
+function equivalentShas(git: Git, flowRef: string, tip: string): readonly string[] {
+  return listedCommits(git, "--cherry-mark", "--left-only", `${flowRef}...${tip}`)
+    .filter((line) => line.startsWith(EQUIVALENT_COMMIT_MARK))
+    .map((line) => line.slice(EQUIVALENT_COMMIT_MARK.length));
+}
+
+function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string, tip: string): void {
   let raw: string;
   try {
     raw = git.output(
@@ -408,7 +461,7 @@ function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string): voi
       "--no-renames",
       "-z",
       "--ignore-submodules=none",
-      `${flowBranch}...${branch}`,
+      `${flowBranch}...${tip}`,
     );
   } catch (error) {
     if (error instanceof GitOutputNotUtf8) {
@@ -422,72 +475,223 @@ function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string): voi
   }
 }
 
-function settleWorktree(
-  flow: Flow,
-  branch: string,
-  worktree: string,
-  links: readonly string[],
-  site: LandSite,
-): string {
-  if (site === "outside-sandbox") return `kept ${branch} (${KEPT_OUTSIDE_SANDBOX})`;
-  return cleanUp(flow, branch, worktree, links);
+type TipStanding = "nothing" | "already" | "squash" | "unlanded";
+
+interface TipReading {
+  readonly commits: number;
+  readonly standing: TipStanding;
+}
+
+function readTip(git: Git, flowRef: string, tip: string): TipReading {
+  const commits = listedCommits(git, `${flowRef}..${tip}`).length;
+  if (commits === 0) return { commits, standing: "nothing" };
+  if (unlandedCommitCount(git, flowRef, tip) === 0) return { commits, standing: "already" };
+  const lastCommitPaths = commits > 1 ? changedPaths(git, tip) : [];
+  const squash = landVerdict(commits, lastCommitPaths) === "squash";
+  return { commits, standing: squash ? "squash" : "unlanded" };
 }
 
 function cherryPick(git: Git, range: string): boolean {
   try {
     return git.run("cherry-pick", range).status === 0;
   } catch (error) {
-    if (error instanceof GitTimeout) git.output("cherry-pick", "--abort");
+    if (error instanceof GitTimeout) git.recover("cherry-pick", "--abort");
     throw error;
   }
+}
+
+function integrate(git: Git, flowRef: string, tip: string): LandOutcome {
+  const { commits, standing } = readTip(git, flowRef, tip);
+  if (standing === "nothing") return { kind: "landed", mode: "nothing", shas: [] };
+  if (standing === "already") {
+    return { kind: "landed", mode: "already", shas: equivalentShas(git, flowRef, tip) };
+  }
+  if (standing === "squash") {
+    throw new FlowError(`${tip} is ${commits} commits ahead of ${flowRef}; squash`);
+  }
+  const before = git.output("rev-parse", "HEAD");
+  if (git.run("merge", "--ff-only", "--quiet", tip).status === 0) {
+    return { kind: "landed", mode: "ff", shas: listedCommits(git, `${before}..HEAD`) };
+  }
+  const range = `${flowRef}..${tip}`;
+  if (cherryPick(git, range)) {
+    return { kind: "landed", mode: "picked", shas: listedCommits(git, `${before}..HEAD`) };
+  }
+  git.recover("cherry-pick", "--abort");
+  return { kind: "conflict", reason: `cherry-pick ${range} did not apply` };
 }
 
 export function landWorkOrder(
   flow: Flow,
   workOrder: string,
-  worktree: string,
+  tip: string,
   site: LandSite,
-  gitTimeoutMs: number = GIT_TIMEOUT_MS,
-): readonly [number, string] {
+  deadlineAt: number,
+): LandOutcome {
   if (SHARED_BRANCHES.includes(flow.branch)) {
     throw new FlowError(`flow branch ${flow.branch} is shared; land refuses`);
   }
-  refuseSymlinkedWorktree(worktree);
-  const links = exists(worktree) ? linkPaths(flow, worktree) : [];
-  const branch = `flow/${workOrder}`;
-  if (flow.repo !== null) ensureCheckout(flow.root, flow.branch, flow.checkout);
-  const git = landGit(flow.checkout, site, gitTimeoutMs);
+  if (flow.repo !== null) ensureCheckout(flow.root, flow.branch, flow.checkout, deadlineAt);
+  const git = landGit(flow.checkout, site, deadlineAt);
   const current = git.output("rev-parse", "--abbrev-ref", "HEAD");
   if (current !== flow.branch) {
     throw new FlowError(`main tree is on ${current}, flow branch is ${flow.branch}`);
   }
-  const commits = git
-    .output("rev-list", `${flow.branch}..${branch}`)
-    .split(/\s+/u)
-    .filter((sha) => sha !== "");
-  const lastCommitPaths = commits.length > 0 ? changedPaths(git, branch) : [];
-  const verdict = landVerdict(commits.length, lastCommitPaths);
-  if (verdict === "squash") {
-    return [EXIT_OWNER_ACTION, `squash → owner: ${branch} has ${commits.length} commits`];
+  if (site === "outside-sandbox") {
+    refuseSubmoduleEntry(git, flow.branch, `flow/${workOrder}`, tip);
   }
-  if (verdict === "nothing") {
-    const settled = settleWorktree(flow, branch, worktree, links, site);
-    return [EXIT_OK, `nothing to land for ${workOrder} · ${settled}`];
+  return integrate(git, flow.branch, tip);
+}
+
+function planOfRecord(book: string, entries: readonly Entry[]): Plan | null {
+  const name = planOfRecordName(entries);
+  if (name === null) return null;
+  const path = contained(dirname(book), name);
+  if (path === null) throw new FlowError(`plan of record ${name} is outside the flow directory`);
+  let text: string;
+  try {
+    text = decodeUtf8(readFileSync(path), "keep");
+  } catch (error) {
+    if (isSystemError(error) && error.code === "ENOENT") {
+      throw new FlowError(`plan of record ${name} not found`);
+    }
+    throw error;
   }
-  if (site === "outside-sandbox") refuseSubmoduleEntry(git, flow.branch, branch);
-  const before = git.output("rev-parse", "HEAD");
-  if (git.run("merge", "--ff-only", "--quiet", branch).status === 0) {
-    const landed = landedShas(git, before);
-    const settled = settleWorktree(flow, branch, worktree, links, site);
-    return [EXIT_OK, `landed ${workOrder} ${landed} (ff) · ${settled}`];
+  const { plan, problems } = parsePlan(name, text);
+  if (plan === null) throw new FlowError(`plan of record ${problems.join("; ")}`);
+  return plan;
+}
+
+interface LandingTip extends TipReading {
+  readonly sha: string;
+}
+
+function landingTip(flow: Flow, workOrder: string, site: LandSite, deadlineAt: number): LandingTip {
+  const branch = `flow/${workOrder}`;
+  const git = landGit(flow.root, site, deadlineAt);
+  const found = git.run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`);
+  if (found.status !== 0) throw new FlowError(`${branch} is not a branch of ${flow.root}`);
+  const sha = found.stdout.toString("utf8").trim();
+  return { sha, ...readTip(git, flow.branch, sha) };
+}
+
+type Refusal = readonly [number, string];
+
+type Settlement =
+  | { readonly kind: "refused"; readonly refusal: Refusal }
+  | { readonly kind: "conflict" }
+  | { readonly kind: "landed"; readonly mode: LandMode; readonly shas: readonly string[] };
+
+interface LandRequest {
+  readonly book: string;
+  readonly workOrder: string;
+  readonly flow: Flow;
+  readonly tip: LandingTip;
+  readonly site: LandSite;
+  readonly now: Date;
+  readonly deadlineAt: number;
+}
+
+interface CheckedBook {
+  readonly text: string;
+  readonly entries: readonly Entry[];
+  readonly rules: Rules;
+}
+
+function unrecorded(kind: "open" | "recorded", workOrder: string): Refusal {
+  if (kind === "recorded") return [EXIT_OK, `already recorded ${workOrder}`];
+  return [EXIT_OWNER_ACTION, `${workOrder} is not closed by a DONE`];
+}
+
+function scriptAddition(book: CheckedBook, draft: string, now: Date): string {
+  const numbered = numberDraft(draft, book.entries, stampOf(now));
+  const { addition, problems } = checkedAddition(book.text, numbered.text, book.rules);
+  if (problems.length > 0) {
+    throw new RangeError(`script entry breaks the book rules: ${problems.join("; ")}`);
   }
-  if (cherryPick(git, `${flow.branch}..${branch}`)) {
-    const landed = landedShas(git, before);
-    const kept = site === "outside-sandbox" ? KEPT_OUTSIDE_SANDBOX : KEPT_CHERRY_PICKED;
-    return [EXIT_OK, `landed ${workOrder} ${landed} (picked) · kept ${branch} (${kept})`];
+  return addition;
+}
+
+function landUnderLock(
+  request: LandRequest,
+  text: string,
+): { readonly addition: string; readonly result: Settlement } {
+  const { book, workOrder, flow, tip, site } = request;
+  const unwritten = (result: Settlement) => ({ addition: "", result });
+  const refused = (exit: number, lines: readonly string[]) =>
+    unwritten({ kind: "refused", refusal: [exit, lines.join("\n")] });
+  const stopLines = standingStopLines(book, text);
+  if (stopLines.length > 0) return refused(EXIT_OWNER_ACTION, stopLines);
+  const rules = loadRules();
+  const bookProblems = checkBook(text, rules.roles, rules.matrix, null);
+  if (bookProblems.length > 0) return refused(EXIT_OWNER_ACTION, bookProblems);
+  const { entries } = parseBook(text);
+  const closure = closureOf(entries, workOrder);
+  if (closure.kind !== "closed") {
+    return unwritten({ kind: "refused", refusal: unrecorded(closure.kind, workOrder) });
   }
-  git.output("cherry-pick", "--abort");
-  return [EXIT_OWNER_ACTION, `conflict → owner: integrate ${branch} onto ${flow.branch}`];
+  const plan = planOfRecord(book, entries);
+  const planOwned = ownsPlanTask(closure.workOrder, plan);
+  const tipProblem =
+    evidenceTipProblem(closure.done, workOrder, tip.sha, tip.commits, planOwned) ??
+    (tip.standing === "squash" ? squashProblem(workOrder, tip.commits) : null);
+  if (tipProblem !== null) return refused(EXIT_OWNER_ACTION, [tipProblem]);
+  const outcome = landWorkOrder(flow, workOrder, tip.sha, site, request.deadlineAt);
+  if (outcome.kind === "conflict") return unwritten({ kind: "conflict" });
+  const draft = landedDraft({
+    record: {
+      workOrder,
+      shas: outcome.shas,
+      mode: outcome.mode,
+      tasks: plannedTasks(closure.workOrder, plan).map((task) => task.number),
+      tests: "none",
+    },
+    closedBy: closure.done.id,
+    why: UNTESTED_WHY[site],
+  });
+  return {
+    addition: scriptAddition({ text, entries, rules }, draft, request.now),
+    result: { kind: "landed", mode: outcome.mode, shas: outcome.shas },
+  };
+}
+
+function settledLine(
+  settlement: Settlement,
+  workOrder: string,
+  flow: Flow,
+  heldMs: number,
+): readonly [number, string] {
+  if (settlement.kind === "refused") return settlement.refusal;
+  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
+  if (settlement.kind === "conflict") {
+    const conflict = `conflict → owner: integrate flow/${workOrder} onto ${flow.branch}`;
+    return [EXIT_OWNER_ACTION, `${conflict}${repo}`];
+  }
+  const shas = settlement.shas.join(",") || NOTHING_LANDED;
+  const landed = `landed ${workOrder} ${shas} (${settlement.mode})`;
+  return [EXIT_OK, `${landed} · tests none · lock ${heldMs} ms${repo}`];
+}
+
+export async function settleWorkOrder(
+  book: string,
+  workOrder: string,
+  site: LandSite,
+  now: Date,
+  cwd: string,
+  limits: LandLimits = DEFAULT_LAND_LIMITS,
+): Promise<readonly [number, string]> {
+  const deadlineAt = performance.now() + limits.appendDeadlineMs;
+  const text = readExisting(book, "book");
+  const flow = flowFor(workspaceOf(text, book, site, cwd, deadlineAt), workOrder);
+  const closure = closureOf(parseBook(text).entries, workOrder);
+  if (closure.kind !== "closed") return unrecorded(closure.kind, workOrder);
+  const tip = landingTip(flow, workOrder, site, deadlineAt);
+  const request: LandRequest = { book, workOrder, flow, tip, site, now, deadlineAt };
+  const [settlement, lockedAt] = withBookLock(book, () => {
+    const lockedAt = performance.now();
+    return [withBookFile(book, (fresh) => landUnderLock(request, fresh)), lockedAt] as const;
+  });
+  return settledLine(settlement, workOrder, flow, Math.round(performance.now() - lockedAt));
 }
 
 function worktreeRootOf(root: string, worktrees: string): string {
@@ -578,14 +782,15 @@ function workspaceRoot(book: string): string {
   return dirname(docs);
 }
 
-function flowRoot(book: string, site: LandSite, cwd: string): string {
+function flowRoot(book: string, site: LandSite, cwd: string, deadlineAt: number): string {
   if (site === "session") {
-    return gitAt(dirname(resolvePath(book))).output("rev-parse", "--show-toplevel");
+    const bookDir = dirname(resolvePath(book));
+    return gitAt(bookDir, [], deadlineAt).output("rev-parse", "--show-toplevel");
   }
-  const root = landGit(cwd, site).output("rev-parse", "--show-toplevel");
+  const root = landGit(cwd, site, deadlineAt).output("rev-parse", "--show-toplevel");
   refuseBookOutsideRepository(root, book);
   refuseLinkedCheckout(root);
-  refuseAgentWritableConfigInclude(landGit(root, site));
+  refuseAgentWritableConfigInclude(landGit(root, site, deadlineAt));
   return root;
 }
 
@@ -608,11 +813,17 @@ function scratchOf(root: string, slug: string): string {
   return `${worktreeRootOf(root, DEFAULT_WORKTREES)}/${scratchName(slug)}`;
 }
 
-function workspaceOf(text: string, book: string, site: LandSite, cwd: string): Workspace {
+function workspaceOf(
+  text: string,
+  book: string,
+  site: LandSite,
+  cwd: string,
+  deadlineAt: number = NO_DEADLINE,
+): Workspace {
   const header = parseHeader(text);
   const { entries } = parseBook(text);
-  if (header.perRepo) return perRepoWorkspace(header, entries, book, site);
-  const root = flowRoot(book, site, cwd);
+  if (header.perRepo) return perRepoWorkspace(header, entries, book, site, deadlineAt);
+  const root = flowRoot(book, site, cwd, deadlineAt);
   const flow: Flow = {
     root,
     branch: header.branch,
@@ -636,11 +847,10 @@ function perRepoWorkspace(
   entries: readonly Entry[],
   book: string,
   site: LandSite,
+  deadlineAt: number,
 ): Workspace {
   if (site === "outside-sandbox") {
-    throw new FlowError(
-      "a per-repo book lands inside the sandbox: run land without --outside-sandbox",
-    );
+    throw new FlowError("a per-repo book lands from the git-manager session");
   }
   const workspace = workspaceRoot(book);
   const worktreeRoot = worktreeRootOf(workspace, header.worktrees);
@@ -664,7 +874,7 @@ function perRepoWorkspace(
       opened: [...workOrderRepos].flatMap(([workOrder, named]) =>
         named === repo ? [workOrder] : [],
       ),
-      checkout: branchCheckout(repository, header.branch) ?? integration,
+      checkout: branchCheckout(repository, header.branch, deadlineAt) ?? integration,
       repo,
     };
   });
@@ -740,6 +950,9 @@ function isCommand(value: string): value is Command {
 }
 
 function parseInvocation(argv: readonly string[]): Invocation {
+  if (argv.includes(REMOVED_FLAG)) {
+    throw new UsageError(`${REMOVED_FLAG} was removed: run land without flags`);
+  }
   let parsed: ReturnType<typeof parseAll>;
   try {
     parsed = parseAll(argv);
@@ -747,20 +960,20 @@ function parseInvocation(argv: readonly string[]): Invocation {
     if (!isParseArgsError(error)) throw error;
     throw new UsageError(`${USAGE}: ${error.message}`);
   }
-  const outsideSandbox = parsed.values["outside-sandbox"] ?? false;
+  const inSession = parsed.values["in-session"] ?? false;
   const [command = "", book, target, ...surplus] = parsed.positionals;
   if (!isCommand(command) || book === undefined || surplus.length > 0) {
     throw new UsageError(USAGE);
   }
-  if (outsideSandbox && command !== "land") {
-    throw new UsageError(`${USAGE}: --outside-sandbox applies to land only`);
+  if (inSession && command !== "land") {
+    throw new UsageError(`${USAGE}: --in-session applies to land only`);
   }
   if ((command === "clean") !== (target === undefined)) {
     throw new UsageError(
       `${USAGE}: open and land take a work order, append a draft file, clean takes none`,
     );
   }
-  const site = outsideSandbox ? "outside-sandbox" : "session";
+  const site = command === "land" && !inSession ? "outside-sandbox" : "session";
   return { command, book, target: target ?? null, site };
 }
 
@@ -788,7 +1001,7 @@ function isRefusal(error: unknown): error is Error {
   );
 }
 
-function run(invocation: Invocation, io: CliIo): number {
+async function run(invocation: Invocation, io: CliIo): Promise<number> {
   const { command, book, target, site } = invocation;
   const cwd = process.cwd();
   if (command === "clean") {
@@ -802,24 +1015,23 @@ function run(invocation: Invocation, io: CliIo): number {
     return code;
   }
   const workOrder = workOrderId(target);
-  const flow = flowFor(loadWorkspace(book, site, cwd), workOrder);
-  const worktree = worktreeOf(flow, workOrder);
   if (command === "open") {
-    io.out(openWorkOrder(flow, workOrder, worktree));
+    const flow = flowFor(loadWorkspace(book, site, cwd), workOrder);
+    io.out(openWorkOrder(flow, workOrder, worktreeOf(flow, workOrder)));
     return EXIT_OK;
   }
-  const [code, line] = landWorkOrder(flow, workOrder, worktree, site);
-  io.out(flow.repo === null ? line : `${line} · repo ${flow.repo}`);
+  const [code, line] = await settleWorkOrder(book, workOrder, site, io.now(), cwd);
+  io.out(line);
   return code;
 }
 
-export function main(argv: readonly string[], io: CliIo): number {
+export async function main(argv: readonly string[], io: CliIo): Promise<number> {
   if (wantsHelp(argv)) {
     io.out(USAGE);
     return EXIT_OK;
   }
   try {
-    return run(parseInvocation(argv), io);
+    return await run(parseInvocation(argv), io);
   } catch (error) {
     if (!isRefusal(error)) throw error;
     io.err(`error: ${error.message}`);

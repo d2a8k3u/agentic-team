@@ -3,20 +3,28 @@ import {
   DISPATCHER,
   type Entry,
   GIT_MANAGER,
+  landedRecordOf,
   namedProject,
+  resolvers,
+  tasksOf,
   WORKTREE_OPENERS,
   worktreeName,
 } from "./book_core.ts";
 import { isWithin } from "./paths.ts";
+import { type Plan, type PlanTask, planNameOf } from "./plan_core.ts";
 
 export { type NamedProject, namedProject } from "./book_core.ts";
 
 export const SHARED_BRANCHES: readonly string[] = ["main", "master", "dev", "develop", "staging"];
 export const EXIT_OWNER_ACTION = 1;
 export const GITLINK_MODE = "160000";
-export const KEPT_CHERRY_PICKED = "cherry-picked";
-export const KEPT_OUTSIDE_SANDBOX = "outside sandbox";
 
+const SHORT_COMMIT_ID_CHARS = 7;
+const SHA256_COMMIT_ID_CHARS = 64;
+const COMMIT_ID_TOKEN_PATTERN = new RegExp(
+  `\\b[0-9a-f]{${SHORT_COMMIT_ID_CHARS},${SHA256_COMMIT_ID_CHARS}}\\b`,
+  "gu",
+);
 const DEPS_DECIDERS: ReadonlySet<string> = new Set([DISPATCHER, GIT_MANAGER]);
 const REPO_JOINERS: ReadonlySet<string> = new Set([GIT_MANAGER]);
 const MIGRATION_DIR = "migrations";
@@ -35,6 +43,11 @@ const CURRENT_SEGMENT = ".";
 export type Verdict = "nothing" | "land" | "squash";
 
 export type LandSite = "session" | "outside-sandbox";
+
+export type Closure =
+  | { readonly kind: "open" }
+  | { readonly kind: "recorded" }
+  | { readonly kind: "closed"; readonly workOrder: Entry; readonly done: Entry };
 
 export class FlowError extends Error {
   constructor(message: string) {
@@ -95,6 +108,51 @@ export function landVerdict(commitCount: number, lastCommitPaths: readonly strin
   if (commitCount === 1) return "land";
   if (commitCount === LONE_MIGRATION_COMMIT_COUNT && onlyMigrations(lastCommitPaths)) return "land";
   return "squash";
+}
+
+export function squashProblem(workOrder: string, commitCount: number): string {
+  return `flow/${workOrder} has ${commitCount} commits; squash (protocol §Rules)`;
+}
+
+export function evidenceTipProblem(
+  done: Entry,
+  workOrder: string,
+  tip: string,
+  commits: number,
+  planOwned: boolean,
+): string | null {
+  const branch = `flow/${workOrder}`;
+  if (commits === 0) return planOwned ? `${branch} has no commits` : null;
+  const namesTip = done.fields
+    .filter((field) => field.key === "Evidence")
+    .flatMap((field) => field.value.match(COMMIT_ID_TOKEN_PATTERN) ?? [])
+    .some((token) => tip.startsWith(token));
+  if (namesTip) return null;
+  return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
+}
+
+export function closureOf(entries: readonly Entry[], workOrder: string): Closure {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const closed = byId.get(workOrder);
+  const closerId = resolvers(entries).get(workOrder);
+  const done = closerId === undefined ? undefined : byId.get(closerId);
+  if (closed?.kind !== "WO" || done?.kind !== "DONE") return { kind: "open" };
+  const recorded = entries.some((entry) => landedRecordOf(entry)?.workOrder === workOrder);
+  return recorded ? { kind: "recorded" } : { kind: "closed", workOrder: closed, done };
+}
+
+export function plannedTasks(workOrder: Entry, plan: Plan | null): readonly PlanTask[] {
+  const named = new Set(tasksOf(workOrder));
+  return (plan?.tasks ?? []).filter((task) => named.has(task.number));
+}
+
+export function ownsPlanTask(workOrder: Entry, plan: Plan | null): boolean {
+  return plannedTasks(workOrder, plan).some((task) => task.owner === workOrder.assignee);
+}
+
+export function planOfRecordName(entries: readonly Entry[]): string | null {
+  const baseline = entries.findLast((entry) => entry.kind === "DEC" && planNameOf(entry) !== null);
+  return baseline === undefined ? null : planNameOf(baseline);
 }
 
 function onlyMigrations(paths: readonly string[]): boolean {
