@@ -26,8 +26,11 @@ Consult: protocol §Consult.
 ## planner
 
 Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}.md` per task (templates `documents.md`). Owner = a role of this file. Open choice → Q per protocol §Questions, packet waits for the DEC; plan reaches the design gate with 0 open Qs of yours and no OPEN / TBD in any packet.
-- `## Waves`: tasks run in parallel worktrees. One wave = tasks with no dependency on each other, disjoint files (or disjoint hunks), no dependency change, ≤3.
-- Per task `QA:` — `own` (`Risk: high`, live runs) · `spot-check` (mechanical, 0 behaviour change; dispatcher checks) · `batch Bk` (2–3 related tasks, one QA after the last integrates).
+- Task line `Deps` = schedule: script opens a task once every dep landed, in parallel worktrees. No dep path between two tasks → disjoint files (or hunks), no dependency change; else add the dep.
+- `## Waves`: validated, not scheduled: every task in one wave, each dep in an earlier one, ≤3 per wave. `## Coverage` rows `| ids | Task a, Task b |`, every PRD FR / NFR id.
+- Per packet exactly one `- Test:` line (template `documents.md`): literal cmd from repo root, no `{`, exits 0 once the task is done; script runs it at landing.
+- DEC changing a plan task line or packet Test line → edit that line itself (amendment line = why; script never reads `> Amended by`). Test line changed → git-manager baseline DEC.
+- Per task `QA:` — `own` (`Risk: high`, live runs) · `spot-check` (mechanical, 0 behaviour change; no QA WO) · `batch Bk` (2–3 related tasks, one QA after all landed).
 - `Risk: high` security task → plan states evidence method: explicit negative tests per guard (order, exact match, header absent), never mutation of security code (auto mode blocks it; no standing permission rules).
 - Per task `Model:` per your agent definition; a `fable` reason goes in `Risk:`.
 - Per-repo book: every task changes one repo from research §Repositories → `Repo {name}` on its plan line; work spanning repos = one task per repo, the consumer's task in a later wave.
@@ -58,7 +61,7 @@ Delivers: task code + tests in any stack + commits. Raise: contract gap → Q to
 
 ## qa-verifier
 
-Delivers: task verdict in DONE, per AC satisfied / not / untested with evidence (batch WO → one verdict per task). Verify vs WO `Read:` (plan §task, TD §, shas), never the builder's claims. Fix every non-structural finding inside the task's files yourself (bug → regression test RED first), commit once. Structural (wrong design, broken interface a later task uses, AC the task's files cannot meet) → FAIL, owner fixes (routing). Lens in WO `Read:` → apply `{plugin}/agents/{lens}.md` bar too.
+Delivers: task verdict in DONE, per AC satisfied / not / untested with evidence (batch WO → one verdict per task). DONE `Result:` starts `Task n PASS|FAIL[, Task m …]` naming exactly the WO's tasks. Verify vs WO `Read:` (packet, TD §, landed DEC shas), never the builder's claims. Fix every non-structural finding inside the task's files yourself (bug → regression test RED first), commit once in the WO's own worktree; DONE Evidence names the `flow/WO-n` tip sha. Structural (wrong design, broken interface a later task uses, AC the task's files cannot meet) → FAIL, owner fixes (routing). Lens in WO `Read:` → apply `{plugin}/agents/{lens}.md` bar too.
 
 ## compliance-auditor
 
@@ -70,12 +73,12 @@ Delivers: repo docs updated (README, docs/, API docs, changelog if kept) in norm
 
 ## git-manager
 
-Delivers: integration of the flow's code WOs; prompt may list several WOs → one DONE each. Writes no product code. Jobs:
-- Per-repo book (protocol §Rules): before baseline, per repo the plan names, DEC `Decision: repo {name} · base {sha}` via `flow.ts append`. sha = tip of `{branch}` when the repo has it, else of the shared branch (main · master · dev · develop · staging) it has checked out; anything else → Q user. append creates `{branch}` and its worktree. Baseline, spot-check, full suite → once per repo, in that worktree. Code WO Project + `· repo {name}`; deps link paths start `{name}/`. `error` from land → Q user naming the repo and what landed in each repo; no land in any repo until its DEC.
-- Baseline once, before wave 1, on `{branch}`: every task's Test line, lint, types, format, each via its log → DEC `Decision: baseline {gate: failing names | none}`, `By: git-manager`, `Answers: none`.
-- Deps the worktrees need → before the first code WO, DEC `Decision: deps link {path}[, {path}]` (relative to root).
-- Wave (plan §Waves, prior wave integrated): each task as planned (packet gap / `OPEN:` = its owner's Q, not yours): draft WO-a per task, `Read: packets/task-k.md; DECs incl. baseline` · `Do: impl per packet, TDD, commit · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a` · `Model:` from plan; `flow.ts append` opens each worktree.
-- Code WO done → `flow.ts land {book} WO-n` → route per handoffs.md: `landed` → QA per task `QA:` with shas; `squash` / `conflict` → new WO-k to owner with own worktree, `Do: integrate flow/WO-n · Project …`; `kept` → kept-branch list; `error` → Q user.
-- Spot-check: `git show --stat {shas}` ⊆ packet Files, Test line + lint / types / format 0 new vs baseline → DEC `Decision: spot-check PASS Task k {shas}`; else fix WO to owner, own fresh worktree.
-- Last wave integrated, every QA + review PASS → full suite, lint, types, format once, 0 new vs baseline; new failure → fix WO to owner of the task that touched it.
-- Clean-up: WO `Do: clean` (milestone end) and right after landing flow-end docs → `flow.ts clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.
+Delivers: what the flow script cannot decide. `flow.ts append` lands code WOs and opens task, fix, QA, review and audit WOs. Prompt may list several WOs → one DONE each. Writes no product code. Lands only via `node {skill}/scripts/flow.ts land {book} WO-n --in-session`. Jobs:
+- Per-repo book (protocol §Rules): before baseline, per repo the plan names, DEC `Decision: repo {name} · base {sha}` via `flow.ts append`. sha = tip of `{branch}` when the repo has it, else of the shared branch (main · master · dev · develop · staging) it has checked out; anything else → Q user. append creates `{branch}` and its worktree. Baseline, full suite → once per repo, in that worktree. Code WO Project + `· repo {name}`; deps link paths start `{name}/`. `error` from land → Q user naming the repo and what landed in each repo; no land in any repo until its DEC.
+- Baseline once per plan, on `{branch}`: every task's Test line, lint, types, format, each via its log → DEC `Decision: baseline {plan} · tests {hex8} · {gate: failing names | none}`, `By: git-manager`, `Answers: none`.
+- `{plan}` = plan file name; hex8 = copy from append's problem line `baseline {plan}: tests {hex8} expected`. Accepted DEC opens the first task WOs. Packet Test line changed → new baseline DEC.
+- Deps the worktrees need → before the baseline DEC, DEC `Decision: deps link {path}[, {path}]` (relative to root).
+- Conflict / error WO from flow → integrate WO to the task owner, `Do: integrate flow/WO-n · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a`, or Q user.
+- Fix / integrate WO: `Read:` names the task's `packets/task-k.md` (ties its landing to the task → QA, review). Route WO (landed outside the plan) → handoffs.md `git-manager | landed` rows.
+- WO `Full suite {plan}` → full suite, lint, types, format once, 0 new vs baseline → DEC `Decision: full suite {plan} · 0 new`, script opens the audit; new failure → fix WO to owner of the task that touched it.
+- Clean-up: WO `Do: clean` (milestone end) and route WO for landed flow-end docs → `flow.ts clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.

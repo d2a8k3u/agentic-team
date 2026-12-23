@@ -40,11 +40,16 @@ M0 → M1 → …
 # Plan — {task}
 ## Summary
 ## Tasks
-- Task {n}: {title} · Owner {role}[ · Repo {name}] · Model sonnet | opus | fable · Lenses {roles | none} · Risk normal | high ({why}) · QA own | spot-check | batch B{k} · packets/task-{n}.md
+- Task {n}: {title} · Owner engineer | tech-writer[ · Repo {name}] · Deps none | Task a[, Task b] · Model sonnet | opus | fable · Lenses none | {role}[, {role}] · Risk normal | high ({why}) · QA own | spot-check | batch B{k} · packets/task-{n}.md
 ## Coverage (FR / NFR / TD component → Task n)
+| ids | tasks |
+|---|---|
+| FR-1, NFR-1 | Task 1, Task 2 |
 ## Waves
-W1: Task 1 ∥ Task 2 → W2: Task 3 → …   (each wave starts after the previous one is integrated)
+W1: Task 1 ∥ Task 2 → W2: Task 3
 ```
+
+One `- ` line per task, script-parsed. `Deps` schedules; Waves are only validated (each dep in an earlier wave).
 
 ## packets/task-{n}.md (planner)
 
@@ -62,7 +67,11 @@ Bars: {names} | none
 ## Production bar (errors + status, logs / metrics, perf budget, security, load target + measurement)
 ## Decisions (DEC-n one line each)
 ## Test (exact cmd) · Done when (0 new vs baseline · every behaviour green · bar evidenced)
+- Test: `{cmd}`
+- Done when: {criteria}
 ```
+
+Exactly one ``- Test: `{cmd}` `` line per packet: literal cmd, cwd = repo root, no `{`.
 
 ## ui-spec.md (designer)
 

@@ -50,7 +50,7 @@ const RETIRED_ROLE_MAPPINGS = [[join(BOOK_SCRIPTS_DIR, "book_core.ts"), "RENAMED
 const MAPPING_END = "}";
 const PLANNER_OWNER_LINE = "Owner agent per task:";
 const BACKTICKED = /`([^`]+)`/g;
-const MATRIX_PSEUDO_TARGETS: ReadonlySet<string> = new Set(["user", "none", "resume"]);
+const MATRIX_PSEUDO_TARGETS: ReadonlySet<string> = new Set(["user", "none", "resume", "flow"]);
 const GIT_MANAGER_SAFETY_PHRASES = [
   "never `git push`",
   "never `--no-verify`",

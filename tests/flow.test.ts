@@ -132,10 +132,10 @@ function finishedTaskDraft(number: number): string {
     "- Result: built\n" +
     "- Evidence: abc1234\n" +
     "- Next: WO-a\n\n" +
-    `## WO-a · engineer → git-manager · Land task ${number}\n` +
+    `## WO-a · engineer → planner · Fix plan after task ${number}\n` +
     "- Read: DONE-a\n" +
-    `- Do: land flow/WO-${number}\n` +
-    "- Done when: landed\n"
+    `- Do: fix plan for flow/WO-${number}\n` +
+    "- Done when: plan fixed\n"
   );
 }
 
@@ -904,7 +904,9 @@ describe("GitFlowTest", () => {
     );
     assert.deepEqual(
       landed,
-      Object.fromEntries(numbers.map((number) => [`WO-${number}`, `land flow/WO-${number}`])),
+      Object.fromEntries(
+        numbers.map((number) => [`WO-${number}`, `fix plan for flow/WO-${number}`]),
+      ),
     );
   });
 

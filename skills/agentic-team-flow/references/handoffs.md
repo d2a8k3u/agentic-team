@@ -25,31 +25,36 @@
 | designer / code-reviewer / security-reviewer / performance-reviewer | pass | TD review lead | WO | planner | user |
 | designer / code-reviewer / security-reviewer / performance-reviewer | fail | TD review, 1st FAIL | WO | architect | architect |
 | designer / code-reviewer / security-reviewer / performance-reviewer | fail-again | TD review, 2nd FAIL | Q | cto | user |
-| code-reviewer / security-reviewer / performance-reviewer | pass | diff review, Risk high task | WO | git-manager | user |
-| code-reviewer / security-reviewer / performance-reviewer | fail | diff review, 1st FAIL | WO | git-manager | engineer |
+| code-reviewer / security-reviewer / performance-reviewer | pass | diff review of a flow WO | — | flow | user |
+| code-reviewer / security-reviewer / performance-reviewer | fail | diff review of a flow WO, 1st FAIL | — | flow | engineer |
 | code-reviewer / security-reviewer / performance-reviewer | fail-again | diff review, 2nd FAIL | Q | cto | user |
 | user | approve | roadmap gate | WO | product-analyst / architect | — |
 | user | approve | design gate | WO | git-manager | — |
 | user | approve | handover gate | — | none | — |
 | user | amend | any gate | WO | researcher / product-analyst / architect / planner / designer / tech-writer | — |
 | user | answered | Q → user | — | resume | — |
-| git-manager | done | baseline or wave closed, waves left: wave WOs + worktrees | WO | engineer / tech-writer | user |
-| git-manager | landed | task QA own, or batch Bk complete | WO | qa-verifier | user |
-| git-manager | landed | QA PASS, task Risk high: packet Lenses | WO | code-reviewer / security-reviewer / performance-reviewer | user |
 | git-manager | landed | audit-gap fix QA PASS | WO | compliance-auditor | user |
-| git-manager | waiting | landed, other wave or batch tasks open | — | none | user |
 | git-manager | landed | tech-writer docs, `flow.ts clean` nothing kept | — | none | user |
 | git-manager | done | `Do: clean`, nothing kept | — | none | user |
-| git-manager | fail | spot-check fails, verifier FAIL, audit gap, full-suite new failure: fix WO + worktree | WO | engineer / tech-writer | user |
-| git-manager | conflict | land prints squash → owner or conflict → owner: integrate WO + fresh worktree | WO | engineer / tech-writer | user |
-| git-manager | clean | last wave integrated, every QA + review PASS, full suite 0 new | WO | compliance-auditor | user |
+| git-manager | fail | audit gap, full-suite new failure: fix WO + worktree | WO | engineer / tech-writer | user |
+| git-manager | conflict | flow conflict WO: integrate WO + fresh worktree | WO | engineer / tech-writer | user |
+| git-manager | done | DEC full suite {plan} · 0 new written; flow opens the audit | — | none | user |
 | git-manager | done | audit clean, last milestone: docs worktree | WO | tech-writer | user |
 | git-manager | error | land error, shared branch, denial, `flow.ts clean` kept lines | Q | user | user |
-| engineer | done | task, fix or integrate committed in worktree | WO | git-manager | code-reviewer |
-| tech-writer | done | docs task committed in worktree | WO | git-manager | user |
+| flow | start | plan task deps landed: task WO + worktree | WO | engineer / tech-writer | — |
+| flow | landed | code landed green, QA own or batch Bk due | WO | qa-verifier | — |
+| flow | pass | QA PASS, task Risk high: one WO per plan lens, every landing since its verdict | WO | code-reviewer / security-reviewer / performance-reviewer | — |
+| flow | fail | tests red, QA FAIL or review FAIL: fix WO + worktree | WO | engineer / tech-writer | — |
+| flow | conflict | landing conflict | WO | git-manager | — |
+| flow | error | landing git error | WO | git-manager | — |
+| flow | done | every plan task verified: full suite | WO | git-manager | — |
+| flow | clean | git-manager DEC full suite {plan} · 0 new | WO | compliance-auditor | — |
+| flow | landed | landed WO outside the plan: route | WO | git-manager | — |
+| engineer | done | task, fix or integrate committed in worktree | — | flow | code-reviewer |
+| tech-writer | done | docs task committed in worktree | — | flow | user |
 | tech-writer | done | handover.md + docs committed, last milestone | gate | user | user |
-| qa-verifier | pass | task, batch or re-verify | WO | git-manager | user |
-| qa-verifier | fail | 1st FAIL | WO | git-manager | engineer |
+| qa-verifier | pass | task, batch or re-verify | — | flow | user |
+| qa-verifier | fail | 1st FAIL | — | flow | engineer |
 | qa-verifier | fail-again | 2nd FAIL same task | Q | cto | user |
 | compliance-auditor | gap | within PRD | WO | git-manager | engineer |
 | compliance-auditor | clean | more milestones; DONE also names WO git-manager `Do: clean` | WO | product-analyst / architect | user |
@@ -62,4 +67,4 @@
 | * | escalated | answer changes approved contract or design | Q | cto | user |
 | * | doc-defect | approved doc wrong: AC cmd, stale fact | WO | research-synthesizer / product-analyst / architect / planner / designer | user |
 
-Notes: one TD review lead = main risk lens, WO `Read:` adds other lenses' bars; tech-writer handover DONE names both rows (land WO + gate); milestone docs suffix `-M{k}`; verification WO `Read:` = plan §task, TD §, shas.
+Notes: one TD review lead = main risk lens, WO `Read:` adds other lenses' bars; tech-writer handover DONE names the gate row; flow lands its docs; milestone docs suffix `-M{k}`; verification WO `Read:` = plan §task, TD §, shas.

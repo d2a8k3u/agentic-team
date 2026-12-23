@@ -781,7 +781,7 @@ describe("HandoffMatrixTest", () => {
   test("real matrix parses clean", () => {
     const { rows, problems } = parseHandoffs(HANDOFFS_TEXT);
 
-    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [59, []]);
+    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [64, []]);
   });
 
   test("matrix defects reported", () => {
@@ -931,13 +931,40 @@ describe("HandoffRulesTest", () => {
     );
     const books = [
       ["git-manager → engineer", codeHandoff(`step 2 · ${PROJECT_LINE}`)],
-      ["engineer → git-manager", handoff("engineer", "git-manager", AFTER_HANDOFF_CUTOFF)],
+      [
+        "engineer → flow",
+        extended(codeHandoff(`step 2 · ${PROJECT_LINE}`), closure(2, "engineer", 2)),
+      ],
       ["architect → code-reviewer", handoff("architect", "code-reviewer", AFTER_HANDOFF_CUTOFF)],
       ["researcher → user", questionToUser],
       ["planner → user gate", handoff("planner", "user", AFTER_HANDOFF_CUTOFF)],
     ] as const;
     for (const [edge, text] of books) {
       assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [], edge);
+    }
+  });
+
+  test("handoff the script took over is refused", () => {
+    const projectDo = `step 2 · ${PROJECT_LINE}`;
+    const cases = [
+      ["engineer", "git-manager", "step 2"],
+      ["tech-writer", "git-manager", "step 2"],
+      ["qa-verifier", "git-manager", "step 2"],
+      ["code-reviewer", "git-manager", "step 2"],
+      ["security-reviewer", "git-manager", "step 2"],
+      ["performance-reviewer", "git-manager", "step 2"],
+      ["git-manager", "qa-verifier", projectDo],
+      ["git-manager", "code-reviewer", "step 2"],
+    ] as const;
+    for (const [author, assignee, doValue] of cases) {
+      const text = codeHandoff(doValue, { author, assignee });
+      const edge = `${author} → ${assignee}`;
+
+      assert.deepEqual(
+        checkBook(text, ROLES, MATRIX, null),
+        [`line 15: WO-2 (${author}) handoff ${edge} (WO) not in handoffs.md`],
+        edge,
+      );
     }
   });
 
@@ -1105,7 +1132,6 @@ describe("BlockedClosureTest", () => {
 
 const WRONG_PROJECT =
   "line 15: WO-2 (git-manager) Project must be …/cm-flow-s-WO-2-wt · branch flow/WO-2";
-const MISSING_PROJECT = "line 15: WO-2 (git-manager) code WO needs · Project … · branch flow/WO-2";
 
 describe("ProjectLineTest", () => {
   test("worktree name is owned by the book", () => {
@@ -1166,7 +1192,7 @@ describe("ProjectLineTest", () => {
   test("project line only from git manager", () => {
     const text = codeHandoff(`step 2 · ${PROJECT_LINE}`, {
       author: "engineer",
-      assignee: "git-manager",
+      assignee: "planner",
     });
 
     assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [
@@ -1176,14 +1202,18 @@ describe("ProjectLineTest", () => {
 
   test("code work order without project rejected", () => {
     for (const assignee of ["engineer", "tech-writer", "qa-verifier"]) {
-      const text = codeHandoff("step 2", { assignee });
+      const text = book(withoutProject(scriptWorkOrder(1, assignee, "DEC-4")));
 
-      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [MISSING_PROJECT], assignee);
+      assert.deepEqual(
+        checkBook(text, ROLES, MATRIX, null),
+        ["line 4: WO-1 (flow) code WO needs · Project … · branch flow/WO-1"],
+        assignee,
+      );
     }
   });
 
   test("reviewer work order without project passes", () => {
-    const text = codeHandoff("step 2", { assignee: "code-reviewer" });
+    const text = book(withoutProject(scriptWorkOrder(1, "code-reviewer", "DEC-4")));
 
     assert.deepEqual(checkBook(text, ROLES, MATRIX, null), []);
   });
@@ -1205,16 +1235,10 @@ describe("ProjectLineTest", () => {
   });
 });
 
-const HANDOFF_TABLE_HEAD =
-  "| from | outcome | condition | via | flow → | standalone → |\n|---|---|---|---|---|---|\n";
-const SCRIPT_ROWS =
-  "| flow | landed | script routes | WO | engineer / qa-verifier / code-reviewer | — |\n" +
-  "| engineer / qa-verifier / code-reviewer | done | script lands | — | flow | user |\n";
-const SCRIPT_MATRIX = buildMatrix(
-  [
-    ...parseHandoffs(HANDOFFS_TEXT).rows,
-    ...parseHandoffs(`${HANDOFF_TABLE_HEAD}${SCRIPT_ROWS}`).rows,
-  ],
+const UNSCRIPTED_MATRIX = buildMatrix(
+  parseHandoffs(HANDOFFS_TEXT).rows.filter(
+    (row) => !row.sources.includes("flow") && !row.targets.includes("flow"),
+  ),
   ROLES,
 );
 
@@ -1240,6 +1264,10 @@ function scriptWorkOrder(number: number, assignee: string, read: string): string
     `- Do: step ${number} · Project ${worktree} · branch flow/WO-${number}\n` +
     `- Done when: step ${number} done`
   );
+}
+
+function withoutProject(workOrderText: string): string {
+  return workOrderText.replace(/ · Project .*$/mu, "");
 }
 
 interface LandedFields {
@@ -1273,11 +1301,48 @@ describe("ScriptEntriesTest", () => {
   test("flow author accepted", () => {
     const text = book(SCRIPT_TASK, SCRIPT_TASK_DONE, landedEntry(1, 1));
 
-    assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), []);
-    assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [
+    assert.deepEqual(checkBook(text, ROLES, MATRIX, null), []);
+    assert.deepEqual(checkBook(text, ROLES, UNSCRIPTED_MATRIX, null), [
       "line 4: WO-1 (flow) handoff flow → engineer (WO) not in handoffs.md",
       "line 9: DONE-1 (engineer) Next: none — engineer always hands off (handoffs.md)",
     ]);
+  });
+
+  test("script opens work for every build role", () => {
+    const assignees = [
+      "engineer",
+      "tech-writer",
+      "qa-verifier",
+      "code-reviewer",
+      "security-reviewer",
+      "performance-reviewer",
+      "git-manager",
+      "compliance-auditor",
+    ];
+    for (const assignee of assignees) {
+      const text = book(scriptWorkOrder(1, assignee, "DEC-4"));
+
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [], assignee);
+    }
+  });
+
+  test("role whose landing the script routes ends with next none", () => {
+    const roles = [
+      "engineer",
+      "tech-writer",
+      "qa-verifier",
+      "code-reviewer",
+      "security-reviewer",
+      "performance-reviewer",
+    ];
+    for (const role of roles) {
+      const text = book(
+        scriptWorkOrder(1, role, "DEC-4; packets/task-3.md"),
+        closure(1, role, 1, "Task 3 PASS"),
+      );
+
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [], role);
+    }
   });
 
   test("landed decision round trip", () => {
@@ -1333,14 +1398,14 @@ describe("ScriptEntriesTest", () => {
         landedEntry(1, 1, fields),
       );
 
-      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [message]);
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [message]);
     }
   });
 
   test("second landed DEC for one WO refused", () => {
     const text = book(SCRIPT_TASK, SCRIPT_TASK_DONE, landedEntry(1, 1), landedEntry(2, 1));
 
-    assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [
+    assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [
       "line 21: DEC-2 (flow) WO-1 landed twice",
     ]);
   });
@@ -1371,7 +1436,7 @@ describe("ScriptEntriesTest", () => {
     for (const [name, before, landed, message] of cases) {
       const text = book(...before, landed);
 
-      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), [message], name);
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [message], name);
     }
   });
 
@@ -1403,15 +1468,16 @@ describe("ScriptEntriesTest", () => {
         closure(1, "qa-verifier", 1, outcome),
       );
 
-      assert.deepEqual(checkBook(text, ROLES, SCRIPT_MATRIX, null), problems, name);
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, name);
     }
 
     const handWritten = extended(
-      codeHandoff(`step 2 · ${PROJECT_LINE}`, { assignee: "qa-verifier" }),
-      closure(2, "qa-verifier", 2, "ok"),
+      handoff("architect", "code-reviewer", AFTER_HANDOFF_CUTOFF),
+      closure(2, "code-reviewer", 2, "ok").replace("Next: none", "Next: WO-3"),
+      workOrder(3, "code-reviewer", "planner", AFTER_HANDOFF_CUTOFF),
     );
 
-    assert.deepEqual(checkBook(handWritten, ROLES, SCRIPT_MATRIX, null), []);
+    assert.deepEqual(checkBook(handWritten, ROLES, MATRIX, null), []);
   });
 
   test("script work order names its cause, tasks and verdicts", () => {
@@ -1463,11 +1529,11 @@ describe("ScriptEntriesTest", () => {
       closure(1, "engineer", 1),
     );
 
-    assert.deepEqual(checkBook(worktreeWork, ROLES, SCRIPT_MATRIX, null), []);
-    assert.deepEqual(checkBook(worktreeWork, ROLES, MATRIX, null), [
+    assert.deepEqual(checkBook(worktreeWork, ROLES, MATRIX, null), []);
+    assert.deepEqual(checkBook(worktreeWork, ROLES, UNSCRIPTED_MATRIX, null), [
       `line 20: DONE-2 (engineer) ${alwaysHandsOff}`,
     ]);
-    assert.deepEqual(checkBook(plainWork, ROLES, SCRIPT_MATRIX, null), [
+    assert.deepEqual(checkBook(plainWork, ROLES, MATRIX, null), [
       `line 9: DONE-1 (engineer) ${alwaysHandsOff}`,
     ]);
   });
