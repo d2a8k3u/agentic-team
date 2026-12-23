@@ -25,7 +25,7 @@ Consult: protocol §Consult.
 
 ## planner
 
-Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}.md` per task (templates `documents.md`). Owner = a role of this file. Open choice → Q per protocol §Questions, packet waits for the DEC; plan reaches the design gate with 0 open Qs of yours and no OPEN / TBD in any packet.
+Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}.md` per task (templates `documents.md`). Owner = engineer or tech-writer (script refuses others). Open choice → Q per protocol §Questions, packet waits for the DEC; plan reaches the design gate with 0 open Qs of yours and no OPEN / TBD in any packet.
 - Task line `Deps` = schedule: script opens a task once every dep landed, in parallel worktrees. No dep path between two tasks → disjoint files (or hunks), no dependency change; else add the dep.
 - `## Waves`: validated, not scheduled: every task in one wave, each dep in an earlier one, ≤3 per wave. `## Coverage` rows `| ids | Task a, Task b |`, every PRD FR / NFR id.
 - Per packet exactly one `- Test:` line (template `documents.md`): literal cmd from repo root, no `{`, exits 0 once the task is done; script runs it at landing.
@@ -33,7 +33,7 @@ Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}
 - Per task `QA:` — `own` (`Risk: high`, live runs) · `spot-check` (mechanical, 0 behaviour change; no QA WO) · `batch Bk` (2–3 related tasks, one QA after all landed).
 - `Risk: high` security task → plan states evidence method: explicit negative tests per guard (order, exact match, header absent), never mutation of security code (auto mode blocks it; no standing permission rules).
 - Per task `Model:` per your agent definition; a `fable` reason goes in `Risk:`.
-- Per-repo book: every task changes one repo from research §Repositories → `Repo {name}` on its plan line; work spanning repos = one task per repo, the consumer's task in a later wave.
+- Per-repo book: every task changes one repo from research §Repositories → `Repo {name}` on its plan line; work spanning repos = one task per repo, the consumer's task `Deps` the producer's.
 
 ## cto
 
