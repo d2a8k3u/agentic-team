@@ -9,6 +9,7 @@ import { tempDir } from "./support.ts";
 
 const AMPLE_LIMIT_MS = 20_000;
 const SHORT_LIMIT_MS = 500;
+const TOTAL_LIMIT_MS = 1_000;
 const TIMEOUT_RETURN_BUDGET_MS = 3_000;
 const GROUP_GONE_WAIT_MS = 1_000;
 const GROUP_POLL_MS = 10;
@@ -110,6 +111,15 @@ describe("runTestCommands", () => {
     assert.equal(run.reason, "timed out after 0.5 s");
     assert.ok(run.elapsedMs < TIMEOUT_RETURN_BUDGET_MS, `elapsedMs ${run.elapsedMs}`);
     await assertGroupGone(leaderPid(cwd));
+  });
+
+  test("limit spans the whole run, not each cmd", async () => {
+    const { cwd, logPath } = trial();
+
+    const run = await runTestCommands(cwd, ["sleep 0.6", "sleep 0.6"], TOTAL_LIMIT_MS, logPath);
+
+    assert.equal(run.result, "red");
+    assert.equal(run.reason, "timed out after 1 s");
   });
 
   test("background child dies with its cmd", async () => {
