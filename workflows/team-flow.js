@@ -9,7 +9,7 @@ const MAX_RUNNING = 5
 const MAX_GIT_MANAGER = 1
 const MAX_AGENTS = 200
 const MAX_CALLS_PER_ID = 2
-const STALL_MS = 300_000
+const STALL_MS = 660_000
 const REASON_MAX_CHARS = 200
 
 const PHASE = 'Team'

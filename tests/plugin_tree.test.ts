@@ -20,7 +20,7 @@ const DRIVER_LIMITS = {
   MAX_GIT_MANAGER: "1",
   MAX_AGENTS: "200",
   MAX_CALLS_PER_ID: "2",
-  STALL_MS: "300_000",
+  STALL_MS: "660_000",
 };
 const DRIVER_META = `export const meta = {
   name: 'team-flow',

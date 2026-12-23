@@ -2425,6 +2425,7 @@ const PIPE_PLAN_TIMEOUT_MS = 10_000;
 interface MilestoneTask {
   readonly test: string;
   readonly deps?: readonly number[];
+  readonly qa?: string;
 }
 
 function taskRefs(tasks: readonly number[]): string {
@@ -2432,12 +2433,16 @@ function taskRefs(tasks: readonly number[]): string {
 }
 
 function milestonePlan(tasks: readonly MilestoneTask[]): string {
-  const numbered = tasks.map((task, index) => ({ number: index + 1, deps: task.deps ?? [] }));
+  const numbered = tasks.map((task, index) => ({
+    number: index + 1,
+    deps: task.deps ?? [],
+    qa: task.qa ?? "spot-check",
+  }));
   const lines = numbered.map(
-    ({ number, deps }) =>
+    ({ number, deps, qa }) =>
       `- Task ${number}: Step ${number} · Owner engineer · ` +
       `Deps ${deps.length === 0 ? "none" : taskRefs(deps)} · Model opus · ` +
-      `Lenses none · Risk normal · QA spot-check · ${PACKETS_DIR}/task-${number}.md`,
+      `Lenses none · Risk normal · QA ${qa} · ${PACKETS_DIR}/task-${number}.md`,
   );
   const waves = [true, false]
     .map((independent) => numbered.filter(({ deps }) => (deps.length === 0) === independent))
@@ -3004,6 +3009,91 @@ describe("append landing", () => {
     assert.equal(existsSync(f.marker), false);
     assert.equal(f.readBook(), before + landedEntry(3, "WO-1", "DONE-1", `${sha} (ff) · tasks 1`));
     assert.deepEqual([f.worktreeCount(), existsSync(f.scratch())], [2, false]);
+  });
+});
+
+const BUILD_PHASE_TIMEOUT_MS = 120_000;
+
+function fullSuiteDone(workOrder: number): string {
+  return (
+    "## DONE-a · git-manager · Full suite done\n" +
+    `- Closes: WO-${workOrder}\n` +
+    "- Result: full suite green\n" +
+    "- Evidence: DEC-a\n" +
+    "- Next: none\n\n" +
+    `## DEC-a · git-manager · Full suite ${MILESTONE_PLAN}\n` +
+    `- Decision: full suite ${MILESTONE_PLAN} · 0 new\n` +
+    "- Why: suite green\n" +
+    "- By: git-manager\n" +
+    "- Answers: none\n"
+  );
+}
+
+function flowWorkOrders(book: string): readonly string[] {
+  return parseBook(book)
+    .entries.filter((entry) => entry.kind === "WO" && entry.author === "flow")
+    .map((entry) => `${entry.id} ${entry.assignee} · ${entry.title}`);
+}
+
+describe("build phase", () => {
+  test("build phase runs baseline to audit", { timeout: BUILD_PHASE_TIMEOUT_MS }, async () => {
+    const f = new LandingFixture();
+    const owned = { test: "true", qa: "own" };
+    const tasks = [owned, { ...owned, deps: [1] }, owned];
+    f.writeMilestone(tasks);
+    writeFileSync(join(dirname(f.bookPath), MILESTONE_PRD), "# PRD\n\n### FR-1 Export\n");
+    const appended = async (draft: string): Promise<string> => {
+      const [code, out, err] = await f.append(draft);
+      assert.deepEqual([code, err], [0, ""], out);
+      return out.split("\n")[0] ?? "";
+    };
+    const built = (workOrder: number, file: string): Promise<string> => {
+      const worktree = f.worktree(`WO-${workOrder}`);
+      return appended(landingDone(workOrder, commitFile(worktree, file, "ON = 1\n", "feat: add")));
+    };
+    const verified = (workOrder: number, task: number): Promise<string> =>
+      appended(landingDone(workOrder, "checked", "qa-verifier", `Task ${task} PASS`));
+    const baseline =
+      "## DEC-a · git-manager · Baseline M9\n" +
+      `- Decision: baseline ${MILESTONE_PLAN} · tests ${testsDigest(tasks)} · unit: none\n` +
+      "- Why: suite green\n- By: git-manager\n- Answers: none\n";
+
+    const appends = [
+      await appended(baseline),
+      await built(2, "app/c.py"),
+      await built(1, "app/a.py"),
+      await verified(3, 3),
+      await verified(4, 1),
+      await built(5, "app/b.py"),
+      await verified(6, 2),
+      await appended(fullSuiteDone(7)),
+    ];
+    const book = f.readBook();
+    const relanded = await f.flow("land", "WO-1", IN_SESSION);
+
+    assert.deepEqual(appends, [
+      "DEC-2 WO-1 WO-2",
+      "DONE-1 DEC-3 WO-3",
+      "DONE-2 DEC-4 WO-4 WO-5",
+      "DONE-3 DEC-5",
+      "DONE-4 DEC-6",
+      "DONE-5 DEC-7 WO-6",
+      "DONE-6 DEC-8 WO-7",
+      "DONE-7 DEC-9 WO-8",
+    ]);
+    assert.deepEqual(flowWorkOrders(book), [
+      "WO-1 engineer · Task 1: Step 1",
+      "WO-2 engineer · Task 3: Step 3",
+      "WO-3 qa-verifier · QA Task 3",
+      "WO-4 qa-verifier · QA Task 1",
+      "WO-5 engineer · Task 2: Step 2",
+      "WO-6 qa-verifier · QA Task 2",
+      `WO-7 git-manager · Full suite ${MILESTONE_PLAN}`,
+      "WO-8 compliance-auditor · Audit M9",
+    ]);
+    assert.deepEqual(relanded, [0, "already recorded WO-1\n", ""]);
+    assert.equal(f.readBook(), book);
+    assert.deepEqual(nodeBook(f, "check", f.bookPath), [0, "ok\n", ""]);
   });
 });
 
