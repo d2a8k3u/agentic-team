@@ -6,7 +6,7 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 
 - macOS or Linux. The flow's scripts do not run on native Windows.
 - Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `flow.ts` and `stack.ts` with it, and Codex and OpenCode also run the installer with it. Check with `node --version`.
-- git. Engineers build each task in its own worktree, and the git manager lands it.
+- git. Engineers build each task in its own worktree, and the flow script lands it.
 
 ## Claude Code
 
@@ -62,13 +62,13 @@ The profile covers the repositories that are there when Codex starts, so restart
 
 ### What you do by hand on Codex
 
-- In a single repository, land each work order yourself. Landing fails inside the Codex sandbox, so the git manager asks you to do it. Run this in your own terminal from the project directory and paste the line it prints into the chat:
+- In a single repository, land each work order yourself. Landing fails inside the Codex sandbox, so the git manager asks you to do it after a landing error. Run this only when it asks, in your own terminal from the project directory, and paste the line it prints into the chat:
 
   ```sh
-  node ~/.agents/skills/agentic-team-flow/scripts/flow.ts land <book> WO-<n> --outside-sandbox
+  node ~/.agents/skills/agentic-team-flow/scripts/flow.ts land <book> WO-<n>
   ```
 
-  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. The command acts only on the repository you run it in, runs no git hooks and keeps the worktree and the branch. It downloads no Git LFS files: they land as pointer files, and `git lfs pull` fetches them when you want them. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
+  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. Never add `--in-session` in your own terminal: it runs the task's test commands and your git hooks outside the sandbox. Without it, the command records the landing in the book, acts only on the repository you run it in, runs no git hooks and none of the task's test commands, and keeps the worktree and the branch. It downloads no Git LFS files: they land as pointer files, and `git lfs pull` fetches them when you want them. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
 - Answer questions in the chat. Codex offers its question dialog only in Plan mode, so the dispatcher asks in plain text.
 - Start Codex read-only when you want a read-only reviewer. Every agent runs with the sandbox and tools of your session, not the limits in its own file.
 

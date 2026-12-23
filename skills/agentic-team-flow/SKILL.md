@@ -165,7 +165,9 @@ line per WO). `{ · resume: …}` = the line's own `· resume: …` part, else e
 Consult (`Q-n → {role}`): same prompt with `Answer Q-n in {book}` and final reply
 `Q-n answered DEC-m` or `Q-n escalated Q-k`.
 
-Worktrees, baseline, landing and QA routing belong to git-manager
+A recorded result (`flow.ts append`) lands the task's commit and opens what
+follows: QA, reviews, fixes, dependent tasks, full suite, audit. git-manager
+keeps the baseline, conflicts and land errors, the full suite and clean-up
 (`references/roles.md`); a code WO's `Do:` names its own `Project … · branch …`.
 
 ## Question (`Q-n → user`)

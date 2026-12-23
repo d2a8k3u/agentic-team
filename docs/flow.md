@@ -37,7 +37,7 @@ When a change spans several repositories, for example a back end and two front e
 
 The research names the repositories the change touches, and every task in the plan names its repository, so you see them at the design gate. Before the first task is built, the git manager adds each of those repositories to the flow. It creates the branch at the tip of the shared branch the repository has checked out (`main`, `master`, `dev`, `develop` or `staging`) and records that commit in the book. A repository that already has the branch continues on it. In any other case you are asked for the base.
 
-Your checkouts stay on their branches. Work lands on the flow's branch in a separate worktree per repository, `.agent-docs/worktrees/cm-flow-<slug>-repo-<name>-wt`, or in your own checkout when you have the branch checked out there. Each landing is all or nothing in its repository. When landing fails in one repository, the git manager stops landing in all of them and tells you what landed where. At the end the flow removes those worktrees and the branch stays in every repository: check it out to see the result.
+Your checkouts stay on their branches. Work lands on the flow's branch in a separate worktree per repository, `.agent-docs/worktrees/cm-flow-<slug>-repo-<name>-wt`, or in your own checkout when you have the branch checked out there. Each landing is all or nothing in its repository. A conflict goes to the git manager, which has it resolved on the task's branch. Any other landing error reaches you as a question that names the repository and what landed where. Meanwhile, finished work in the other repositories can still land. At the end the flow removes those worktrees and the branch stays in every repository: check it out to see the result.
 
 On Codex, start the session with the profile in [Start Codex in a folder of repositories](install.md#start-codex-in-a-folder-of-repositories).
 
@@ -52,7 +52,7 @@ On Codex, start the session with the profile in [Start Codex in a folder of repo
 | Technical design | The architect writes `technical-design.md`. A design that touches security, personal data, the schema, hot paths or LLM calls is reviewed before planning. |
 | Plan | The planner writes `plan.md` and one packet per task. |
 | Design gate | You read the requirements, the design and the plan, then approve or say what to change. |
-| Build and QA | Engineers build the tasks test first, in waves. QA verifies each task and the git manager lands it. |
+| Build and QA | Engineers build each task test first, as soon as the tasks it depends on have landed. When an agent records a finished task, the flow script tests and lands its commit, then opens what follows: QA, reviews of high-risk tasks, fixes and the next tasks. A failing test opens a fix, and the commit still lands. The git manager handles the baseline, landing conflicts and errors, the full test run and clean-up. |
 | Audit | The compliance auditor maps every requirement to code and tests. A gap within the requirements goes back to the role that owns it, a gap that adds a requirement becomes a question to you. |
 | Docs and handover | The tech writer updates the docs and writes `handover.md`. |
 | Handover gate | You approve `handover.md`. |
@@ -85,7 +85,7 @@ Each role runs as the agent `agentic-team:<role>`, with the tools and the model 
 | `performance-reviewer` | opus | a review of query cost, caching, job load and bundle size |
 | `compliance-auditor` | sonnet | `compliance-audit.md`: every requirement mapped to code and test, gaps rated |
 | `cto` | fable | decisions on blocking technical questions, role conflicts and missing targets |
-| `git-manager` | sonnet | worktrees, landing, squash, baseline and full test runs |
+| `git-manager` | sonnet | baseline and full test runs, landing conflicts and errors, clean-up |
 | `tech-writer` | sonnet | repository docs and `handover.md` |
 
 A work order can set another model in its `Model:` line and another reasoning effort in its `Effort:` line. Codex and OpenCode ignore both lines and the effort in the agent files, and run every agent on the model your host configuration sets.
