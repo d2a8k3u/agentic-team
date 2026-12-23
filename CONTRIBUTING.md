@@ -8,7 +8,7 @@ cd agentic-team
 npm ci
 ```
 
-You need Node 22.18 or newer. `claude plugin validate .` also needs the Claude Code CLI.
+You need Node 22.18 or newer and [Git LFS](https://git-lfs.com) (`git-lfs` on your `PATH`), which the tests run. `claude plugin validate .` also needs the Claude Code CLI.
 
 ## Make a change
 
