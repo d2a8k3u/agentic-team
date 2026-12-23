@@ -1385,6 +1385,12 @@ describe("ScriptEntriesTest", () => {
       ["another task", oneTask, "Task 4 PASS", [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3`]],
       ["no verdict", oneTask, "ok", [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3`]],
       [
+        "task beyond the WO",
+        oneTask,
+        "Task 3 PASS, Task 4 PASS",
+        [`line 11: DONE-1 (qa-verifier) ${wanted} Task 3`],
+      ],
+      [
         "one task left out",
         twoTasks,
         "Task 3 PASS",
@@ -1916,11 +1922,17 @@ describe("BookFileTest", () => {
     const original = book(...PLANNING);
     writeFileSync(target, original);
     symlinkSync(target, bookPath);
+    const textsRead: string[] = [];
 
     assert.throws(
-      () => withBookFile(bookPath, () => ({ addition: "forged\n", result: null })),
+      () =>
+        withBookFile(bookPath, (text) => {
+          textsRead.push(text);
+          return { addition: "forged\n", result: null };
+        }),
       swappedRefusal(bookPath),
     );
+    assert.deepEqual(textsRead, []);
     assert.deepEqual(runCli("add", bookPath, ...DOCS_WORK_ORDER), [
       2,
       "",
