@@ -781,7 +781,7 @@ describe("HandoffMatrixTest", () => {
   test("real matrix parses clean", () => {
     const { rows, problems } = parseHandoffs(HANDOFFS_TEXT);
 
-    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [64, []]);
+    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [67, []]);
   });
 
   test("matrix defects reported", () => {
@@ -932,6 +932,10 @@ describe("HandoffRulesTest", () => {
     const books = [
       ["git-manager → engineer", codeHandoff(`step 2 · ${PROJECT_LINE}`)],
       [
+        "git-manager → qa-verifier for a landed audit-gap fix",
+        codeHandoff(`step 2 · ${PROJECT_LINE}`, { assignee: "qa-verifier" }),
+      ],
+      [
         "engineer → flow",
         extended(codeHandoff(`step 2 · ${PROJECT_LINE}`), closure(2, "engineer", 2)),
       ],
@@ -945,7 +949,6 @@ describe("HandoffRulesTest", () => {
   });
 
   test("handoff the script took over is refused", () => {
-    const projectDo = `step 2 · ${PROJECT_LINE}`;
     const cases = [
       ["engineer", "git-manager", "step 2"],
       ["tech-writer", "git-manager", "step 2"],
@@ -953,7 +956,6 @@ describe("HandoffRulesTest", () => {
       ["code-reviewer", "git-manager", "step 2"],
       ["security-reviewer", "git-manager", "step 2"],
       ["performance-reviewer", "git-manager", "step 2"],
-      ["git-manager", "qa-verifier", projectDo],
       ["git-manager", "code-reviewer", "step 2"],
     ] as const;
     for (const [author, assignee, doValue] of cases) {

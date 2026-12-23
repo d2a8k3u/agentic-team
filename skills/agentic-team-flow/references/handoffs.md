@@ -33,14 +33,17 @@
 | user | approve | handover gate | — | none | — |
 | user | amend | any gate | WO | researcher / product-analyst / architect / planner / designer / tech-writer | — |
 | user | answered | Q → user | — | resume | — |
-| git-manager | landed | audit-gap fix QA PASS | WO | compliance-auditor | user |
+| git-manager | landed | audit-gap fix, no task packet, no QA verdict yet: QA WO + worktree | WO | qa-verifier | user |
+| git-manager | waiting | audit-gap fix QA PASS, other fixes of that audit not yet QA PASS | — | none | user |
+| git-manager | landed | every audit-gap fix of that audit QA PASS | WO | compliance-auditor | user |
 | git-manager | landed | tech-writer docs, `flow.ts clean` nothing kept | — | none | user |
+| git-manager | landed | land error WO: retried `land --in-session` landed, flow opened what follows | — | none | user |
 | git-manager | done | `Do: clean`, nothing kept | — | none | user |
-| git-manager | fail | audit gap, full-suite new failure: fix WO + worktree | WO | engineer / tech-writer | user |
+| git-manager | fail | audit gap, audit-gap fix QA FAIL, full-suite new failure: fix WO + worktree | WO | engineer / tech-writer | user |
 | git-manager | conflict | flow conflict WO: integrate WO + fresh worktree | WO | engineer / tech-writer | user |
 | git-manager | done | DEC full suite {plan} · 0 new written; flow opens the audit | — | none | user |
 | git-manager | done | audit clean, last milestone: docs worktree | WO | tech-writer | user |
-| git-manager | error | land error, shared branch, denial, `flow.ts clean` kept lines | Q | user | user |
+| git-manager | error | land error again after the retry (single repo: user runs bare `land`), shared branch, denial, `flow.ts clean` kept lines | Q | user | user |
 | flow | start | plan task deps landed: task WO + worktree | WO | engineer / tech-writer | — |
 | flow | landed | code landed green, QA own or batch Bk due | WO | qa-verifier | — |
 | flow | pass | QA PASS, task Risk high: one WO per plan lens, every landing since its verdict | WO | code-reviewer / security-reviewer / performance-reviewer | — |

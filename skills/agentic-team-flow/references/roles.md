@@ -78,7 +78,11 @@ Delivers: what the flow script cannot decide. `flow.ts append` lands code WOs an
 - Baseline once per plan, on `{branch}`: every task's Test line, lint, types, format, each via its log → DEC `Decision: baseline {plan} · tests {hex8} · {gate: failing names | none}`, `By: git-manager`, `Answers: none`.
 - `{plan}` = plan file name; hex8 = copy from append's problem line `baseline {plan}: tests {hex8} expected`. Accepted DEC opens the first task WOs. Packet Test line changed → new baseline DEC.
 - Deps the worktrees need → before the baseline DEC, DEC `Decision: deps link {path}[, {path}]` (relative to root).
-- Conflict / error WO from flow → integrate WO to the task owner, `Do: integrate flow/WO-n · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a`, or Q user.
+- Conflict WO from flow → integrate WO to the task owner, `Do: integrate flow/WO-n · Project {root}/.agent-docs/worktrees/cm-flow-{slug}-WO-a-wt · branch flow/WO-a`, or Q user.
+- Error WO from flow (`Land error WO-n`) → retry once `node {skill}/scripts/flow.ts land {book} WO-n --in-session`; landed → `Next: none` (flow opened what follows). Error again → Q user.
+- That Q on a single-repo book (Codex sandbox blocks git): user runs bare `node {skill}/scripts/flow.ts land {book} WO-n` in own terminal from the project dir, pastes the printed line.
 - Fix / integrate WO: `Read:` names the task's `packets/task-k.md` (ties its landing to the task → QA, review). Route WO (landed outside the plan) → handoffs.md `git-manager | landed` rows.
+- Route WO for an audit-gap fix without task packet → QA WO to qa-verifier, `Read:` = landed DEC + `compliance-audit-M{k}.md` §Gaps, own Project. QA lands → route WO again.
+- QA route: FAIL → fix WO to the fix owner; PASS → re-audit WO to compliance-auditor once every fix WO of that audit has QA PASS, else `Next: none`.
 - WO `Full suite {plan}` → full suite, lint, types, format once, 0 new vs baseline → DEC `Decision: full suite {plan} · 0 new`, script opens the audit; new failure → fix WO to owner of the task that touched it.
 - Clean-up: WO `Do: clean` (milestone end) and route WO for landed flow-end docs → `flow.ts clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} flow/WO-n`; none → `Next: none`.
