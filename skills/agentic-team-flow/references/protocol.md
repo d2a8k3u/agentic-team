@@ -78,7 +78,7 @@ Milestones: research-plan.md, research/, research.md, handover.md single; prd-M{
 
 Header: `## {KIND}-{n} · {YYYY-MM-DD HH:MM} · {author}[ → {assignee}] · {title}`
 - n, time: set by `flow.ts append` (§Finish). Author = your role. Assignee (role or `user`) only on WO, Q.
-- Body: `- Key: value` lines only. Caps: WO 6 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars.
+- Body: `- Key: value` lines only. Caps: WO 6 · Q 4 · DEC 4 · DONE 5 lines; any line ≤200 chars, Project path not counted.
 - Append-only: never edit / delete entries.
 
 | Kind | Required | Optional |

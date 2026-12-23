@@ -504,6 +504,40 @@ test("full suite then audit", () => {
   }
 });
 
+test("integrate landing retires the conflicting WO", () => {
+  const book = FlowBook.of([{ qa: "spot-check" }]);
+  const task = book.routeOne().id;
+  const closedBy = book.close(task);
+  const conflict = book.only(
+    failureDraft({
+      workOrder: task,
+      closedBy,
+      kind: "conflict",
+      reason: "cherry-pick conflict",
+      tasks: [1],
+      branch: `flow/${task}`,
+    }),
+  );
+  const [, integrate = ""] = book.append(
+    [
+      `## DONE-a · git-manager · Conflict ${task}`,
+      `- Closes: ${conflict}`,
+      "- Result: integrate WO opened",
+      `- Evidence: ${closedBy}`,
+      "- Next: WO-a",
+      "",
+      `## WO-a · git-manager → engineer · Integrate ${task}`,
+      "- Read: packets/task-1.md",
+      `- Do: integrate flow/${task} ${project("WO-a")}`,
+      "- Done when: packet Test line green",
+    ].join("\n"),
+  );
+
+  book.finish(integrate, "green");
+
+  assert.deepEqual(brief([book.routeOne()]), [`git-manager · Full suite ${PLAN}`]);
+});
+
 test("landing outside the plan routes to git-manager", () => {
   const book = FlowBook.of([{ qa: "spot-check" }]);
   const [, , docsFix] = book.append(

@@ -8,12 +8,12 @@ import {
   landedDecision,
   landedRecordOf,
   NO_REFERENCE,
-  namedProject,
   PACKETS_DIR_NAME,
   referenceTokens,
   resolvers,
   type TestResult,
   tasksOf,
+  unfinishedWorkIds,
   VERDICT_ROLES,
   type Verdict,
   verdictsOf,
@@ -107,8 +107,7 @@ interface Ledger {
   readonly fullSuites: readonly Placed[];
   readonly openedKeys: ReadonlySet<string>;
   readonly answers: ReadonlyMap<string, readonly string[]>;
-  readonly resolved: ReadonlyMap<string, string>;
-  readonly landedWorkOrders: ReadonlySet<string>;
+  readonly unfinished: ReadonlySet<string>;
 }
 
 interface Draft {
@@ -326,8 +325,7 @@ function ledgerOf(plan: Plan | null, entries: readonly Entry[]): Ledger {
     fullSuites,
     openedKeys,
     answers: answeredBlocks(entries, resolved),
-    resolved,
-    landedWorkOrders: new Set(landings.map((landing) => landing.record.workOrder)),
+    unfinished: unfinishedWorkIds(entries, resolved),
   };
 }
 
@@ -335,11 +333,6 @@ function historyOf(ledger: Ledger, task: number): TaskHistory {
   const history = ledger.histories.get(task);
   if (history === undefined) throw new RangeError(`Task ${task} is not in the plan`);
   return history;
-}
-
-function isUnfinished(workOrder: Entry, ledger: Ledger): boolean {
-  if (!ledger.resolved.has(workOrder.id)) return true;
-  return namedProject(workOrder) !== null && !ledger.landedWorkOrders.has(workOrder.id);
 }
 
 function landingsWithCommits(history: TaskHistory): readonly Landed[] {
@@ -601,8 +594,8 @@ function ruleStep(task: PlanTask, context: RouteContext): Step {
 }
 
 function stepOf(task: PlanTask, context: RouteContext): Step {
-  const open = historyOf(context.ledger, task.number).workOrders.filter((workOrder) =>
-    isUnfinished(workOrder, context.ledger),
+  const open = historyOf(context.ledger, task.number).workOrders.filter(({ id }) =>
+    context.ledger.unfinished.has(id),
   );
   if (open.length === 0) return ruleStep(task, context);
   const onlyReviews = open.every(({ author, assignee }) => author === FLOW && isLens(assignee));

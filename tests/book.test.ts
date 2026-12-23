@@ -901,6 +901,22 @@ function headerWithWorktrees(worktrees: string): string {
   return BOOK_HEADER.replaceAll("Branch main · ", `Branch main · Worktrees ${worktrees} · `);
 }
 
+describe("ProjectPathCapTest", () => {
+  test("line cap does not count the Project path", () => {
+    const longWorktrees = `/${"deep/".repeat(60)}repo/.agent-docs/worktrees`;
+    const project = `Project ${longWorktrees}/cm-flow-s-WO-2-wt · branch flow/WO-2`;
+    const cases = [
+      [164, []],
+      [165, ["line 17: WO-2 (git-manager) line has 201 chars, cap 200"]],
+    ] as const;
+    for (const [workChars, problems] of cases) {
+      const text = codeHandoff(`${"x".repeat(workChars)} · ${project}`);
+
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, String(workChars));
+    }
+  });
+});
+
 describe("HandoffRulesTest", () => {
   test("edge outside matrix rejected from the cutoff minute", () => {
     const outsideMatrix = [
@@ -1268,6 +1284,26 @@ function scriptWorkOrder(number: number, assignee: string, read: string): string
   );
 }
 
+function integrateWorkOrder(number: number, integrated: number): string {
+  const worktree = `${DEFAULT_WORKTREES}/cm-flow-s-WO-${number}-wt`;
+  return (
+    `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:${twoDigits(number)} · git-manager → engineer · Integrate\n` +
+    "- Read: packets/task-3.md\n" +
+    `- Do: integrate flow/WO-${integrated} · Project ${worktree} · branch flow/WO-${number}\n` +
+    "- Done when: integrated"
+  );
+}
+
+function closingDecision(number: number, closed: number): string {
+  return (
+    `## DEC-${number} · ${AFTER_HANDOFF_CUTOFF} 10:${twoDigits(number)} · ${DISPATCHER_NAME} · WO-${closed} dropped\n` +
+    `- Decision: WO-${closed} superseded\n` +
+    "- Why: replaced by later work\n" +
+    `- By: ${DISPATCHER_NAME}\n` +
+    `- Answers: WO-${closed}`
+  );
+}
+
 function withoutProject(workOrderText: string): string {
   return workOrderText.replace(/ · Project .*$/mu, "");
 }
@@ -1506,6 +1542,14 @@ describe("ScriptEntriesTest", () => {
     const waiting = `${workOrder(2, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF)}\n- After: WO-1`;
     const plainWork = workOrder(1, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF);
     const released = "WO-2 → engineer · Step 2";
+    const integrated = [
+      SCRIPT_TASK,
+      waiting,
+      SCRIPT_TASK_DONE,
+      integrateWorkOrder(3, 1),
+      closure(2, "engineer", 3),
+    ];
+    const reintegrated = [...integrated, integrateWorkOrder(4, 3), closure(3, "engineer", 4)];
     const cases = [
       ["worktree work closed, not landed", [SCRIPT_TASK, waiting, SCRIPT_TASK_DONE], "idle"],
       [
@@ -1514,6 +1558,22 @@ describe("ScriptEntriesTest", () => {
         released,
       ],
       ["plain work closed", [plainWork, waiting, SCRIPT_TASK_DONE], released],
+      ["integrate work closed, not landed", integrated, "idle"],
+      [
+        "integrate work landed",
+        [...integrated, landedEntry(1, 3, { why: "DONE-2 closes WO-3" })],
+        released,
+      ],
+      [
+        "integrate chain landed",
+        [...reintegrated, landedEntry(1, 4, { why: "DONE-3 closes WO-4" })],
+        released,
+      ],
+      [
+        "worktree work closed by a decision",
+        [SCRIPT_TASK, waiting, closingDecision(1, 1)],
+        released,
+      ],
     ] as const;
     for (const [name, entries, expected] of cases) {
       assert.equal(nextOf(book(...entries)), expected, name);

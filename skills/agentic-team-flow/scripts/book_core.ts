@@ -71,6 +71,7 @@ export const AGENT_DOCS = ".agent-docs";
 export const DEFAULT_WORKTREES = `${AGENT_DOCS}/worktrees`;
 export const PROJECT_PATTERN =
   /· Project (?<path>\S+) · branch (?<branch>\S+)(?: · repo (?<repo>\S+))?/u;
+const INTEGRATE_PATTERN = /^integrate flow\/(?<workOrder>WO-\d+)(?:\s|$)/u;
 export const COMMITTING_ROLES: ReadonlySet<string> = new Set([
   "engineer",
   "tech-writer",
@@ -514,6 +515,12 @@ function splitBlocks(text: string): { blocks: readonly Block[]; problems: readon
   return { blocks, problems };
 }
 
+function cappedLength(line: string): number {
+  const projectPaths = allMatches(PROJECT_PATTERN, line).map((project) => group(project, "path"));
+  const uncapped = projectPaths.reduce((total, path) => total + codePointLength(path), 0);
+  return codePointLength(line) - uncapped;
+}
+
 function parseBlock(block: Block): { entry: Entry; problems: readonly string[] } {
   const fields: Field[] = [];
   const unparsed: number[] = [];
@@ -532,7 +539,7 @@ function parseBlock(block: Block): { entry: Entry; problems: readonly string[] }
   };
   const lines: readonly NumberedLine[] = [[block.headerLine, block.headerText], ...block.body];
   const longLines = lines
-    .map(([number, line]) => [number, codePointLength(line)] as const)
+    .map(([number, line]) => [number, cappedLength(line)] as const)
     .filter(([, length]) => length > LINE_CHAR_CAP)
     .map(([number, length]) =>
       problem(number, `line has ${length} chars, cap ${LINE_CHAR_CAP}`, entry),
@@ -1295,19 +1302,35 @@ function fieldHint(workOrder: Entry, key: string): string {
   return value === undefined ? "" : ` · ${key.toLowerCase()} ${value}`;
 }
 
-function unfinishedWorkIds(
+function integratedWorkOrder(workOrder: Entry): string | null {
+  const work = workOrder.fields.find((field) => field.key === "Do")?.value ?? "";
+  return INTEGRATE_PATTERN.exec(work)?.groups?.workOrder ?? null;
+}
+
+function settledWorkIds(entries: readonly Entry[]): ReadonlySet<string> {
+  const settled = new Set(entries.flatMap((entry) => landedRecordOf(entry)?.workOrder ?? []));
+  for (const entry of entries.toReversed()) {
+    const integrated = entry.kind === "WO" ? integratedWorkOrder(entry) : null;
+    if (integrated !== null && settled.has(entry.id)) settled.add(integrated);
+  }
+  return settled;
+}
+
+export function unfinishedWorkIds(
   entries: readonly Entry[],
   resolved: ReadonlyMap<string, string>,
 ): ReadonlySet<string> {
-  const landed = new Set(entries.flatMap((entry) => landedRecordOf(entry)?.workOrder ?? []));
+  const kinds = new Map(entries.map((entry) => [entry.id, entry.kind]));
+  const settled = settledWorkIds(entries);
+  const awaitsLanding = (workOrder: Entry, closer: string): boolean =>
+    kinds.get(closer) === "DONE" && namedProject(workOrder) !== null && !settled.has(workOrder.id);
   return new Set(
     entries
       .filter((entry) => entry.kind === "WO")
-      .filter(
-        (workOrder) =>
-          !resolved.has(workOrder.id) ||
-          (namedProject(workOrder) !== null && !landed.has(workOrder.id)),
-      )
+      .filter((workOrder) => {
+        const closer = resolved.get(workOrder.id);
+        return closer === undefined || awaitsLanding(workOrder, closer);
+      })
       .map((workOrder) => workOrder.id),
   );
 }
