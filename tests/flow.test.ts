@@ -1239,29 +1239,6 @@ describe("GitFlowTest", () => {
     }
   });
 
-  test("bare land never runs a Test cmd", async () => {
-    const f = new GitFlowFixture();
-    await f.flow("open", "WO-1");
-    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
-    const packets = join(dirname(f.bookPath), "packets");
-    mkdirSync(packets);
-    writeFileSync(
-      join(packets, "task-1.md"),
-      `# Task 1\n\n## Test (exact cmd) · Done when\n- Test: \`touch ${f.marker}\`\n`,
-    );
-    const before = f.recordPlan(
-      [baselineDecision(1), openedWorkOrder(1, f.worktree("WO-1")), closingDone(1, 1, sha)],
-      1,
-    );
-
-    const [code, out] = await f.flow("land", "WO-1");
-
-    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
-    assert.equal(existsSync(f.marker), false);
-    assert.equal(f.readBook(), before + landedEntry(2, "WO-1", "DONE-1", `${sha} (ff) · tasks 1`));
-    assert.equal(f.worktreeCount(), 2);
-  });
-
   test("land refuses while a stopped run stands", async () => {
     const f = new GitFlowFixture();
     await f.flow("open", "WO-1");
@@ -2812,6 +2789,27 @@ describe("append landing", () => {
     );
   });
 
+  test("the Test run limit caps the tests inside a long deadline", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordMilestone([{ test: "sleep 30" }], [1]);
+    const limits = { testRunLimitMs: 2_000, appendDeadlineMs: 540_000, maxOpened: 5 };
+
+    const [code, out] = await appendDraft(
+      f.bookPath,
+      landingDone(1, sha),
+      FIXED_NOW,
+      f.root,
+      limits,
+    );
+
+    const landed = `landed WO-1 ${sha} (ff) · tests red · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    const why = scriptEntries(f.readBook())[0]?.[2] ?? "";
+    assert.match(why, /^DONE-1 closes WO-1 · tested on [0-9a-f]{7} · timed out after 2 s · log /u);
+  });
+
   test("append out of time before the lock writes nothing", async () => {
     const f = new LandingFixture();
     const before = f.startWaveBook();
@@ -2991,6 +2989,21 @@ describe("append landing", () => {
     ]);
     assert.equal(git(f.worktree("WO-2"), "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-2");
     assert.deepEqual(f.trialLeftovers(), []);
+  });
+
+  test("bare land never runs a pinned Test cmd", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const tasks = [{ test: `touch ${f.marker}` }, { test: "true", deps: [1] }];
+    const before = f.recordMilestone(tasks, [1], [closingDone(1, 1, sha)]);
+
+    const [code, out] = await f.flow("land", "WO-1");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
+    assert.equal(existsSync(f.marker), false);
+    assert.equal(f.readBook(), before + landedEntry(3, "WO-1", "DONE-1", `${sha} (ff) · tasks 1`));
+    assert.deepEqual([f.worktreeCount(), existsSync(f.scratch())], [2, false]);
   });
 });
 
