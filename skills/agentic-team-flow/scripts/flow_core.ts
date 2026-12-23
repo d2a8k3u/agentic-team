@@ -21,6 +21,8 @@ export const EXIT_OWNER_ACTION = 1;
 export const GITLINK_MODE = "160000";
 
 const SHORT_COMMIT_ID_CHARS = 7;
+const TRIAL_REASON_CHAR_CAP = 80;
+const WHY_PART_SEPARATOR = " · ";
 const SHA256_COMMIT_ID_CHARS = 64;
 const COMMIT_ID_TOKEN_PATTERN = new RegExp(
   `\\b[0-9a-f]{${SHORT_COMMIT_ID_CHARS},${SHA256_COMMIT_ID_CHARS}}\\b`,
@@ -81,6 +83,13 @@ export interface Workspace {
   readonly scratch: string;
 }
 
+export interface TrialReport {
+  readonly tip: string;
+  readonly reason: string;
+  readonly skipped: readonly number[];
+  readonly log: string | null;
+}
+
 export interface ConfigInclude {
   readonly origin: string;
   readonly value: string;
@@ -130,6 +139,20 @@ export function evidenceTipProblem(
   }
   if (evidenceNames(done, tip)) return null;
   return `${done.id} Evidence lacks ${branch} tip ${tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
+}
+
+export function trialWhy(report: TrialReport, roomChars: number): string {
+  const tested = `tested on ${report.tip.slice(0, SHORT_COMMIT_ID_CHARS)}`;
+  const skippedTasks = report.skipped.map((task) => `Task ${task}`).join(", ");
+  const closing = [
+    ...(report.skipped.length === 0 ? [] : [`skipped ${skippedTasks} red`]),
+    ...(report.log === null ? [] : [`log ${report.log}`]),
+  ];
+  const kept = [tested, ...closing].join(WHY_PART_SEPARATOR);
+  const reasonRoom = roomChars - Array.from(kept).length - WHY_PART_SEPARATOR.length;
+  const reasonChars = Math.max(0, Math.min(TRIAL_REASON_CHAR_CAP, reasonRoom));
+  const reason = Array.from(report.reason).slice(0, reasonChars).join("").trimEnd();
+  return [tested, ...(reason === "" ? [] : [reason]), ...closing].join(WHY_PART_SEPARATOR);
 }
 
 export function unrecordedOwnShas(

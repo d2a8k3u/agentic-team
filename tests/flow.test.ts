@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -37,9 +38,11 @@ import {
   landVerdict,
   ownsPlanTask,
   reachesWritableRoot,
+  trialWhy,
   unrecordedOwnShas,
 } from "../skills/agentic-team-flow/scripts/flow_core.ts";
 import {
+  appendDraft,
   landWorkOrder,
   loadWorkspace,
   main,
@@ -157,6 +160,15 @@ function landedEntry(
     `- Why: ${done} closes ${workOrder} · ${why}\n` +
     "- By: flow\n" +
     "- Answers: none\n"
+  );
+}
+
+function routeEntry(number: number, workOrder: string, landing: string): string {
+  return (
+    `\n## WO-${number} · 2026-12-13 09:00 · flow → git-manager · Route ${workOrder}\n` +
+    `- Read: ${landing}\n` +
+    `- Do: route landed ${workOrder} outside plan\n` +
+    "- Done when: per handoffs.md\n"
   );
 }
 
@@ -296,13 +308,16 @@ function linesText(lines: readonly string[]): string {
 }
 
 class GitFlowFixture {
-  readonly base = tempDir();
-  readonly temp = join(this.base, "temp");
-  root = join(this.base, "repo");
+  readonly base: string;
+  readonly temp: string;
+  root: string;
   bookPath: string;
   readonly baseSha: string;
 
-  constructor() {
+  constructor(base: string = tempDir()) {
+    this.base = base;
+    this.temp = join(base, "temp");
+    this.root = join(base, "repo");
     mkdirSync(this.root);
     mkdirSync(this.temp);
     initRepository(this.root);
@@ -631,6 +646,51 @@ describe("EvidenceTipTest", () => {
       assert.ok(workOrder !== undefined, name);
 
       assert.equal(ownsPlanTask(workOrder, plan), expected, name);
+    }
+  });
+});
+
+describe("TrialWhyTest", () => {
+  test("the reason gives way so the log path stays inside the line", () => {
+    const tip = "0123456789abcdef0123456789abcdef01234567";
+    const log = "logs/WO-1-tests-0a1b2c3d.log";
+    const tested = "tested on 0123456";
+    const logged = `log ${log}`;
+    const atCap = "r".repeat(80);
+    const roomForTenReasonChars = `${tested} · ${"r".repeat(10)} · ${logged}`.length;
+    type Case = readonly [string, string, readonly number[], string | null, number, string];
+    const cases: readonly Case[] = [
+      ["green with a log", "", [], log, 200, `${tested} · ${logged}`],
+      ["reason at the cap", atCap, [], log, 200, `${tested} · ${atCap} · ${logged}`],
+      ["reason one past the cap", `${atCap}r`, [], log, 200, `${tested} · ${atCap} · ${logged}`],
+      [
+        "reason cut to the room the log leaves",
+        atCap,
+        [],
+        log,
+        roomForTenReasonChars,
+        `${tested} · ${"r".repeat(10)} · ${logged}`,
+      ],
+      [
+        "no room for a reason",
+        atCap,
+        [],
+        log,
+        `${tested} · ${logged}`.length,
+        `${tested} · ${logged}`,
+      ],
+      [
+        "red deps skipped",
+        "",
+        [2, 3],
+        log,
+        200,
+        `${tested} · skipped Task 2, Task 3 red · ${logged}`,
+      ],
+      ["not run", "not run: trial conflict", [], null, 200, `${tested} · not run: trial conflict`],
+    ];
+    for (const [name, reason, skipped, logPath, room, expected] of cases) {
+      assert.equal(trialWhy({ tip, reason, skipped, log: logPath }, room), expected, name);
     }
   });
 });
@@ -1249,7 +1309,7 @@ describe("GitFlowTest", () => {
 
     assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
     const landed = landedEntry(2, "WO-1", "DONE-1", `${sha} (ff) · tasks none`, IN_SESSION_WHY);
-    assert.equal(f.readBook(), before + landed);
+    assert.equal(f.readBook(), before + landed + routeEntry(2, "WO-1", "DEC-2"));
     assert.equal(f.flowBranches(), "flow/WO-1");
   });
 
@@ -2160,15 +2220,15 @@ class MultiRepoFixture {
     assert.equal(code, 0, out);
   }
 
-  async finish(workOrder: string, evidence: string): Promise<string> {
-    const draft =
-      `## DONE-a · engineer · ${workOrder} done\n` +
+  finish(workOrder: string, evidence: string): string {
+    const closed = parseBook(this.readBook()).entries.filter((entry) => entry.kind === "DONE");
+    const done =
+      `\n## DONE-${closed.length + 1} · 2026-12-13 09:00 · engineer · ${workOrder} done\n` +
       `- Closes: ${workOrder}\n` +
       "- Result: built\n" +
       `- Evidence: ${evidence}\n` +
       "- Next: none\n";
-    const [code] = await this.append(draft);
-    assert.equal(code, 0, workOrder);
+    appendFileSync(this.bookPath, done);
     return this.readBook();
   }
 }
@@ -2258,8 +2318,8 @@ describe("MultiRepoFlowTest", () => {
     const web = f.repository("web");
     const exported = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
     const shown = commitFile(f.worktree("WO-3"), "app/page.py", "ON = 1\n", "feat: page");
-    await f.finish("WO-2", exported);
-    const before = await f.finish("WO-3", shown);
+    f.finish("WO-2", exported);
+    const before = f.finish("WO-3", shown);
 
     const first = await f.flow("land", "WO-2", IN_SESSION);
     const second = await f.flow("land", "WO-3", IN_SESSION);
@@ -2279,7 +2339,9 @@ describe("MultiRepoFlowTest", () => {
       f.readBook(),
       before +
         landedEntry(3, "WO-2", "DONE-2", `${exported} (ff) · tasks none`, IN_SESSION_WHY) +
-        landedEntry(4, "WO-3", "DONE-3", `${shown} (ff) · tasks none`, IN_SESSION_WHY),
+        routeEntry(4, "WO-2", "DEC-3") +
+        landedEntry(4, "WO-3", "DONE-3", `${shown} (ff) · tasks none`, IN_SESSION_WHY) +
+        routeEntry(5, "WO-3", "DEC-4"),
     );
   });
 
@@ -2289,7 +2351,7 @@ describe("MultiRepoFlowTest", () => {
     await f.openIn("back-end");
     const two = commitFile(f.worktree("WO-2"), "app/core.py", "ON = 2\n", "feat: two");
     const tip = commitFile(f.integration("back-end"), "app/core.py", "ON = 3\n", "feat: three");
-    const before = await f.finish("WO-2", two);
+    const before = f.finish("WO-2", two);
 
     const result = await f.flow("land", "WO-2", IN_SESSION);
 
@@ -2343,7 +2405,7 @@ describe("MultiRepoFlowTest", () => {
     await f.join("back-end");
     await f.openIn("back-end");
     const landed = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
-    await f.finish("WO-2", landed);
+    f.finish("WO-2", landed);
 
     const [code, out] = await f.flow("land", "WO-2", IN_SESSION);
 
@@ -2358,7 +2420,7 @@ describe("MultiRepoFlowTest", () => {
     await f.join("back-end");
     await f.openIn("back-end");
     const sha = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat: export");
-    const before = await f.finish("WO-2", sha);
+    const before = f.finish("WO-2", sha);
 
     const result = await f.flow("land", "WO-2");
 
@@ -2367,6 +2429,568 @@ describe("MultiRepoFlowTest", () => {
     const integration = f.integration("back-end");
     assert.equal(git(integration, "rev-parse", "--short", "HEAD"), f.baseSha("back-end"));
     assert.equal(f.readBook(), before);
+  });
+});
+
+const MILESTONE_PLAN = "plan-M9.md";
+const MILESTONE_PRD = "prd-M9.md";
+const PACKETS_DIR = "packets";
+const BASELINE_ID = "DEC-2";
+const SCRIPT_STAMP = "2026-12-13 09:00";
+const SCRIPT_FIELDS = ["Decision", "Why", "Read", "Do"];
+const TEST_LOG_PATTERN = /-tests-[0-9a-f]{8}\.log/gu;
+const TEST_LOG_MASK = "-tests-HEX8.log";
+const TRIAL_PREFIX = "trial-";
+const SHORT_TEMP_PARENT = "/tmp";
+const DEADLINE_WALL_BUDGET_MS = 15_000;
+const PIPE_PLAN_TIMEOUT_MS = 10_000;
+
+interface MilestoneTask {
+  readonly test: string;
+  readonly deps?: readonly number[];
+}
+
+function taskRefs(tasks: readonly number[]): string {
+  return tasks.map((task) => `Task ${task}`).join(", ");
+}
+
+function milestonePlan(tasks: readonly MilestoneTask[]): string {
+  const numbered = tasks.map((task, index) => ({ number: index + 1, deps: task.deps ?? [] }));
+  const lines = numbered.map(
+    ({ number, deps }) =>
+      `- Task ${number}: Step ${number} · Owner engineer · ` +
+      `Deps ${deps.length === 0 ? "none" : taskRefs(deps)} · Model opus · ` +
+      `Lenses none · Risk normal · QA spot-check · ${PACKETS_DIR}/task-${number}.md`,
+  );
+  const waves = [true, false]
+    .map((independent) => numbered.filter(({ deps }) => (deps.length === 0) === independent))
+    .filter((wave) => wave.length > 0)
+    .map(
+      (wave, index) => `W${index + 1}: ${wave.map(({ number }) => `Task ${number}`).join(" ∥ ")}`,
+    );
+  const coverage = ["## Coverage", "| id | task |", "|---|---|", "| FR-1 | Task 1 |"];
+  return [
+    "# Plan",
+    "",
+    "## Tasks",
+    ...lines,
+    "",
+    ...coverage,
+    "",
+    "## Waves",
+    waves.join(" → "),
+    "",
+  ].join("\n");
+}
+
+function packetOf(test: string): string {
+  return `# Task\nOwner: engineer\n\n## Test (exact cmd) · Done when\n- Test: \`${test}\`\n`;
+}
+
+function testsDigest(tasks: readonly MilestoneTask[]): string {
+  const commands = tasks.map((task) => task.test).join("\n");
+  return createHash("sha256").update(commands).digest("hex").slice(0, 8);
+}
+
+function milestoneBaseline(digest: string): string {
+  return (
+    `## ${BASELINE_ID} · 2026-10-01 10:02 · git-manager · Baseline\n` +
+    `- Decision: baseline ${MILESTONE_PLAN} · tests ${digest} · unit: none\n` +
+    "- Why: suite green\n" +
+    "- By: git-manager\n" +
+    "- Answers: none"
+  );
+}
+
+function plannedWorkOrder(number: number, task: number, worktree: string): string {
+  return (
+    `## WO-${number} · 2026-10-01 11:0${number} · flow → engineer · Task ${task}: Step ${task}\n` +
+    `- Read: ${PACKETS_DIR}/task-${task}.md; ${BASELINE_ID}\n` +
+    `- Do: impl per packet, TDD, commit · Project ${worktree} · branch flow/WO-${number}\n` +
+    "- Done when: packet Test line green"
+  );
+}
+
+function landingDone(
+  workOrder: number,
+  evidence: string,
+  author: string = "engineer",
+  result: string = "built",
+): string {
+  return (
+    `## DONE-a · ${author} · Work done\n` +
+    `- Closes: WO-${workOrder}\n` +
+    `- Result: ${result}\n` +
+    `- Evidence: ${evidence}\n` +
+    "- Next: none\n"
+  );
+}
+
+function greenLanding(number: number, workOrder: number, done: number, sha: string): string {
+  return (
+    `## DEC-${number} · 2026-10-01 12:0${number} · flow · Landed WO-${workOrder}\n` +
+    `- Decision: landed WO-${workOrder} · ${sha} (ff) · tasks 1 · tests green\n` +
+    `- Why: DONE-${done} closes WO-${workOrder}\n` +
+    "- By: flow\n" +
+    "- Answers: none"
+  );
+}
+
+function qaWorkOrder(number: number, landing: string, worktree: string): string {
+  return (
+    `## WO-${number} · 2026-10-01 12:0${number + 2} · flow → qa-verifier · QA Task 1\n` +
+    `- Read: ${landing}; ${PACKETS_DIR}/task-1.md\n` +
+    `- Do: verify, fixes committed · Project ${worktree} · branch flow/WO-${number}\n` +
+    "- Done when: Result Task 1 PASS|FAIL"
+  );
+}
+
+function scriptEntries(book: string): readonly (readonly string[])[] {
+  return parseBook(book)
+    .entries.filter((entry) => entry.author === "flow" && entry.time === SCRIPT_STAMP)
+    .map((entry) => [
+      `${entry.id} ${entry.title}`,
+      ...entry.fields
+        .filter((field) => SCRIPT_FIELDS.includes(field.key))
+        .map((field) => field.value.replace(TEST_LOG_PATTERN, TEST_LOG_MASK)),
+    ]);
+}
+
+class LandingFixture extends GitFlowFixture {
+  constructor() {
+    super(tempDir(SHORT_TEMP_PARENT));
+  }
+
+  writeMilestone(tasks: readonly MilestoneTask[]): void {
+    const flowDir = dirname(this.bookPath);
+    mkdirSync(join(flowDir, PACKETS_DIR), { recursive: true });
+    writeFileSync(join(flowDir, MILESTONE_PLAN), milestonePlan(tasks));
+    tasks.forEach((task, index) => {
+      writeFileSync(join(flowDir, PACKETS_DIR, `task-${index + 1}.md`), packetOf(task.test));
+    });
+  }
+
+  recordMilestone(
+    tasks: readonly MilestoneTask[],
+    openTasks: readonly number[],
+    later: readonly string[] = [],
+  ): string {
+    this.writeMilestone(tasks);
+    const entries = [
+      depsDecision(1, ".venv"),
+      milestoneBaseline(testsDigest(tasks)),
+      ...openTasks.map((task, index) =>
+        plannedWorkOrder(index + 1, task, this.worktree(`WO-${index + 1}`)),
+      ),
+      ...later,
+    ];
+    const text = `${BOOK_HEADER}\n${entries.join("\n\n")}\n`;
+    this.writeBook(text);
+    return text;
+  }
+
+  testLog(workOrder: string): string {
+    return `.agent-docs/worktrees/cm-flow-${SLUG}-scratch/logs/${workOrder}${TEST_LOG_MASK}`;
+  }
+
+  trialLeftovers(): readonly string[] {
+    return readdirSync(this.scratch()).filter((name) => name.startsWith(TRIAL_PREFIX));
+  }
+}
+
+describe("append landing", () => {
+  test("append lands a task and opens its dependent", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const exported = { test: "test -f app/export.py" };
+    f.recordMilestone([exported, { ...exported, deps: [1] }, { test: "true" }], [1, 3]);
+
+    const [code, out, err] = await f.append(landingDone(1, sha));
+
+    const landed = `landed WO-1 ${sha} (ff) · tests green · ${LOCK_HOLD_MASK}\n`;
+    assert.deepEqual([code, lockHoldMasked(out), err], [0, `DONE-1 DEC-3 WO-3\n${landed}`, ""]);
+    assert.equal(f.head(), sha);
+    const dependent = f.worktree("WO-3");
+    assert.deepEqual(scriptEntries(f.readBook()), [
+      [
+        "DEC-3 Landed WO-1",
+        `landed WO-1 · ${sha} (ff) · tasks 1 · tests green`,
+        `DONE-1 closes WO-1 · tested on ${sha} · log ${f.testLog("WO-1")}`,
+      ],
+      [
+        "WO-3 Task 2: Step 2",
+        `${PACKETS_DIR}/task-2.md; ${BASELINE_ID}`,
+        `impl per packet, TDD, commit · Project ${dependent} · branch flow/WO-3`,
+      ],
+    ]);
+    assert.equal(git(dependent, "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-3");
+    assert.deepEqual(f.trialLeftovers(), []);
+  });
+
+  test("QA fix commit lands", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const built = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    git(f.root, "merge", "--ff-only", "--quiet", "flow/WO-1");
+    await f.flow("open", "WO-2");
+    const fix = commitFile(f.worktree("WO-2"), "app/fix.py", "ON = 1\n", "fix(export): edge");
+    f.recordMilestone(
+      [{ test: "test -f app/fix.py" }],
+      [1],
+      [
+        closingDone(1, 1, built),
+        greenLanding(3, 1, 1, built),
+        qaWorkOrder(2, "DEC-3", f.worktree("WO-2")),
+      ],
+    );
+
+    const [code, out] = await f.append(landingDone(2, fix, "qa-verifier", "Task 1 PASS · ok"));
+
+    const landed = `landed WO-2 ${fix} (ff) · tests green · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    assert.equal(f.head(), fix);
+    assert.deepEqual(scriptEntries(f.readBook())[0], [
+      "DEC-4 Landed WO-2",
+      `landed WO-2 · ${fix} (ff) · tasks 1 · tests green`,
+      `DONE-2 closes WO-2 · tested on ${fix} · log ${f.testLog("WO-2")}`,
+    ]);
+  });
+
+  test("conflict records the DONE and a git-manager WO", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const two = commitFile(f.worktree("WO-1"), "app/models.py", "VALUE = 2\n", "feat(app): two");
+    const three = commitFile(f.root, "app/models.py", "VALUE = 3\n", "feat(app): three");
+    f.recordMilestone([{ test: "true" }, { test: "true", deps: [1] }], [1]);
+
+    const result = await f.append(landingDone(1, two));
+
+    assert.deepEqual(result, [0, "DONE-1 WO-2\nconflict WO-1 → WO-2 git-manager\n", ""]);
+    assert.deepEqual([f.head(), f.trackedChanges(), f.pickInProgress()], [three, "", false]);
+    const book = parseBook(f.readBook()).entries.map((entry) => `${entry.id} ${entry.title}`);
+    assert.deepEqual(book.slice(3), ["DONE-1 Work done", "WO-2 Land conflict WO-1"]);
+    const [, read, work = ""] = scriptEntries(f.readBook())[0] ?? [];
+    assert.equal(read, `DONE-1; ${PACKETS_DIR}/task-1.md`);
+    assert.equal(work.startsWith("conflict flow/WO-1: cherry-pick "), true, work);
+  });
+
+  test("git error records an error WO", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordMilestone([{ test: "true" }], [1]);
+    git(f.root, "checkout", "--quiet", "-b", "other");
+
+    const result = await f.append(landingDone(1, sha));
+
+    const reason = `main tree is on other, flow branch is ${FLOW_BRANCH}`;
+    const line = `error WO-1 → WO-2 git-manager: ${reason}\n`;
+    assert.deepEqual(result, [0, `DONE-1 WO-2\n${line}`, ""]);
+    assert.equal(f.head(), f.baseSha);
+    assert.deepEqual(scriptEntries(f.readBook()), [
+      ["WO-2 Land error WO-1", `DONE-1; ${PACKETS_DIR}/task-1.md`, `error flow/WO-1: ${reason}`],
+    ]);
+  });
+
+  test("red Test opens a fix WO", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const failing = `test -f app/${"absent-".repeat(12)}module.py`;
+    f.recordMilestone([{ test: failing }], [1]);
+
+    const [code, out] = await f.append(landingDone(1, sha));
+
+    const landed = `landed WO-1 ${sha} (ff) · tests red · ${LOCK_HOLD_MASK}\n`;
+    assert.deepEqual([code, lockHoldMasked(out)], [0, `DONE-1 DEC-3 WO-2\n${landed}`]);
+    assert.equal(f.head(), sha);
+    const [landing = [], fix] = scriptEntries(f.readBook());
+    const [title, decision, why = ""] = landing;
+    assert.deepEqual(
+      [title, decision],
+      ["DEC-3 Landed WO-1", `landed WO-1 · ${sha} (ff) · tasks 1 · tests red`],
+    );
+    const tested = `DONE-1 closes WO-1 · tested on ${sha} · \`test -f app/absent-`;
+    assert.equal(why.startsWith(tested), true, why);
+    assert.equal(why.endsWith(` · log ${f.testLog("WO-1")}`), true, why);
+    assert.deepEqual(fix, [
+      "WO-2 Fix Task 1: red",
+      `DEC-3; ${PACKETS_DIR}/task-1.md`,
+      `fix per DEC-3, TDD, commit · Project ${f.worktree("WO-2")} · branch flow/WO-2`,
+    ]);
+    assert.deepEqual(f.trialLeftovers(), []);
+  });
+
+  test("append retry records already", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const tip = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    commitFile(f.root, "app/other.py", "ON = 1\n", "feat(other): add");
+    git(f.root, "cherry-pick", tip);
+    const picked = f.head();
+    f.recordMilestone([{ test: "test -f app/other.py && test -f app/export.py" }], [1]);
+
+    const [code, out] = await f.append(landingDone(1, tip));
+
+    const landed = `landed WO-1 ${picked} (already) · tests green · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    assert.deepEqual([f.head(), f.pickInProgress()], [picked, false]);
+    const titles = scriptEntries(f.readBook()).map(([title]) => title);
+    assert.deepEqual(titles, ["DEC-3 Landed WO-1", `WO-2 Full suite ${MILESTONE_PLAN}`]);
+  });
+
+  test("edited Test line after baseline is red unrun", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordMilestone([{ test: "true" }], [1]);
+    const packet = join(dirname(f.bookPath), PACKETS_DIR, "task-1.md");
+    writeFileSync(packet, packetOf(`touch ${f.marker}`));
+
+    const [code, out] = await f.append(landingDone(1, sha));
+
+    const landed = `landed WO-1 ${sha} (ff) · tests red · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    const unrun = `not run: Test lines changed since ${BASELINE_ID}`;
+    assert.deepEqual(scriptEntries(f.readBook())[0], [
+      "DEC-3 Landed WO-1",
+      `landed WO-1 · ${sha} (ff) · tasks 1 · tests red`,
+      `DONE-1 closes WO-1 · tested on ${sha} · ${unrun}`,
+    ]);
+    assert.equal(existsSync(f.marker), false);
+  });
+
+  test("a trial that cannot start is red unrun", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordMilestone([{ test: `touch ${f.marker}` }], [1]);
+    const outside = join(f.base, "outside");
+    mkdirSync(outside);
+    symlinkSync(outside, f.scratch());
+
+    const [code, out] = await f.append(landingDone(1, sha));
+
+    const landed = `landed WO-1 ${sha} (ff) · tests red · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    const why = scriptEntries(f.readBook())[0]?.[2] ?? "";
+    const unrun = `DONE-1 closes WO-1 · tested on ${sha} · not run: scratch path `;
+    assert.equal(why.startsWith(unrun), true, why);
+    assert.deepEqual([existsSync(f.marker), readdirSync(outside)], [false, []]);
+  });
+
+  test("deadline bounds the tests", async (t) => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordMilestone([{ test: "sleep 30" }], [1]);
+    const limits = { testRunLimitMs: 420_000, appendDeadlineMs: 95_000, maxOpened: 5 };
+    const startedAt = performance.now();
+
+    const [code, out] = await appendDraft(
+      f.bookPath,
+      landingDone(1, sha),
+      FIXED_NOW,
+      f.root,
+      limits,
+    );
+
+    const wallMs = performance.now() - startedAt;
+    const landed = `landed WO-1 ${sha} (ff) · tests red · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, landed]);
+    assert.equal(f.head(), sha);
+    const why = scriptEntries(f.readBook())[0]?.[2] ?? "";
+    assert.match(
+      why,
+      /^DONE-1 closes WO-1 · tested on [0-9a-f]{7} · timed out after [\d.]+ s · log /u,
+    );
+    assert.equal(wallMs < DEADLINE_WALL_BUDGET_MS, true, `${Math.round(wallMs)} ms`);
+    t.diagnostic(
+      `deadline bounds the tests: wall ${Math.round(wallMs)} ms · ${out.split("\n")[1]}`,
+    );
+  });
+
+  test("append out of time before the lock writes nothing", async () => {
+    const f = new LandingFixture();
+    const before = f.startWaveBook();
+    const limits = { testRunLimitMs: 420_000, appendDeadlineMs: 30_000, maxOpened: 5 };
+
+    const appended = appendDraft(
+      f.bookPath,
+      waveDraft(f.worktree("WO-a")),
+      FIXED_NOW,
+      f.root,
+      limits,
+    );
+
+    await assert.rejects(appended, { name: "FlowError", message: "append deadline" });
+    assert.deepEqual([f.readBook(), f.worktreeCount()], [before, 1]);
+  });
+
+  test("book swapped mid-land writes nothing", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    f.recordOpened(1);
+    const book = f.readBook();
+    const decoy = join(f.base, "decoy.md");
+    writeFileSync(decoy, book);
+    const hook = join(f.root, ".git", "hooks", "post-merge");
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, `#!/bin/sh\nrm "${f.bookPath}"\nln -s "${decoy}" "${f.bookPath}"\n`);
+    chmodSync(hook, 0o755);
+
+    const swapped = await f.append(landingDone(1, sha));
+
+    assert.deepEqual(swapped, [2, "", `error: book swapped during append: ${f.bookPath}\n`]);
+    assert.deepEqual([isSymlink(f.bookPath), readFileSync(decoy, "utf8")], [true, book]);
+
+    unlinkSync(hook);
+    unlinkSync(f.bookPath);
+    f.writeBook(book);
+    const [code, out] = await f.append(landingDone(1, sha));
+
+    const recorded = `landed WO-1 ${sha} (already) · tests none · ${LOCK_HOLD_MASK}`;
+    assert.deepEqual([code, lockHoldMasked(out).split("\n")[1]], [0, recorded]);
+    assert.equal(f.head(), sha);
+  });
+
+  test("DONE with a foreign sha lands nothing", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    await f.flow("open", "WO-2");
+    const peer = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const own = commitFile(f.worktree("WO-2"), "app/report.py", "ON = 1\n", "feat(report): add");
+    const before = f.recordMilestone([{ test: `touch ${f.marker}` }, { test: "true" }], [1, 2]);
+
+    const result = await f.append(landingDone(1, own));
+
+    assert.deepEqual(result, [1, `DONE-1 Evidence lacks flow/WO-1 tip ${peer}\n`, ""]);
+    assert.deepEqual([f.head(), f.readBook()], [f.baseSha, before]);
+    assert.equal(existsSync(f.marker), false);
+  });
+
+  test("DONE on a peer's empty task WO is refused", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const before = f.recordMilestone([{ test: "true" }, { test: "true", deps: [1] }], [1]);
+
+    const result = await f.append(landingDone(1, "typo of a peer"));
+
+    assert.deepEqual(result, [1, "flow/WO-1 has no commits\n", ""]);
+    assert.deepEqual([f.readBook(), f.worktreeCount()], [before, 2]);
+  });
+
+  test("planner gate with a coverage gap is refused", async () => {
+    const f = new LandingFixture();
+    f.writeMilestone([{ test: "true" }]);
+    const prd = join(dirname(f.bookPath), MILESTONE_PRD);
+    writeFileSync(prd, "# PRD\n\n### FR-1 Export\n\n### FR-2 Import\n");
+    const planning =
+      "## WO-1 · 2026-10-01 09:00 · dispatcher → planner · Plan M9\n" +
+      "- Read: prd-M9.md\n- Do: plan + packets\n- Done when: gate open";
+    const before = `${BOOK_HEADER}\n${planning}\n`;
+    f.writeBook(before);
+    const gate =
+      "## DONE-a · planner · Plan M9 done\n" +
+      "- Closes: WO-1\n- Result: plan + packets\n- Evidence: 1 task\n- Next: WO-a\n\n" +
+      "## WO-a · planner → user · Gate plan M9\n" +
+      `- Read: ${MILESTONE_PLAN}\n- Do: approve → git-manager · amend → planner\n` +
+      "- Done when: approved\n";
+
+    const refused = await f.append(gate);
+
+    assert.deepEqual(refused, [1, `${MILESTONE_PLAN} Coverage: FR-2 has no task\n`, ""]);
+    assert.equal(f.readBook(), before);
+
+    writeFileSync(prd, "# PRD\n\n### FR-1 Export\n");
+
+    assert.deepEqual(await f.append(gate), [0, "DONE-1 WO-2\n", ""]);
+  });
+
+  test("baseline pins the Test digest and opens ready tasks", async () => {
+    const f = new LandingFixture();
+    const independent = Array.from({ length: 6 }, () => ({ test: "true" }));
+    const tasks = [...independent, { test: "true", deps: [1] }];
+    f.writeMilestone(tasks);
+    const before = f.readBook();
+    const baseline = (digest: string): string =>
+      "## DEC-a · git-manager · Baseline M9\n" +
+      `- Decision: baseline ${MILESTONE_PLAN} · tests ${digest} · unit: none\n` +
+      "- Why: suite green\n- By: git-manager\n- Answers: none\n";
+    const digest = testsDigest(tasks);
+
+    const unpinned = await f.append(baseline("00000000"));
+
+    const expected = `baseline ${MILESTONE_PLAN}: tests ${digest} expected\n`;
+    assert.deepEqual(unpinned, [1, expected, ""]);
+    assert.deepEqual([f.readBook(), f.worktreeCount()], [before, 1]);
+
+    const pinned = await f.append(baseline(digest));
+
+    assert.deepEqual(pinned, [0, "DEC-2 WO-1 WO-2 WO-3 WO-4 WO-5\n", ""]);
+    const opened = scriptEntries(f.readBook()).map(([title]) => title);
+    assert.deepEqual(
+      opened,
+      [1, 2, 3, 4, 5].map((task) => `WO-${task} Task ${task}: Step ${task}`),
+    );
+    assert.equal(f.worktreeCount(), 6);
+  });
+
+  test("a plan that is a pipe fails the append instead of holding the lock", () => {
+    const f = new LandingFixture();
+    const before = f.recordMilestone([{ test: "true" }], []);
+    const plan = join(dirname(f.bookPath), MILESTONE_PLAN);
+    unlinkSync(plan);
+    execFileSync("mkfifo", [plan]);
+    const note =
+      "## DEC-a · dispatcher · Note\n- Decision: note\n- Why: recorded\n- By: user\n- Answers: none\n";
+    const draft = join(f.base, "note.md");
+    writeFileSync(draft, note);
+
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [FLOW_SCRIPT, "append", f.bookPath, draft],
+      {
+        cwd: f.root,
+        encoding: "utf8",
+        timeout: PIPE_PLAN_TIMEOUT_MS,
+      },
+    );
+
+    const refusal = `error: plan of record ${MILESTONE_PLAN} is not a regular file\n`;
+    assert.deepEqual([status, stderr], [2, refusal]);
+    assert.equal(f.readBook(), before);
+  });
+
+  test("in-session land runs Test cmds", async () => {
+    const f = new LandingFixture();
+    await f.flow("open", "WO-1");
+    const sha = commitFile(f.worktree("WO-1"), "app/export.py", "ON = 1\n", "feat(export): add");
+    const tasks = [{ test: `touch ${f.marker}` }, { test: "true", deps: [1] }];
+    f.recordMilestone(tasks, [1], [closingDone(1, 1, sha)]);
+
+    const [code, out, err] = await f.flow("land", "WO-1", IN_SESSION);
+
+    const landed = `landed WO-1 ${sha} (ff) · tests green · ${LOCK_HOLD_MASK}\n`;
+    assert.deepEqual([code, lockHoldMasked(out), err], [0, landed, ""]);
+    assert.deepEqual([f.head(), existsSync(f.marker)], [sha, true]);
+    assert.deepEqual(scriptEntries(f.readBook()), [
+      [
+        "DEC-3 Landed WO-1",
+        `landed WO-1 · ${sha} (ff) · tasks 1 · tests green`,
+        `DONE-1 closes WO-1 · tested on ${sha} · log ${f.testLog("WO-1")}`,
+      ],
+      [
+        "WO-2 Task 2: Step 2",
+        `${PACKETS_DIR}/task-2.md; ${BASELINE_ID}`,
+        `impl per packet, TDD, commit · Project ${f.worktree("WO-2")} · branch flow/WO-2`,
+      ],
+    ]);
+    assert.equal(git(f.worktree("WO-2"), "rev-parse", "--abbrev-ref", "HEAD"), "flow/WO-2");
+    assert.deepEqual(f.trialLeftovers(), []);
   });
 });
 
@@ -2405,11 +3029,12 @@ describe("end to end", () => {
     const sha = commitFile(f.worktree("WO-2"), "app/export.py", "ON = 1\n", "feat(export): add");
     const finished = writeDraft(f, "finished.md", finishedTaskDraft(2, sha));
 
-    const appended = nodeFlow(f, "append", f.bookPath, finished);
-    const [code, out, err] = nodeFlow(f, "land", f.bookPath, "WO-2");
+    const [code, out, err] = nodeFlow(f, "append", f.bookPath, finished);
+    const again = nodeFlow(f, "land", f.bookPath, "WO-2");
 
-    assert.deepEqual(appended, [0, "DONE-2 WO-3\n", ""]);
-    assert.deepEqual([code, lockHoldMasked(out), err], [0, landedLine("WO-2", `${sha} (ff)`), ""]);
+    const landed = `DONE-2 WO-3 DEC-1 WO-4\n${landedLine("WO-2", `${sha} (ff)`)}`;
+    assert.deepEqual([code, lockHoldMasked(out), err], [0, landed, ""]);
+    assert.deepEqual(again, [0, "already recorded WO-2\n", ""]);
     assert.equal(f.head(), sha);
     const [nextCode, nextOut] = nodeBook(f, "next", f.bookPath);
     assert.deepEqual([nextCode, nextOut.split(" ")[0]], [0, "WO-3"]);

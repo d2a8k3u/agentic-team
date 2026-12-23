@@ -22,8 +22,8 @@ after(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-export function tempDir(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agentic-team-")));
+export function tempDir(parent: string = tmpdir()): string {
+  const dir = realpathSync(mkdtempSync(join(parent, "agentic-team-")));
   tempDirs.push(dir);
   return dir;
 }

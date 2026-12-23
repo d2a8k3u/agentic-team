@@ -109,7 +109,7 @@ const USAGE = `usage: book.ts {${[...COMMAND_SHAPES.keys()].join(",")}} BOOK ...
 const PARSE_ARGS_ERROR_PREFIX = "ERR_PARSE_ARGS_";
 const STOP_TEMP_TOKEN_BYTES = 8;
 const STOP_FILE_MODE = 0o600;
-const OPEN_WITHOUT_BLOCKING = constants.O_RDONLY | constants.O_NONBLOCK;
+export const OPEN_WITHOUT_BLOCKING = constants.O_RDONLY | constants.O_NONBLOCK;
 const OPEN_TO_APPEND_WITHOUT_FOLLOWING =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
 const SYMLINK_NOT_FOLLOWED_CODE = "ELOOP";

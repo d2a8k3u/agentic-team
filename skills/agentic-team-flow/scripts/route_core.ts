@@ -67,6 +67,7 @@ const READ_GROUP_SEPARATOR = "; ";
 const READ_LIST_SEPARATOR = ", ";
 const SHA_SEPARATOR = ",";
 const DRAFT_SEPARATOR = "\n\n";
+const WHY_SEPARATOR = " · ";
 const WHITESPACE_RUN = /\s+/gu;
 const OWNER_DONE_WHEN = "packet Test line green, lint / types 0 new · DONE Next: none";
 const ROUTED_DONE_WHEN = "per handoffs.md";
@@ -168,14 +169,23 @@ function byIndex(left: Placed, right: Placed): number {
   return left.index - right.index;
 }
 
+function landedWhyLead(closedBy: string, workOrder: string): string {
+  return `- Why: ${closedBy} closes ${workOrder}`;
+}
+
+export function landedWhyRoom(closedBy: string, workOrder: string): number {
+  const lead = `${landedWhyLead(closedBy, workOrder)}${WHY_SEPARATOR}`;
+  return LINE_CHAR_CAP - Array.from(lead).length;
+}
+
 export function landedDraft(landing: Landing): string {
   const { record } = landing;
   const why = singleLine(landing.why);
-  const reason = why === "" ? "" : ` · ${why}`;
+  const reason = why === "" ? "" : `${WHY_SEPARATOR}${why}`;
   return [
     `## DEC-a · ${FLOW} · Landed ${record.workOrder}`,
     `- Decision: ${landedDecision(record)}`,
-    cut(`- Why: ${landing.closedBy} closes ${record.workOrder}${reason}`, LINE_CHAR_CAP),
+    cut(`${landedWhyLead(landing.closedBy, record.workOrder)}${reason}`, LINE_CHAR_CAP),
     `- By: ${FLOW}`,
     `- Answers: ${NO_REFERENCE}`,
   ].join("\n");

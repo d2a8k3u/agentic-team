@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
+  closeSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
@@ -21,6 +25,9 @@ import {
   type Entry,
   EXIT_OK,
   EXIT_USAGE,
+  fieldValue,
+  GIT_MANAGER,
+  type LandedRecord,
   type LandMode,
   landedRecordOf,
   NOTHING_LANDED,
@@ -28,14 +35,29 @@ import {
   parseBook,
   parseHeader,
   type Rules,
+  referenceTokens,
   reservedAuthorProblems,
   scratchName,
   UsageError,
 } from "./book_core.ts";
-import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
-import { BookSwapped, loadRules, stampOf, standingStopLines, withBookFile } from "./book_shell.ts";
+import {
+  BookLockTimeout,
+  BookLockUnavailable,
+  BookNotFound,
+  LOCK_WAIT_LIMIT_MS,
+  withBookLock,
+} from "./book_lock.ts";
+import {
+  BookSwapped,
+  loadRules,
+  OPEN_WITHOUT_BLOCKING,
+  stampOf,
+  standingStopLines,
+  withBookFile,
+} from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
+  type Closure,
   closureOf,
   commitIdOf,
   configIncludes,
@@ -65,14 +87,30 @@ import {
   routeOf,
   SHARED_BRANCHES,
   squashProblem,
+  trialWhy,
   unrecordedOwnShas,
   type Workspace,
   workOrderId,
   worktreeOf,
 } from "./flow_core.ts";
 import { contained, isSystemError, isWithin, resolvePath } from "./paths.ts";
-import { type Plan, parsePlan } from "./plan_core.ts";
-import { landedDraft } from "./route_core.ts";
+import {
+  baselineProblems,
+  type Plan,
+  parsePlan,
+  planNameOf,
+  planProblems,
+  prdNameOf,
+} from "./plan_core.ts";
+import {
+  failureDraft,
+  followUps,
+  landedDraft,
+  landedWhyRoom,
+  trialCommands,
+  type WorktreeSite,
+} from "./route_core.ts";
+import { runTestCommands } from "./test_runner.ts";
 import { decodeUtf8 } from "./text.ts";
 
 export const GIT_TIMEOUT_MS = 20_000;
@@ -96,7 +134,15 @@ const DEFAULT_LAND_LIMITS: LandLimits = {
   appendDeadlineMs: APPEND_DEADLINE_MS,
   maxOpened: MAX_OPENED_PER_APPEND,
 };
+const LOCK_HOLD_RESERVE_MS = LOCKED_RESERVE_MS - LOCK_WAIT_LIMIT_MS;
 const NO_DEADLINE = Number.POSITIVE_INFINITY;
+const TRIAL_BASE = "HEAD";
+const SINGLE_REPO_TRIAL = "main";
+const LOGS_DIR = "logs";
+const HEX8_BYTES = 4;
+const FORCED: readonly string[] = ["--force"];
+const ENTRY_SEPARATOR = "\n\n";
+const APPEND_DEADLINE_SPENT = "append deadline";
 const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const HOOKS_DISABLED: readonly string[] = ["-c", "core.hooksPath=/dev/null"];
 const LFS_SMUDGE_SKIPPED: GitEnv = { GIT_LFS_SKIP_SMUDGE: "1" };
@@ -213,8 +259,9 @@ function exists(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
-function branchExists(root: string, branch: string): boolean {
-  return gitAt(root).run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).status === 0;
+function branchExists(root: string, branch: string, deadlineAt: number = NO_DEADLINE): boolean {
+  const git = gitAt(root, [], deadlineAt);
+  return git.run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).status === 0;
 }
 
 function refuseSymlinkedWorktree(worktree: string): void {
@@ -242,8 +289,14 @@ function worktreeBranches(
   return branches;
 }
 
-function refuseForeignWorktree(root: string, worktree: string, branch: string): void {
-  if (worktreeBranches(root).get(resolvePath(worktree)) !== `refs/heads/${branch}`) {
+function refuseForeignWorktree(
+  root: string,
+  worktree: string,
+  branch: string,
+  deadlineAt: number,
+): void {
+  const checkedOut = worktreeBranches(root, deadlineAt).get(resolvePath(worktree));
+  if (checkedOut !== `refs/heads/${branch}`) {
     throw new FlowError(`worktree path ${worktree} is not the worktree of ${branch}`);
   }
 }
@@ -343,15 +396,20 @@ function openRefOf(workOrder: string): string {
   return `${OPEN_REF_PREFIX}${workOrder}`;
 }
 
-export function openWorkOrder(flow: Flow, workOrder: string, worktree: string): string {
+export function openWorkOrder(
+  flow: Flow,
+  workOrder: string,
+  worktree: string,
+  deadlineAt: number = NO_DEADLINE,
+): string {
   const branch = `flow/${workOrder}`;
   refuseSymlinkedWorktree(worktree);
   if (exists(worktree)) {
-    refuseForeignWorktree(flow.root, worktree, branch);
+    refuseForeignWorktree(flow.root, worktree, branch, deadlineAt);
   } else {
     ignoreInMainCheckout(dirname(worktree));
-    const git = gitAt(flow.root);
-    if (branchExists(flow.root, branch)) {
+    const git = gitAt(flow.root, [], deadlineAt);
+    if (branchExists(flow.root, branch, deadlineAt)) {
       git.output("worktree", "add", "--quiet", worktree, branch);
     } else {
       const start = git.output("rev-parse", "--verify", `${flow.branch}^{commit}`);
@@ -359,6 +417,12 @@ export function openWorkOrder(flow: Flow, workOrder: string, worktree: string): 
       git.output("update-ref", openRefOf(workOrder), start);
     }
   }
+  linkDeps(flow, worktree);
+  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
+  return `Project ${worktree} · branch ${branch}${repo} · base ${flow.branch}`;
+}
+
+function linkDeps(flow: Flow, worktree: string): void {
   const paths = linkPaths(flow, worktree);
   flow.links.forEach((link, index) => {
     const linkPath = paths[index];
@@ -366,8 +430,6 @@ export function openWorkOrder(flow: Flow, workOrder: string, worktree: string): 
     mkdirSync(dirname(linkPath), { recursive: true });
     symlinkSync(`${flow.root}/${link}`, linkPath);
   });
-  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
-  return `Project ${worktree} · branch ${branch}${repo} · base ${flow.branch}`;
 }
 
 function linkPaths(flow: Flow, worktree: string): readonly string[] {
@@ -379,12 +441,17 @@ function linkPaths(flow: Flow, worktree: string): readonly string[] {
   return flow.links.map((link) => `${worktree}/${link}`);
 }
 
-function removeWorktree(flow: Flow, worktree: string, links: readonly string[]): boolean {
+function removeWorktree(
+  flow: Flow,
+  worktree: string,
+  links: readonly string[],
+  options: readonly string[] = [],
+): boolean {
   if (!exists(worktree)) return true;
   for (const linkPath of links) {
     if (isSymlink(linkPath)) unlinkSync(linkPath);
   }
-  return gitAt(flow.root).run("worktree", "remove", worktree).status === 0;
+  return gitAt(flow.root).run("worktree", "remove", ...options, worktree).status === 0;
 }
 
 function unlandedCommitCount(git: Git, flowBranch: string, head: string): number {
@@ -555,23 +622,50 @@ export function landWorkOrder(
   return integrate(git, flow.branch, tip);
 }
 
-function planOfRecord(book: string, entries: readonly Entry[]): Plan | null {
-  const name = planOfRecordName(entries);
-  if (name === null) return null;
-  const path = contained(dirname(book), name);
-  if (path === null) throw new FlowError(`plan of record ${name} is outside the flow directory`);
-  let text: string;
+type FlowDocuments = (name: string, shown: string) => string | null;
+
+function readFlowDocument(flowDir: string, name: string, shown: string): string | null {
+  const path = contained(flowDir, name);
+  if (path === null) throw new FlowError(`${shown} is outside the flow directory`);
+  let descriptor: number;
   try {
-    text = decodeUtf8(readFileSync(path), "keep");
+    descriptor = openSync(path, OPEN_WITHOUT_BLOCKING);
   } catch (error) {
-    if (isSystemError(error) && error.code === "ENOENT") {
-      throw new FlowError(`plan of record ${name} not found`);
-    }
+    if (isSystemError(error) && error.code === "ENOENT") return null;
     throw error;
   }
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new FlowError(`${shown} is not a regular file`);
+    return decodeUtf8(readFileSync(descriptor), "keep");
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function flowDocuments(book: string): FlowDocuments {
+  const flowDir = dirname(book);
+  const texts = new Map<string, string | null>();
+  return (name, shown) => {
+    const known = texts.get(name);
+    if (known !== undefined) return known;
+    const text = readFlowDocument(flowDir, name, shown);
+    texts.set(name, text);
+    return text;
+  };
+}
+
+function planOfRecord(entries: readonly Entry[], documents: FlowDocuments): Plan | null {
+  const name = planOfRecordName(entries);
+  if (name === null) return null;
+  const text = documents(name, `plan of record ${name}`);
+  if (text === null) throw new FlowError(`plan of record ${name} not found`);
   const { plan, problems } = parsePlan(name, text);
   if (plan === null) throw new FlowError(`plan of record ${problems.join("; ")}`);
   return plan;
+}
+
+function packetsOf(plan: Plan, documents: FlowDocuments): ReadonlyMap<number, string | null> {
+  return new Map(plan.tasks.map((task) => [task.number, documents(task.packet, task.packet)]));
 }
 
 interface OwnCommits {
@@ -607,126 +701,70 @@ function landingTip(flow: Flow, workOrder: string, site: LandSite, deadlineAt: n
 
 type Refusal = readonly [number, string];
 
-type Settlement =
-  | { readonly kind: "refused"; readonly refusal: Refusal }
-  | { readonly kind: "conflict" }
-  | { readonly kind: "landed"; readonly mode: LandMode; readonly shas: readonly string[] };
-
-interface LandRequest {
-  readonly book: string;
-  readonly workOrder: string;
-  readonly flow: Flow;
-  readonly tip: LandingTip;
-  readonly site: LandSite;
-  readonly now: Date;
-  readonly deadlineAt: number;
+interface Refused {
+  readonly kind: "refused";
+  readonly refusal: Refusal;
 }
 
-interface CheckedBook {
-  readonly text: string;
-  readonly entries: readonly Entry[];
-  readonly rules: Rules;
+interface Accepted<Value> {
+  readonly kind: "accepted";
+  readonly value: Value;
 }
 
-function unrecorded(kind: "open" | "recorded", workOrder: string): Refusal {
-  if (kind === "recorded") return [EXIT_OK, `already recorded ${workOrder}`];
-  return [EXIT_OWNER_ACTION, `${workOrder} is not closed by a DONE`];
+type Refusable<Value> = Refused | Accepted<Value>;
+
+function refusedFor(lines: readonly string[]): Refused {
+  return { kind: "refused", refusal: [EXIT_OWNER_ACTION, lines.join("\n")] };
 }
 
-function scriptAddition(book: CheckedBook, draft: string, now: Date): string {
-  const numbered = numberDraft(draft, book.entries, stampOf(now));
-  const { addition, problems } = checkedAddition(book.text, numbered.text, book.rules);
+function accepted<Value>(value: Value): Accepted<Value> {
+  return { kind: "accepted", value };
+}
+
+function unrecorded(kind: "open" | "recorded", workOrder: string): Refused {
+  if (kind === "recorded") {
+    return { kind: "refused", refusal: [EXIT_OK, `already recorded ${workOrder}`] };
+  }
+  return refusedFor([`${workOrder} is not closed by a DONE`]);
+}
+
+function scriptAddition(text: string, numberedEntries: readonly string[], rules: Rules): string {
+  const entries = numberedEntries.join(ENTRY_SEPARATOR);
+  const { addition, problems } = checkedAddition(text, entries, rules);
   if (problems.length > 0) {
     throw new RangeError(`script entry breaks the book rules: ${problems.join("; ")}`);
   }
   return addition;
 }
 
-function landUnderLock(
-  request: LandRequest,
-  text: string,
-): { readonly addition: string; readonly result: Settlement } {
-  const { book, workOrder, flow, tip, site } = request;
-  const unwritten = (result: Settlement) => ({ addition: "", result });
-  const refused = (exit: number, lines: readonly string[]) =>
-    unwritten({ kind: "refused", refusal: [exit, lines.join("\n")] });
-  const stopLines = standingStopLines(book, text);
-  if (stopLines.length > 0) return refused(EXIT_OWNER_ACTION, stopLines);
-  const rules = loadRules();
-  const bookProblems = checkBook(text, rules.roles, rules.matrix, null);
-  if (bookProblems.length > 0) return refused(EXIT_OWNER_ACTION, bookProblems);
-  const { entries } = parseBook(text);
-  const closure = closureOf(entries, workOrder);
-  if (closure.kind !== "closed") {
-    return unwritten({ kind: "refused", refusal: unrecorded(closure.kind, workOrder) });
-  }
-  const plan = planOfRecord(book, entries);
-  const planOwned = ownsPlanTask(closure.workOrder, plan);
+type ClosedWorkOrder = Extract<Closure, { readonly kind: "closed" }>;
+
+type Landed = Extract<LandOutcome, { readonly kind: "landed" }>;
+
+interface TipCheck {
+  readonly problem: string | null;
+  readonly unrecordedShas: readonly string[];
+}
+
+function tipCheck(
+  closing: ClosedWorkOrder,
+  plan: Plan | null,
+  entries: readonly Entry[],
+  tip: LandingTip,
+): TipCheck {
+  const workOrder = closing.workOrder.id;
+  const planOwned = ownsPlanTask(closing.workOrder, plan);
   const recorded = entries.flatMap((entry) => landedRecordOf(entry) ?? []);
   const unrecordedShas = unrecordedOwnShas(tip.own, tip.ownLastCommitPaths, recorded);
-  const tipProblem =
-    evidenceTipProblem(closure.done, workOrder, tip.sha, tip.commits, planOwned, unrecordedShas) ??
+  const problem =
+    evidenceTipProblem(closing.done, workOrder, tip.sha, tip.commits, planOwned, unrecordedShas) ??
     (tip.standing === "squash" ? squashProblem(workOrder, tip.commits) : null);
-  if (tipProblem !== null) return refused(EXIT_OWNER_ACTION, [tipProblem]);
-  const outcome = landWorkOrder(flow, workOrder, tip.sha, site, request.deadlineAt);
-  if (outcome.kind === "conflict") return unwritten({ kind: "conflict" });
-  const landedUnrecorded = outcome.mode === "nothing" && unrecordedShas.length > 0;
-  const mode: LandMode = landedUnrecorded ? "already" : outcome.mode;
-  const shas = landedUnrecorded ? unrecordedShas : outcome.shas;
-  const draft = landedDraft({
-    record: {
-      workOrder,
-      shas,
-      mode,
-      tasks: plannedTasks(closure.workOrder, plan).map((task) => task.number),
-      tests: "none",
-    },
-    closedBy: closure.done.id,
-    why: UNTESTED_WHY[site],
-  });
-  return {
-    addition: scriptAddition({ text, entries, rules }, draft, request.now),
-    result: { kind: "landed", mode, shas },
-  };
+  return { problem, unrecordedShas };
 }
 
-function settledLine(
-  settlement: Settlement,
-  workOrder: string,
-  flow: Flow,
-  heldMs: number,
-): readonly [number, string] {
-  if (settlement.kind === "refused") return settlement.refusal;
-  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
-  if (settlement.kind === "conflict") {
-    const conflict = `conflict → owner: integrate flow/${workOrder} onto ${flow.branch}`;
-    return [EXIT_OWNER_ACTION, `${conflict}${repo}`];
-  }
-  const shas = settlement.shas.join(",") || NOTHING_LANDED;
-  const landed = `landed ${workOrder} ${shas} (${settlement.mode})`;
-  return [EXIT_OK, `${landed} · tests none · lock ${heldMs} ms${repo}`];
-}
-
-export async function settleWorkOrder(
-  book: string,
-  workOrder: string,
-  site: LandSite,
-  now: Date,
-  cwd: string,
-  limits: LandLimits = DEFAULT_LAND_LIMITS,
-): Promise<readonly [number, string]> {
-  const deadlineAt = performance.now() + limits.appendDeadlineMs;
-  const text = readExisting(book, "book");
-  const flow = flowFor(workspaceOf(text, book, site, cwd, deadlineAt), workOrder);
-  const closure = closureOf(parseBook(text).entries, workOrder);
-  if (closure.kind !== "closed") return unrecorded(closure.kind, workOrder);
-  const tip = landingTip(flow, workOrder, site, deadlineAt);
-  const request: LandRequest = { book, workOrder, flow, tip, site, now, deadlineAt };
-  const [settlement, lockedAt] = withBookLock(book, () => {
-    const lockedAt = performance.now();
-    return [withBookFile(book, (fresh) => landUnderLock(request, fresh)), lockedAt] as const;
-  });
-  return settledLine(settlement, workOrder, flow, Math.round(performance.now() - lockedAt));
+function recordedLanding(landed: Landed, unrecordedShas: readonly string[]): Landed {
+  const landedUnrecorded = landed.mode === "nothing" && unrecordedShas.length > 0;
+  return landedUnrecorded ? { kind: "landed", mode: "already", shas: unrecordedShas } : landed;
 }
 
 function worktreeRootOf(root: string, worktrees: string): string {
@@ -916,7 +954,11 @@ function perRepoWorkspace(
   return { flows, workOrderRepos, perRepo: true, scratch: scratchOf(workspace, header.slug) };
 }
 
-function openNamedWorktrees(workspace: Workspace, opening: readonly Entry[]): void {
+function openNamedWorktrees(
+  workspace: Workspace,
+  opening: readonly Entry[],
+  deadlineAt: number,
+): void {
   const flows = new Map(opening.map((entry) => [entry.id, flowFor(workspace, entry.id)]));
   const worktreeFor = (entry: Entry): { flow: Flow; worktree: string } => {
     const flow = flows.get(entry.id);
@@ -932,45 +974,485 @@ function openNamedWorktrees(workspace: Workspace, opening: readonly Entry[]): vo
   }
   for (const entry of opening) {
     const { flow, worktree } = worktreeFor(entry);
-    openWorkOrder(flow, entry.id, worktree);
+    openWorkOrder(flow, entry.id, worktree, deadlineAt);
   }
 }
 
-export function appendDraft(
+type TrialVerdict =
+  | { readonly tests: "none" }
+  | {
+      readonly tests: "green" | "red";
+      readonly reason: string;
+      readonly skipped: readonly number[];
+      readonly log: string | null;
+    };
+
+type LandingTarget =
+  | { readonly kind: "draft"; readonly draft: string }
+  | { readonly kind: "closed"; readonly workOrder: string };
+
+interface LandingRun {
+  readonly book: string;
+  readonly target: LandingTarget;
+  readonly site: LandSite;
+  readonly now: Date;
+  readonly cwd: string;
+  readonly limits: LandLimits;
+  readonly deadlineAt: number;
+  readonly rules: Rules;
+  readonly documents: FlowDocuments;
+}
+
+interface Trial {
+  readonly flow: Flow;
+  readonly workOrder: string;
+  readonly tip: string;
+  readonly scratch: string;
+}
+
+interface TestedLanding {
+  readonly flow: Flow;
+  readonly tip: LandingTip;
+  readonly trial: TrialVerdict;
+}
+
+interface ReadyLanding {
+  readonly closing: ClosedWorkOrder;
+  readonly landing: TestedLanding;
+  readonly unrecordedShas: readonly string[];
+}
+
+type LandAttempt = LandOutcome | { readonly kind: "error"; readonly reason: string };
+
+type LandingOutcome =
+  | { readonly kind: "landed"; readonly flow: Flow; readonly record: LandedRecord }
+  | {
+      readonly kind: "conflict" | "error";
+      readonly workOrder: string;
+      readonly reason: string;
+      readonly routed: string;
+    };
+
+interface CheckedBook {
+  readonly addition: string;
+  readonly ids: readonly string[];
+  readonly text: string;
+  readonly entries: readonly Entry[];
+  readonly added: readonly Entry[];
+}
+
+interface Prepared {
+  readonly tested: ReadonlyMap<string, TestedLanding>;
+  readonly worktrees: WorktreeSite | null;
+}
+
+interface Settled {
+  readonly ids: readonly string[];
+  readonly outcomes: readonly LandingOutcome[];
+}
+
+const UNTESTED: TrialVerdict = { tests: "none" };
+const NOTHING_TO_LAND: Prepared = { tested: new Map(), worktrees: null };
+
+function unrun(cause: string): TrialVerdict {
+  return { tests: "red", reason: `not run: ${cause}`, skipped: [], log: null };
+}
+
+function checkedBook(run: LandingRun, text: string): Refusable<CheckedBook> {
+  if (run.target.kind === "draft") return checkedDraft(run, run.target.draft, text);
+  const problems = checkBook(text, run.rules.roles, run.rules.matrix, null);
+  if (problems.length > 0) return refusedFor(problems);
+  return accepted({ addition: "", ids: [], text, entries: parseBook(text).entries, added: [] });
+}
+
+function checkedDraft(run: LandingRun, draft: string, text: string): Refusable<CheckedBook> {
+  const numbered = numberDraft(draft, parseBook(text).entries, stampOf(run.now));
+  const reserved = reservedAuthorProblems(parseBook(numbered.text).entries);
+  if (reserved.length > 0) return refusedFor(reserved);
+  const { addition, problems } = checkedAddition(text, numbered.text, run.rules);
+  if (problems.length > 0) return refusedFor(problems);
+  const extended = text + addition;
+  const entries = parseBook(extended).entries;
+  const added = entries.filter((entry) => numbered.ids.includes(entry.id));
+  const gateProblems = added.flatMap((entry) => planGateProblems(run, entry));
+  if (gateProblems.length > 0) return refusedFor(gateProblems);
+  return accepted({ addition, ids: numbered.ids, text: extended, entries, added });
+}
+
+function closingsOf(run: LandingRun, book: CheckedBook): Refusable<readonly ClosedWorkOrder[]> {
+  if (run.target.kind === "draft") {
+    return accepted(closedWorktreeOrders(book.entries, book.added));
+  }
+  const closure = closureOf(book.entries, run.target.workOrder);
+  return closure.kind === "closed"
+    ? accepted([closure])
+    : unrecorded(closure.kind, run.target.workOrder);
+}
+
+function planGateProblems(run: LandingRun, entry: Entry): readonly string[] {
+  const name = planNameOf(entry);
+  if (name === null) return [];
+  const text = run.documents(name, name);
+  if (text === null) return [`${name} not found`];
+  const { plan, problems } = parsePlan(name, text);
+  if (plan === null) return problems;
+  const prdName = prdNameOf(name);
+  const packets = packetsOf(plan, run.documents);
+  const gate = planProblems(plan, run.documents(prdName, prdName), packets, run.rules.roles);
+  return entry.kind === "DEC" ? [...gate, ...baselineProblems(entry, plan, packets)] : gate;
+}
+
+function closedWorktreeOrders(
+  entries: readonly Entry[],
+  added: readonly Entry[],
+): readonly ClosedWorkOrder[] {
+  const opened = new Set(openedWorkOrders(entries).map((entry) => entry.id));
+  const closed = added
+    .filter((entry) => entry.kind === "DONE")
+    .flatMap((entry) => referenceTokens(fieldValue(entry, "Closes")))
+    .filter((id) => opened.has(id));
+  return [...new Set(closed)].flatMap((id) => {
+    const closure = closureOf(entries, id);
+    return closure.kind === "closed" ? [closure] : [];
+  });
+}
+
+function prepareScratch(scratch: string): void {
+  if (isSymlink(scratch)) throw new FlowError(`scratch path ${scratch} is a symlink`);
+  ignoreInMainCheckout(dirname(scratch));
+  mkdirSync(`${scratch}/${LOGS_DIR}`, { recursive: true });
+}
+
+async function testedOnTrial(
+  run: LandingRun,
+  trial: Trial,
+  commands: readonly string[],
+  skipped: readonly number[],
+): Promise<TrialVerdict> {
+  const { flow, workOrder, scratch } = trial;
+  const hex8 = randomBytes(HEX8_BYTES).toString("hex");
+  const logName = `${workOrder}-tests-${hex8}.log`;
+  const logPath = `${scratch}/${LOGS_DIR}/${logName}`;
+  const worktree = `${scratch}/trial-${flow.repo ?? SINGLE_REPO_TRIAL}-${workOrder}-${hex8}`;
+  const links = linkPaths(flow, worktree);
+  prepareScratch(scratch);
+  const git = gitAt(flow.root, [], run.deadlineAt);
+  git.output("worktree", "prune");
+  try {
+    git.output("worktree", "add", "--quiet", "--detach", worktree, flow.branch);
+    linkDeps(flow, worktree);
+    const integrated = integrate(gitAt(worktree, [], run.deadlineAt), TRIAL_BASE, trial.tip);
+    if (integrated.kind === "conflict") return unrun("trial conflict");
+    const tested = await runTestCommands(worktree, commands, testLimitMs(run), logPath);
+    const shownLog = `${DEFAULT_WORKTREES}/${basename(scratch)}/${LOGS_DIR}/${logName}`;
+    const log = exists(logPath) ? shownLog : null;
+    return { tests: tested.result, reason: tested.reason, skipped, log };
+  } finally {
+    removeWorktree(flow, worktree, links, FORCED);
+  }
+}
+
+function testLimitMs(run: LandingRun): number {
+  const beforeLockedStep = run.deadlineAt - performance.now() - LOCKED_RESERVE_MS;
+  return Math.floor(Math.min(run.limits.testRunLimitMs, beforeLockedStep));
+}
+
+async function trialVerdict(
+  run: LandingRun,
+  trial: Trial,
+  closing: ClosedWorkOrder,
+  plan: Plan | null,
+  entries: readonly Entry[],
+): Promise<TrialVerdict> {
+  const tasks = plannedTasks(closing.workOrder, plan).map((task) => task.number);
+  try {
+    const packets =
+      plan === null ? new Map<number, string | null>() : packetsOf(plan, run.documents);
+    const trialPlan = trialCommands(plan, tasks, entries, packets);
+    if (trialPlan.kind === "stale") return unrun(`Test lines changed since ${trialPlan.baseline}`);
+    if (trialPlan.commands.length === 0) return UNTESTED;
+    return await testedOnTrial(run, trial, trialPlan.commands, trialPlan.skipped);
+  } catch (error) {
+    if (!(error instanceof FlowError)) throw error;
+    return unrun(error.message);
+  }
+}
+
+async function preparedLandings(run: LandingRun, book: CheckedBook): Promise<Refusable<Prepared>> {
+  const repositoryFirst = run.target.kind === "closed" ? workspaceIn(run, book.text) : null;
+  const closings = closingsOf(run, book);
+  if (closings.kind === "refused") return closings;
+  if (closings.value.length === 0) return accepted(NOTHING_TO_LAND);
+  const workspace = repositoryFirst ?? workspaceIn(run, book.text);
+  return testedLandings(run, workspace, book, closings.value);
+}
+
+async function testedLandings(
+  run: LandingRun,
+  workspace: Workspace,
+  book: CheckedBook,
+  closings: readonly ClosedWorkOrder[],
+): Promise<Refusable<Prepared>> {
+  const { entries } = book;
+  const tested = new Map<string, TestedLanding>();
+  const plan = planOfRecord(entries, run.documents);
+  const read: (Omit<TestedLanding, "trial"> & { readonly closing: ClosedWorkOrder })[] = [];
+  for (const closing of closings) {
+    const workOrder = closing.workOrder.id;
+    const flow = flowFor(workspace, workOrder);
+    const tip = landingTip(flow, workOrder, run.site, run.deadlineAt);
+    const { problem } = tipCheck(closing, plan, entries, tip);
+    if (problem !== null) return refusedFor([problem]);
+    read.push({ closing, flow, tip });
+  }
+  for (const { closing, flow, tip } of read) {
+    const workOrder = closing.workOrder.id;
+    const trial = { flow, workOrder, tip: tip.sha, scratch: workspace.scratch };
+    const verdict =
+      run.site === "session" ? await trialVerdict(run, trial, closing, plan, entries) : UNTESTED;
+    tested.set(workOrder, { flow, tip, trial: verdict });
+  }
+  const worktrees = worktreeSite(workspace, run.book, parseHeader(book.text));
+  return accepted({ tested, worktrees });
+}
+
+function landedWhy(run: LandingRun, landing: TestedLanding, closing: ClosedWorkOrder): string {
+  const { trial, tip } = landing;
+  if (trial.tests === "none") return UNTESTED_WHY[run.site];
+  const { reason, skipped, log } = trial;
+  const room = landedWhyRoom(closing.done.id, closing.workOrder.id);
+  return trialWhy({ tip: tip.sha, reason, skipped, log }, room);
+}
+
+function entriesWith(text: string, numberedEntries: readonly string[]): readonly Entry[] {
+  if (numberedEntries.length === 0) return parseBook(text).entries;
+  return parseBook(`${text}${ENTRY_SEPARATOR}${numberedEntries.join(ENTRY_SEPARATOR)}\n`).entries;
+}
+
+function readyLandings(
+  closings: readonly ClosedWorkOrder[],
+  tested: ReadonlyMap<string, TestedLanding>,
+  plan: Plan | null,
+  entries: readonly Entry[],
+): Refusable<readonly ReadyLanding[]> {
+  const ready: ReadyLanding[] = [];
+  for (const closing of closings) {
+    const workOrder = closing.workOrder.id;
+    const landing = tested.get(workOrder);
+    if (landing === undefined) {
+      throw new FlowError(`${workOrder} was closed while its tests ran; run the command again`);
+    }
+    const { problem, unrecordedShas } = tipCheck(closing, plan, entries, landing.tip);
+    if (problem !== null) return refusedFor([problem]);
+    ready.push({ closing, landing, unrecordedShas });
+  }
+  return accepted(ready);
+}
+
+function ownerConflict(landing: TestedLanding, workOrder: string): Refused {
+  const { flow } = landing;
+  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
+  return refusedFor([`conflict → owner: integrate flow/${workOrder} onto ${flow.branch}${repo}`]);
+}
+
+function landAttempt(run: LandingRun, landing: TestedLanding, workOrder: string): LandAttempt {
+  try {
+    return landWorkOrder(landing.flow, workOrder, landing.tip.sha, run.site, run.deadlineAt);
+  } catch (error) {
+    if (!(error instanceof FlowError) || run.target.kind === "closed") throw error;
+    return { kind: "error", reason: error.message };
+  }
+}
+
+function routedDrafts(
+  run: LandingRun,
+  plan: Plan | null,
+  text: string,
+  numberedEntries: readonly string[],
+  worktrees: WorktreeSite | null,
+): string {
+  if (run.site !== "session") return "";
+  const entries = entriesWith(text, numberedEntries);
+  const nothingLanded = entries.every((entry) => landedRecordOf(entry) === null);
+  if (plan === null && nothingLanded) return "";
+  const site = worktrees ?? worktreeSite(workspaceIn(run, text), run.book, parseHeader(text));
+  return followUps(plan, entries, site, run.limits.maxOpened);
+}
+
+function workspaceIn(run: LandingRun, text: string): Workspace {
+  return workspaceOf(text, run.book, run.site, run.cwd, run.deadlineAt);
+}
+
+function landAndRoute(
+  run: LandingRun,
+  book: CheckedBook,
+  plan: Plan | null,
+  ready: readonly ReadyLanding[],
+  worktrees: WorktreeSite | null,
+): { readonly addition: string; readonly result: Refusable<Settled> } {
+  const stamp = stampOf(run.now);
+  const scriptEntries: string[] = [];
+  const scriptIds: string[] = [];
+  const outcomes: LandingOutcome[] = [];
+  const numbered = (scriptDraft: string): readonly string[] => {
+    const next = numberDraft(scriptDraft, entriesWith(book.text, scriptEntries), stamp);
+    scriptEntries.push(next.text);
+    scriptIds.push(...next.ids);
+    return next.ids;
+  };
+  for (const { closing, landing, unrecordedShas } of ready) {
+    const workOrder = closing.workOrder.id;
+    const closedBy = closing.done.id;
+    const tasks = plannedTasks(closing.workOrder, plan).map((task) => task.number);
+    const attempt = landAttempt(run, landing, workOrder);
+    if (attempt.kind !== "landed") {
+      if (run.target.kind === "closed") {
+        return { addition: "", result: ownerConflict(landing, workOrder) };
+      }
+      const { kind, reason } = attempt;
+      const branch = `flow/${workOrder}`;
+      const [routed] = numbered(failureDraft({ workOrder, closedBy, kind, reason, tasks, branch }));
+      if (routed === undefined) throw new RangeError(`no work order drafted for ${workOrder}`);
+      outcomes.push({ kind, workOrder, reason, routed });
+      continue;
+    }
+    const { shas, mode } = recordedLanding(attempt, unrecordedShas);
+    const record: LandedRecord = { workOrder, shas, mode, tasks, tests: landing.trial.tests };
+    numbered(landedDraft({ record, closedBy, why: landedWhy(run, landing, closing) }));
+    outcomes.push({ kind: "landed", flow: landing.flow, record });
+  }
+  const routed = routedDrafts(run, plan, book.text, scriptEntries, worktrees);
+  if (routed !== "") numbered(routed);
+  const script =
+    scriptEntries.length === 0 ? "" : scriptAddition(book.text, scriptEntries, run.rules);
+  const written = book.text + script;
+  const ids = [...book.ids, ...scriptIds];
+  const opening = openedWorkOrders(parseBook(written).entries.filter(({ id }) => ids.includes(id)));
+  if (opening.length > 0) openNamedWorktrees(workspaceIn(run, written), opening, run.deadlineAt);
+  return { addition: book.addition + script, result: accepted({ ids, outcomes }) };
+}
+
+function settleUnderLock(
+  run: LandingRun,
+  tested: ReadonlyMap<string, TestedLanding>,
+  worktrees: WorktreeSite | null,
+  text: string,
+): { readonly addition: string; readonly result: Refusable<Settled> } {
+  const unwritten = (result: Refused) => ({ addition: "", result });
+  const stopLines = standingStopLines(run.book, text);
+  if (stopLines.length > 0) return unwritten(refusedFor(stopLines));
+  const checked = checkedBook(run, text);
+  if (checked.kind === "refused") return unwritten(checked);
+  const book = checked.value;
+  const closings = closingsOf(run, book);
+  if (closings.kind === "refused") return unwritten(closings);
+  const joining = book.added.flatMap((entry) => repoJoin(entry) ?? []);
+  if (joining.length > 0 && parseHeader(book.text).perRepo) {
+    joinRepositories(book.text, run.book, joining);
+  }
+  const plan = planOfRecord(book.entries, run.documents);
+  const ready = readyLandings(closings.value, tested, plan, book.entries);
+  if (ready.kind === "refused") return unwritten(ready);
+  return landAndRoute(run, book, plan, ready.value, worktrees);
+}
+
+function underBookLock<Result>(
+  run: LandingRun,
+  work: (text: string) => { readonly addition: string; readonly result: Result },
+): readonly [Result, number] {
+  const beforeHold = run.deadlineAt - performance.now() - LOCK_HOLD_RESERVE_MS;
+  const waitLimitMs = Math.min(LOCK_WAIT_LIMIT_MS, beforeHold);
+  if (waitLimitMs <= 0) throw new FlowError(APPEND_DEADLINE_SPENT);
+  const [result, lockedAt] = withBookLock(
+    run.book,
+    () => {
+      const lockedAt = performance.now();
+      return [withBookFile(run.book, work), lockedAt] as const;
+    },
+    waitLimitMs,
+  );
+  return [result, Math.round(performance.now() - lockedAt)];
+}
+
+function worktreeSite(workspace: Workspace, book: string, header: BookHeader): WorktreeSite {
+  const [flow] = workspace.flows;
+  const worktreeRoot = flow?.worktreeRoot ?? worktreeRootOf(workspaceRoot(book), header.worktrees);
+  return { worktreeRoot, slug: header.slug };
+}
+
+function outcomeLine(outcome: LandingOutcome, heldMs: number): string {
+  if (outcome.kind !== "landed") {
+    const routed = `${outcome.kind} ${outcome.workOrder} → ${outcome.routed} ${GIT_MANAGER}`;
+    return outcome.kind === "conflict" ? routed : `${routed}: ${outcome.reason}`;
+  }
+  const { record, flow } = outcome;
+  const shas = record.shas.join(",") || NOTHING_LANDED;
+  const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
+  const landed = `landed ${record.workOrder} ${shas} (${record.mode})`;
+  return `${landed} · tests ${record.tests} · lock ${heldMs} ms${repo}`;
+}
+
+interface SettledLines {
+  readonly ids: readonly string[];
+  readonly landings: readonly string[];
+}
+
+async function settle(
+  book: string,
+  target: LandingTarget,
+  site: LandSite,
+  now: Date,
+  cwd: string,
+  limits: LandLimits,
+): Promise<Refusable<SettledLines>> {
+  const run: LandingRun = {
+    book,
+    target,
+    site,
+    now,
+    cwd,
+    limits,
+    deadlineAt: performance.now() + limits.appendDeadlineMs,
+    rules: loadRules(),
+    documents: flowDocuments(book),
+  };
+  const checked = checkedBook(run, readExisting(book, "book"));
+  if (checked.kind === "refused") return checked;
+  const prepared = await preparedLandings(run, checked.value);
+  if (prepared.kind === "refused") return prepared;
+  const { tested, worktrees } = prepared.value;
+  const [settled, heldMs] = underBookLock(run, (fresh) =>
+    settleUnderLock(run, tested, worktrees, fresh),
+  );
+  if (settled.kind === "refused") return settled;
+  const { ids, outcomes } = settled.value;
+  return accepted({ ids, landings: outcomes.map((outcome) => outcomeLine(outcome, heldMs)) });
+}
+
+export async function appendDraft(
   book: string,
   draft: string,
   now: Date,
   cwd: string,
-): readonly [number, string] {
-  return withBookLock(book, () =>
-    withBookFile(book, (text) => {
-      const stopLines = standingStopLines(book, text);
-      if (stopLines.length > 0) return refusedDraft(stopLines);
-      const numbered = numberDraft(draft, parseBook(text).entries, stampOf(now));
-      const reserved = reservedAuthorProblems(parseBook(numbered.text).entries);
-      if (reserved.length > 0) return refusedDraft(reserved);
-      const { addition, problems } = checkedAddition(text, numbered.text, loadRules());
-      if (problems.length > 0) return refusedDraft(problems);
-      const extended = text + addition;
-      const added = parseBook(extended).entries.filter((entry) => numbered.ids.includes(entry.id));
-      const joining = added.flatMap((entry) => repoJoin(entry) ?? []);
-      if (joining.length > 0 && parseHeader(extended).perRepo) {
-        joinRepositories(extended, book, joining);
-      }
-      const opening = openedWorkOrders(added);
-      if (opening.length > 0) {
-        openNamedWorktrees(workspaceOf(extended, book, "session", cwd), opening);
-      }
-      return { addition, result: [EXIT_OK, numbered.ids.join(" ")] as const };
-    }),
-  );
+  limits: LandLimits = DEFAULT_LAND_LIMITS,
+): Promise<readonly [number, string]> {
+  const settled = await settle(book, { kind: "draft", draft }, "session", now, cwd, limits);
+  if (settled.kind === "refused") return settled.refusal;
+  const { ids, landings } = settled.value;
+  return [EXIT_OK, [ids.join(" "), ...landings].join("\n")];
 }
 
-function refusedDraft(lines: readonly string[]): {
-  readonly addition: string;
-  readonly result: readonly [number, string];
-} {
-  return { addition: "", result: [EXIT_OWNER_ACTION, lines.join("\n")] };
+export async function settleWorkOrder(
+  book: string,
+  workOrder: string,
+  site: LandSite,
+  now: Date,
+  cwd: string,
+  limits: LandLimits = DEFAULT_LAND_LIMITS,
+): Promise<readonly [number, string]> {
+  const settled = await settle(book, { kind: "closed", workOrder }, site, now, cwd, limits);
+  if (settled.kind === "refused") return settled.refusal;
+  return [EXIT_OK, settled.value.landings.join("\n")];
 }
 
 interface Invocation {
@@ -1045,7 +1527,7 @@ async function run(invocation: Invocation, io: CliIo): Promise<number> {
   }
   if (target === null) throw new RangeError(`${command} parsed without a target`);
   if (command === "append") {
-    const [code, output] = appendDraft(book, readExisting(target, "draft"), io.now(), cwd);
+    const [code, output] = await appendDraft(book, readExisting(target, "draft"), io.now(), cwd);
     io.out(output);
     return code;
   }
