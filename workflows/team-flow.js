@@ -22,6 +22,7 @@ const EMPTY_NEXT = '(no lines)'
 const ARG_KEYS = ['book', 'root', 'branch', 'skill', 'next']
 
 const MARK = /^mark (\d+):([0-9a-f]{16})$/
+const STAGE = /^stage (research|(?:design|build|audit)-[1-9]\d*)$/
 const LINE = /^(WO|Q)-(\d+) → ([a-z-]+) · (.+?)(?: · model (sonnet|opus|fable))?(?: · effort (low|medium|high|xhigh|max))?(?: · resume: (.+))?$/
 const RESUME = /^Q-\d+ answered by DEC-\d+(, Q-\d+ answered by DEC-\d+)*$/
 const REPLY = /^(WO-\d+ done → (WO-\d+(, WO-\d+)*|none)|WO-\d+ QUESTION Q-\d+(, Q-\d+)*|Q-\d+ (answered DEC|escalated Q)-\d+)$/
@@ -73,15 +74,20 @@ function parseLine(line) {
 function parseNext(text) {
   const lines = nonEmptyLines(text)
   const mark = MARK.exec(lines[0] ?? '')
-  const body = mark === null ? lines : lines.slice(1)
+  const [stageLine = EMPTY_NEXT, ...body] = mark === null ? lines : lines.slice(1)
+  const stage = STAGE.exec(stageLine)
   const idle = body.length === 1 && body[0] === IDLE
   const parsed = idle ? [] : body.map(line => ({ line, item: parseLine(line) }))
   return {
     entries: mark === null ? null : Number(mark[1]),
     mark: mark === null ? null : `${mark[1]}:${mark[2]}`,
+    stage: stage === null ? null : stage[1],
     idle,
     items: parsed.filter(row => row.item !== null).map(row => row.item),
-    bad: body.length === 0 ? [EMPTY_NEXT] : parsed.filter(row => row.item === null).map(row => row.line),
+    bad: [
+      ...(stage === null ? [stageLine] : []),
+      ...(body.length === 0 ? [EMPTY_NEXT] : parsed.filter(row => row.item === null).map(row => row.line)),
+    ],
   }
 }
 

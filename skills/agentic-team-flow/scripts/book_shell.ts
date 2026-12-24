@@ -35,7 +35,6 @@ import {
   type Kind,
   loadRoles,
   type Mark,
-  markOf,
   nextAction,
   nextIds,
   PACKET_CAP,
@@ -60,6 +59,7 @@ import {
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { isSystemError } from "./paths.ts";
+import { nextReport } from "./stage_core.ts";
 import { decodeUtf8 } from "./text.ts";
 
 export const ROLES_PATH = join(import.meta.dirname, "..", "references", "roles.md");
@@ -292,8 +292,7 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
   if (command.name === "show") return show(text, command.entryId, dirname(command.book), io);
   const { entries } = parseBook(text);
   if (command.name === "next") {
-    if (command.mark) io.out(`mark ${markOf(text, entries).token}`);
-    io.out(nextAction(entries));
+    io.out(command.mark ? nextReport(text, entries) : nextAction(entries));
   } else if (command.name === "status") {
     io.out(bookStatus(entries));
   } else {

@@ -1728,15 +1728,22 @@ describe("CommandLineTest", () => {
     assert.deepEqual(runCli("next", bookPath).slice(0, 2), [0, PLANNING_ROUTE]);
   });
 
-  test("next mark prints mark line first", () => {
-    const bookPath = newBookPath();
-    const text = book(...PLANNING);
-    writeFileSync(bookPath, text);
+  test("next mark prints the stage line", () => {
+    const fixtures = [
+      [book(...PLANNING), "7", "design-1"],
+      [book(WO_1.replace("→ researcher", "→ research-lead")), "1", "research"],
+    ] as const;
+    for (const [text, entries, stage] of fixtures) {
+      const bookPath = newBookPath();
+      writeFileSync(bookPath, text);
+      const [, plain] = runCli("next", bookPath);
 
-    assert.deepEqual(runCli("next", bookPath, "--mark").slice(0, 2), [
-      0,
-      `mark 7:${digestOf(text)}\n${PLANNING_ROUTE}`,
-    ]);
+      assert.deepEqual(
+        runCli("next", bookPath, "--mark").slice(0, 2),
+        [0, `mark ${entries}:${digestOf(text)}\nstage ${stage}\n${plain}`],
+        stage,
+      );
+    }
   });
 
   test("bad since token is usage error", () => {

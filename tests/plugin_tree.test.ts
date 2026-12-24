@@ -275,12 +275,14 @@ test("dispatch block copies equal", () => {
 });
 
 test("driver reads every line book next prints", () => {
-  const [markLine = "", ...itemLines] = bookNext(FIXTURE_BOOK);
+  const [markLine = "", stageLine = "", ...itemLines] = bookNext(FIXTURE_BOOK);
 
   const mark = driverPattern("MARK").exec(markLine);
+  const stage = driverPattern("STAGE").exec(stageLine);
   const items = itemLines.map((line) => driverPattern("LINE").exec(line));
 
   assert.equal(mark?.[1], FIXTURE_MARK_ENTRIES);
+  assert.equal(stage?.[1], "design-1");
   assert.deepEqual(
     items.map((item) => item?.slice(1) ?? null),
     FIXTURE_LINES,
@@ -296,7 +298,7 @@ test("next mark lines parse with driver regexes", () => {
   const [markLine = "", ...itemLines] = bookNext(FIXTURE_HEADER);
 
   assert.equal(driverPattern("MARK").exec(markLine)?.[1], "0");
-  assert.deepEqual(itemLines, [driverString("IDLE")]);
+  assert.deepEqual(itemLines, ["stage design-1", driverString("IDLE")]);
 });
 
 test("driver resume pattern rejects text a title could carry", () => {

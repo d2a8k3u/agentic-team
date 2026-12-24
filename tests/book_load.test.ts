@@ -115,7 +115,7 @@ test("check since mark on 300 entry book meets p95 budget", (t) => {
 });
 
 test("next mark on 300 entry book meets p95 budget", (t) => {
-  const routed = `mark ${wholeBookMark()}\nidle\n`;
+  const routed = `mark ${wholeBookMark()}\nstage design-1\nidle\n`;
 
   assert.ok(p95Ms(t, ["next", loadBook(), "--mark"], routed) <= P95_BUDGET_MS);
 });
