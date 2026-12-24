@@ -29,6 +29,8 @@ export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]
 export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
 export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
 export const STEERING_TITLE = "Steering";
+export const RETRO_TITLE = "Retro";
+export const RETRO_MISSING = "retro missing";
 export const OUTCOMES: ReadonlySet<string> = new Set([
   "start",
   "done",

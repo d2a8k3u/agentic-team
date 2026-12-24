@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
-import { agentCall, flowDirIn, guard, launchedMarker, placeMarker } from "./guard_support.ts";
+import {
+  agentCall,
+  type Fields,
+  flowDirIn,
+  GUARD_SCRIPT,
+  guard,
+  launchedMarker,
+  placeMarker,
+} from "./guard_support.ts";
 import { tempDir } from "./support.ts";
 
 const SPAWNS_PER_ROW = 50;
 const P95_BUDGET_MS = 200;
 const P95_RANK = Math.ceil(SPAWNS_PER_ROW * 0.95);
 const DENY_MARK = '"permissionDecision":"deny"';
+const RETRO: Fields = { agent_type: "agentic-team:retro" };
+const RETRO_READ = `node "${join(dirname(GUARD_SCRIPT), "book.ts")}" ids book.md`;
 
 function flowProject(): string {
   const root = tempDir();
@@ -15,8 +26,8 @@ function flowProject(): string {
   return root;
 }
 
-function p95Ms(projectDir: string, command: string, denies: boolean): number {
-  const stdin = JSON.stringify(agentCall(projectDir, command));
+function p95Ms(projectDir: string, command: string, denies: boolean, fields: Fields = {}): number {
+  const stdin = JSON.stringify(agentCall(projectDir, command, fields));
   const durations: number[] = [];
   for (let spawned = 0; spawned < SPAWNS_PER_ROW; spawned += 1) {
     const startedAt = performance.now();
@@ -35,6 +46,8 @@ test("hook p95", (t) => {
     { name: "listed", ms: p95Ms(withFlow, "rm -rf build", true) },
     { name: "unlisted", ms: p95Ms(withFlow, "git status", false) },
     { name: "no flow", ms: p95Ms(withoutFlow, "rm -rf build", false) },
+    { name: "retro allowed", ms: p95Ms(withFlow, RETRO_READ, false, RETRO) },
+    { name: "retro denied", ms: p95Ms(withFlow, "git status", true, RETRO) },
   ];
 
   for (const { name, ms } of rows) {

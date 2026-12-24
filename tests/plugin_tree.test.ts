@@ -110,8 +110,8 @@ const FIXTURE_LINES = [
   ["WO", "4", "user", "Gate design", undefined, undefined, undefined],
 ];
 const RESUME_GROUP = 7;
-const ROLE_COUNT = 16;
-const AGENT_COUNT = 17;
+const ROLE_COUNT = 17;
+const AGENT_COUNT = 18;
 const ROLE_MAP_SUFFIXES: ReadonlySet<string> = new Set([".md", ".py", ".js", ".ts"]);
 const NODE_BUILTIN_PREFIX = "node:";
 const RELATIVE_PREFIXES = ["./", "../"];
@@ -323,7 +323,7 @@ test("role map is stated once with the plugin name", () => {
       `${pluginName}:{role`,
     ],
     "skills/agentic-team-flow/references/protocol.md": [`${pluginName}:`],
-    "skills/agentic-team-flow/scripts/guard_core.ts": [`${pluginName}:`],
+    "skills/agentic-team-flow/scripts/guard_core.ts": [`${pluginName}:`, `${pluginName}:retro`],
     "workflows/team-flow.js": [`${pluginName}:`],
   });
 });

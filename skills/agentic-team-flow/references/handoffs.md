@@ -55,6 +55,8 @@
 | flow | landed | landed WO outside the plan: route | WO | git-manager | — |
 | flow | idle | no runnable work, no accepted handover: diagnostic | WO | cto | — |
 | flow | steered | user steering batch | WO | cto | — |
+| flow | done | handover accepted: retro | WO | retro | — |
+| retro | done | candidates recorded | — | none | user |
 | engineer | done | task, fix or integrate committed in worktree | — | flow | code-reviewer |
 | tech-writer | done | docs task committed in worktree | — | flow | user |
 | tech-writer | done | handover.md + docs committed, last milestone | gate | user | user |

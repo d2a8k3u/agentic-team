@@ -794,7 +794,7 @@ describe("HandoffMatrixTest", () => {
   test("real matrix parses clean", () => {
     const { rows, problems } = parseHandoffs(HANDOFFS_TEXT);
 
-    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [73, []]);
+    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [75, []]);
   });
 
   test("matrix defects reported", () => {

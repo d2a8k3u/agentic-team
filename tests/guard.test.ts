@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -51,6 +51,8 @@ const UNRECORDED_REASON = `${NOTHING_RAN}Not recorded: raise Q to user`;
 const PUSH_REASON = `${NOTHING_RAN}git push is never deferred: raise Q to user`;
 const SPLIT_PUSH_REASON = `${NOTHING_RAN}Not recorded: call holds git push and a deferred command, split it`;
 const SPLIT_OTHER_REASON = `${NOTHING_RAN}Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it`;
+const RETRO_REASON =
+  "agentic-team: nothing in this call ran: retro runs only book.ts check|next|show|status|ids|metrics and retro.ts record";
 
 interface Project {
   readonly root: string;
@@ -182,6 +184,61 @@ test("nobody else is touched", () => {
 
     assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""], name);
     assert.deepEqual([records(site.flowDir), existsSync(site.target)], [[], true], name);
+  }
+});
+
+test("retro is refused without a marker", () => {
+  const retro = { agent_type: "agentic-team:retro" };
+  const bookScript = join(dirname(GUARD_SCRIPT), "book.ts");
+  const rows: readonly {
+    readonly name: string;
+    readonly marker?: Fields | string | null;
+    readonly call?: Fields;
+    readonly withoutDocs?: boolean;
+  }[] = [
+    { name: "project without flow docs", withoutDocs: true },
+    { name: "flow without a marker", marker: null },
+    { name: "flow of another session", marker: { sessionId: OTHER_SESSION_ID } },
+    { name: "corrupt marker", marker: "{" },
+    { name: "running flow" },
+    { name: "call without an agent id", call: { agent_id: undefined } },
+  ];
+  for (const { name, marker = {}, call = {}, withoutDocs = false } of rows) {
+    const site = project();
+    if (typeof marker === "string") writeFileSync(join(site.flowDir, "flow-active"), marker);
+    else if (marker !== null) placeMarker(site.flowDir, launchedMarker(site.root, marker));
+    const projectDir = withoutDocs ? tempDir() : site.root;
+    const book = join(site.flowDir, "book.md");
+    const refused = [
+      `rm -rf ${site.target}`,
+      "git status",
+      `node "${bookScript}" check "${book}" --since 1:0123456789abcdef --stop`,
+      `node "${bookScript}" ids "${book}"; rm -rf ${site.target}`,
+    ];
+
+    for (const command of refused) {
+      const run = guard(
+        projectDir,
+        JSON.stringify(agentCall(projectDir, command, { ...retro, ...call })),
+      );
+
+      assert.deepEqual(shownDenial(run), denial(RETRO_REASON), `${name}: ${command}`);
+    }
+    const allowed = JSON.stringify(
+      agentCall(projectDir, `node "${bookScript}" ids "${book}"`, { ...retro, ...call }),
+    );
+    const sameFromEngineer = JSON.stringify(agentCall(projectDir, "git status", call));
+
+    for (const stdin of [allowed, sameFromEngineer]) {
+      const run = guard(projectDir, stdin);
+
+      assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""], `${name}: ${stdin}`);
+    }
+    assert.deepEqual(
+      [existsSync(join(site.flowDir, "deferred")), existsSync(site.target)],
+      [false, true],
+      name,
+    );
   }
 });
 

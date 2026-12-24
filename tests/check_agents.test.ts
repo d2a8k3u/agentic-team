@@ -31,7 +31,7 @@ const CACHES: ReadonlySet<string> = new Set([
   "node_modules",
 ]);
 const TDD_PRELOADERS = ["engineer", "qa-verifier"];
-const AGENT_COUNT = 17;
+const AGENT_COUNT = 18;
 const SKILL_REF_COUNT = 23;
 const FLOW_REFERENCES = "skills/agentic-team-flow/references";
 const HANDOFFS = `${FLOW_REFERENCES}/handoffs.md`;
@@ -276,6 +276,26 @@ test("support agent tools pass in any order", () => {
 
   assert.deepEqual(runCheck(plugin), { status: 0, stdout: repositoryOk(), stderr: "" });
 });
+
+const RETRO_TOOLS = "tools: Read, Grep, Glob, Bash\n";
+const RETRO_TOOL_DEFECTS: readonly [string, string][] = [
+  ["write-added", "tools: Read, Grep, Glob, Bash, Write\n"],
+  ["edit-added", "tools: Read, Grep, Glob, Bash, Edit\n"],
+  ["line-removed", ""],
+];
+
+for (const [paramId, replacement] of RETRO_TOOL_DEFECTS) {
+  test(`retro tools are exact[${paramId}]`, () => {
+    const plugin = makePlugin();
+    replaceOnce(join(plugin, "agents", "retro.md"), RETRO_TOOLS, replacement);
+
+    assert.deepEqual(runCheck(plugin), {
+      status: 1,
+      stdout: "",
+      stderr: "agents/retro.md: tools differ from Read, Grep, Glob, Bash\n",
+    });
+  });
+}
 
 test("support agent is no role", () => {
   const plugin = makePlugin();

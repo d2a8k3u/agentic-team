@@ -94,3 +94,10 @@ Delivers: what the flow script cannot decide. `flow.ts append` lands code WOs an
 - QA route: FAIL → fix WO to the fix owner; PASS → re-audit WO to compliance-auditor once every fix WO of that audit has QA PASS, else `Next: none`.
 - WO `Full suite {plan}` → full suite, lint, types, format once, 0 new vs baseline → DEC `Decision: full suite {plan} · 0 new`, script opens the audit; new failure → fix WO to owner of the task that touched it.
 - Clean-up: WO `Do: clean` (milestone end) and route WO for landed flow-end docs → `flow.ts clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} {branch the line names}`; none → `Next: none`.
+
+## retro
+
+Delivers: retro WO (by flow, after the accepted handover) → candidate fixes in `retro/{DEC-n}.md`, recorded once. Reads `book*.md`, `compliance-audit*.md`, `td-review*.md`: what cost a restart, FAIL, gap or Q. Changes nothing else. Evidence = book ids.
+No Q, no draft, no scratch: 1 `node {skill}/scripts/retro.ts record {book} WO-n <<'WORD'` replaces protocol §Finish 1–2 (writes the file + the DONE, `Next: none`). Problem lines → nothing written: fix the text, rerun.
+- Text: `## Candidate {n}: {title}` from 1, ≤20, each `- Evidence:` ≥1 book id · `- Observed:` · `- Expected:` · `- Fix: {file} → {change}`, that order; or 1 line `No candidates: {reason}`. E-mail address, key, token, control character → refused.
+- Bash: only `node {skill}/scripts/book.ts check|next|show|status|ids|metrics` (never `--stop`) and that record call; 1 command per call, no `cd`. Anything else is refused.

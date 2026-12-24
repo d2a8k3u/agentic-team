@@ -17,8 +17,8 @@ import { dirname, extname, join, relative, sep } from "node:path";
 import { describe, test } from "node:test";
 import {
   type AgentMeta,
+  CLAUDE_CODE_ONLY_AGENTS,
   parseFrontmatter,
-  SUPPORT_AGENTS,
   toolAvailable,
 } from "../ci/check_agents_core.ts";
 import { opencodePermissions, renderCodex } from "../ci/host_agents_core.ts";
@@ -33,7 +33,7 @@ const GENERATOR = join(REPO_ROOT, "ci", "host_agents.ts");
 const ROLES = readdirSync(join(REPO_ROOT, "agents"))
   .filter((name) => extname(name) === ".md")
   .map((name) => name.slice(0, -".md".length))
-  .filter((name) => !SUPPORT_AGENTS.has(name))
+  .filter((name) => !CLAUDE_CODE_ONLY_AGENTS.has(name))
   .sort();
 const GENERATED_FILES = 2 * ROLES.length;
 const CODEX_DIR = "hosts/codex/agents";
@@ -282,6 +282,12 @@ test("one file per role and host", () => {
       ROLES.map((role) => `agentic-team-${role}${host.agentSuffix}`),
     );
   }
+});
+
+test("agents that need Claude Code get no host file", () => {
+  const root = tree();
+
+  assert.deepEqual(globSync("hosts/*/agents/*{retro,flow-reader}*", { cwd: root }), []);
 });
 
 test("unknown key fails without writing", () => {

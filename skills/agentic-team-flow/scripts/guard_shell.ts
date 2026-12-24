@@ -3,7 +3,15 @@ import { dirname, isAbsolute, join } from "node:path";
 import { AGENT_DOCS } from "./book_core.ts";
 import { RecordRefused, workOrderIn } from "./deferred_core.ts";
 import { recordDeferred } from "./deferred_shell.ts";
-import { flowAgentRole, type Ruling, reasonFor, rulingOf } from "./guard_core.ts";
+import {
+  flowAgentRole,
+  RETRO_AGENT,
+  RETRO_REASON,
+  type Ruling,
+  reasonFor,
+  retroMayRun,
+  rulingOf,
+} from "./guard_core.ts";
 import { flowMarkers } from "./marker_shell.ts";
 import { isSystemError } from "./paths.ts";
 import { rosterRoles } from "./roster.ts";
@@ -48,6 +56,7 @@ const MS_PER_SECOND = 1_000;
 const NO_WORKING_DIRECTORY = "call names no absolute working directory";
 const UNTOUCHED: HookReply = { out: "", err: "" };
 const NO_FLOW: RunningFlow = { kind: "none" };
+const SCRIPTS_DIR = import.meta.dirname;
 
 export function parsedHookInput(bytes: Uint8Array): unknown {
   const text = bytes.length > HOOK_INPUT_MAX_BYTES ? null : utf8OrNull(bytes);
@@ -62,6 +71,9 @@ export function failureReply(error: unknown): HookReply {
 export function guarded(input: unknown, projectDir: string, now: Date): HookReply {
   const call = bashCallOf(input);
   if (call === null) return failed(MALFORMED_INPUT);
+  if (call.agentType === RETRO_AGENT) {
+    return retroMayRun(call.command, SCRIPTS_DIR) ? UNTOUCHED : denied(RETRO_REASON);
+  }
   const role = flowAgentRole(call.agentId, call.agentType, rosterRoles());
   if (role === null) return UNTOUCHED;
   const ruling = rulingOf(call.command);

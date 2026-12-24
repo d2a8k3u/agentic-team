@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readSmallFile, replaceFile } from "./atomic_file.ts";
 import type { Entry } from "./book_core.ts";
@@ -23,26 +23,21 @@ import {
   withBookClaims,
   withoutSettled,
 } from "./deferred_core.ts";
+import { folderKind, IGNORE_NAME, ignoreEverything, makeFolder } from "./own_folder.ts";
 import { isSystemError } from "./paths.ts";
 import { rosterRoles } from "./roster.ts";
 import { decodeUtf8 } from "./text.ts";
 
 const STORE_NAME = "deferred";
 const CLAIMED_DIR_NAME = "ran";
-const IGNORE_NAME = ".gitignore";
-const IGNORE_EVERYTHING = "*\n";
 const RECORD_SUFFIX = ".json";
-const STORE_DIR_MODE = 0o700;
 const RECORD_MAX_BYTES = 64 * 1_024;
 const NOT_DIRECTORY_CODE = "not-directory";
 const TOO_MANY_CODE = "too-many";
 const UNKNOWN_CODE = "unknown";
-const EXISTS_CODE = "EEXIST";
 const ABSENT_CODE = "ENOENT";
 const NOT_RECORDABLE = "not recordable";
 const STORE_FULL = "store full";
-
-type FolderKind = "absent" | "directory" | "foreign";
 
 export type RunDirectory = "real" | "linked" | "absent";
 
@@ -93,28 +88,8 @@ function usableStore(flowDir: string): string {
     if (folderKind(folder) === "absent") makeFolder(folder);
     if (folderKind(folder) !== "directory") throw new StoreUnreadable(NOT_DIRECTORY_CODE);
   }
-  const ignoreFile = join(store, IGNORE_NAME);
-  if (!holdsText(ignoreFile, IGNORE_EVERYTHING)) replaceFile(ignoreFile, IGNORE_EVERYTHING);
+  ignoreEverything(store);
   return store;
-}
-
-function folderKind(path: string): FolderKind {
-  const status = lstatSync(path, { throwIfNoEntry: false });
-  if (status === undefined) return "absent";
-  return status.isDirectory() ? "directory" : "foreign";
-}
-
-function makeFolder(path: string): void {
-  try {
-    mkdirSync(path, { mode: STORE_DIR_MODE });
-  } catch (error) {
-    if (!isSystemError(error) || error.code !== EXISTS_CODE) throw error;
-  }
-}
-
-function holdsText(path: string, text: string): boolean {
-  const file = readSmallFile(path, Buffer.byteLength(text, "utf8"));
-  return file.kind === "read" && file.bytes.equals(Buffer.from(text, "utf8"));
 }
 
 export function readDeferred(flowDir: string): readonly StoredRecord[] {

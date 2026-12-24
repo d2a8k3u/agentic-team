@@ -4,8 +4,11 @@ import {
   DEFERRED_FORMS,
   type DeferredForm,
   flowAgentRole,
+  RETRO_AGENT,
+  RETRO_REASON,
   type Ruling,
   reasonFor,
+  retroMayRun,
   rulingOf,
 } from "../skills/agentic-team-flow/scripts/guard_core.ts";
 
@@ -24,6 +27,7 @@ const TIME_LIMIT_MS = 1000;
 const TIMER_FLOOR_MS = 5;
 const DOUBLING_RATIO_LIMIT = 4;
 const NESTED_INLINE_SHELLS = 28;
+const RETRO_SCRIPTS = "/plugin/skills/agentic-team-flow/scripts";
 
 const SPELLINGS: readonly (readonly [form: DeferredForm, command: string])[] = [
   ["rm-recursive", "rm -r x"],
@@ -285,6 +289,178 @@ test("long input stays linear", () => {
         singleMs >= TIME_LIMIT_MS ||
         doubleMs / Math.max(singleMs, TIMER_FLOOR_MS) >= DOUBLING_RATIO_LIMIT,
     ),
+    [],
+  );
+});
+
+function retroVerdicts(commands: readonly string[], scriptsDir: string): readonly unknown[] {
+  return commands.map((command) => [command, retroMayRun(command, scriptsDir)]);
+}
+
+function expected(commands: readonly string[], mayRun: boolean): readonly unknown[] {
+  return commands.map((command) => [command, mayRun]);
+}
+
+test("retro runs only its commands", () => {
+  const book = `node ${RETRO_SCRIPTS}/book.ts`;
+  const record = `node ${RETRO_SCRIPTS}/retro.ts record /p/.agent-docs/s/book.md WO-9`;
+  const candidates = "## Candidate 1: a; rm -rf x && $(id) `id` | cat > f\n- Fix: 'a' → \"b\"";
+  const allowed = [
+    `${book} check /p/.agent-docs/s/book.md`,
+    `${book} check /p/.agent-docs/s/book.md --since 12:0123456789abcdef`,
+    `${book} check /p/.agent-docs/s/book.md --start`,
+    `${book} next /p/.agent-docs/s/book.md --mark`,
+    `${book} show /p/.agent-docs/s/book.md WO-3`,
+    `${book} status /p/.agent-docs/s/book.md`,
+    `${book} ids /p/.agent-docs/s/book.md`,
+    `${book} metrics /p/.agent-docs/s/book.md`,
+    `${book}   ids   /p/.agent-docs/s/book.md`,
+    `${book} ids /p/.agent-docs/s/book.md\n`,
+    `node "${RETRO_SCRIPTS}/book.ts" 'show' "/p/my flow; (1)/book.md" 'WO-3'`,
+    record,
+    `node '${RETRO_SCRIPTS}/retro.ts' "record" '/p/my flow/book.md' WO-9`,
+    `${record} <<'RETRO_EOF'\n${candidates}\nRETRO_EOF`,
+    `${record} <<'RETRO_EOF'\n${candidates}\nRETRO_EOF\n`,
+    `${record} <<'RETRO_EOF'\n RETRO_EOF\nRETRO_EOF x\nRETRO_EOF`,
+    `${record} <<'RETRO_EOF'\nRETRO_EOF`,
+  ];
+  const ids = `${book} ids /p/book.md`;
+  const refused = [
+    "",
+    "\n",
+    "node",
+    book,
+    `${ids}; rm x`,
+    `${ids} ; rm x`,
+    `${ids} && git commit -m x`,
+    `${ids} || true`,
+    `${ids} > f`,
+    `${ids} >f`,
+    `${ids} < f`,
+    `${ids} $(id)`,
+    `${ids} "$(id)"`,
+    `${ids} \`id\``,
+    `${ids} "\`id\`"`,
+    `${ids} $HOME`,
+    `${ids} "$HOME"`,
+    `${ids} | cat`,
+    `${ids} &`,
+    `${ids} *`,
+    `${ids} ~`,
+    `${ids} {a,b}`,
+    `${ids} # note`,
+    `${ids} a\\ b`,
+    `${ids} "a\\"b"`,
+    `${ids} 'a'b`,
+    `${ids} 'a'"b"`,
+    `${ids} "a`,
+    `${ids} 'a`,
+    `${ids} "a\nb"`,
+    `${ids} `,
+    `${ids}\t`,
+    `${ids}\n\n`,
+    `${ids}\nrm x`,
+    `${ids}\n${ids}`,
+    `${book} check /p/book.md --since 1:0123456789abcdef --stop`,
+    `${book} check /p/book.md "--stop"`,
+    `${book} check /p/book.md '--stop'`,
+    `${book} check /p/book.md --st"op"`,
+    `${book} check /p/book.md --st\\op`,
+    `${book} check /p/book.md --stop=true`,
+    `${book} --stop check /p/book.md`,
+    `${record} --stop`,
+    `${book} add /p/book.md WO --author flow --title x`,
+    `${book} directive /p/book.md user x`,
+    `${book} --mark next /p/book.md`,
+    `${book} "check add" /p/book.md`,
+    `node ${RETRO_SCRIPTS}/retro.ts check /p/book.md`,
+    `node ${RETRO_SCRIPTS}/retro.ts`,
+    `node ${RETRO_SCRIPTS}/flow.ts land /p/book.md WO-1`,
+    `node ${RETRO_SCRIPTS}/queue.ts steer /p/book.md`,
+    `node ${RETRO_SCRIPTS}/../scripts/book.ts ids /p/book.md`,
+    `node ${RETRO_SCRIPTS}/book.tsx ids /p/book.md`,
+    `node ${RETRO_SCRIPTS}//book.ts ids /p/book.md`,
+    "node /tmp/book.ts ids /p/book.md",
+    "node book.ts ids /p/book.md",
+    `node -e 1 ${RETRO_SCRIPTS}/book.ts ids /p/book.md`,
+    `node --import /tmp/x.ts ${RETRO_SCRIPTS}/book.ts ids /p/book.md`,
+    `nodejs ${RETRO_SCRIPTS}/book.ts ids /p/book.md`,
+    `/usr/bin/node ${RETRO_SCRIPTS}/book.ts ids /p/book.md`,
+    `NODE_OPTIONS=--import=/tmp/x.ts ${ids}`,
+    `env ${ids}`,
+    `cd /p && ${ids}`,
+    `(${ids})`,
+    `! ${ids}`,
+    `${ids} <<'RETRO_EOF'\nx\nRETRO_EOF`,
+    `${record} <<'RETRO_EOF'`,
+    `${record} <<'RETRO_EOF'\nx`,
+    `${record} <<'RETRO_EOF'\nx\nRETRO_EOF\nrm -rf x`,
+    `${record} <<'RETRO_EOF'\nRETRO_EOF\nrm -rf x\nRETRO_EOF`,
+    `${record} <<'RETRO_EOF'\nx\nRETRO_EOF\n\n`,
+    `${record} <<'RETRO_EOF' ; rm x\nx\nRETRO_EOF`,
+    `${record} <<'RETRO_EOF' extra\nx\nRETRO_EOF`,
+    `${record} <<RETRO_EOF\n$(id)\nRETRO_EOF`,
+    `${record} <<"RETRO_EOF"\nx\nRETRO_EOF`,
+    `${record} <<-'RETRO_EOF'\nx\nRETRO_EOF`,
+    `${record} << 'RETRO_EOF'\nx\nRETRO_EOF`,
+    `${record}<<'RETRO_EOF'\nx\nRETRO_EOF`,
+    `${record} <<'RETRO EOF'\nx\nRETRO EOF`,
+    `${record} <<'A' <<'B'\nA\nB`,
+    `${record} <<<'x'`,
+    `${record} <<'RETRO_EOF' WO-9\nx\nRETRO_EOF`,
+  ];
+
+  assert.deepEqual(retroVerdicts(allowed, RETRO_SCRIPTS), expected(allowed, true));
+  assert.deepEqual(retroVerdicts(refused, RETRO_SCRIPTS), expected(refused, false));
+  assert.equal(RETRO_AGENT, "agentic-team:retro");
+  assert.equal(
+    RETRO_REASON,
+    "agentic-team: nothing in this call ran: retro runs only book.ts check|next|show|status|ids|metrics and retro.ts record",
+  );
+});
+
+test("scripts folder is matched literally", () => {
+  const rows: readonly (readonly [scriptsDir: string, command: string, mayRun: boolean])[] = [
+    ["/my plugins/scripts", `node "/my plugins/scripts/book.ts" ids /p/book.md`, true],
+    ["/my plugins/scripts", `node '/my plugins/scripts/retro.ts' record /p/book.md WO-1`, true],
+    ["/my plugins/scripts", "node /my plugins/scripts/book.ts ids /p/book.md", false],
+    ["/my", "node /my plugins/scripts/book.ts ids /p/book.md", false],
+    ["/p(1)/scripts", `node "/p(1)/scripts/book.ts" ids /p/book.md`, true],
+    ["/p(1)/scripts", "node /p(1)/scripts/book.ts ids /p/book.md", false],
+    ["/p/v1.0/scripts", "node /p/v1.0/scripts/book.ts ids /p/book.md", true],
+    ["/p/v1.0/scripts", "node /p/v1x0/scripts/book.ts ids /p/book.md", false],
+    ["/p/.*/scripts", "node /p/any/scripts/book.ts ids /p/book.md", false],
+    ["/p/$HOME/scripts", `node "/p/$HOME/scripts/book.ts" ids /p/book.md`, false],
+  ];
+
+  assert.deepEqual(
+    rows.map(([scriptsDir, command]) => [command, retroMayRun(command, scriptsDir)]),
+    rows.map(([, command, mayRun]) => [command, mayRun]),
+  );
+});
+
+test("retro grammar refuses long input in bounded time", () => {
+  const record = `node ${RETRO_SCRIPTS}/retro.ts record /p/book.md WO-9`;
+  const filled = (unit: string): string => unit.repeat(Math.floor(MEBIBYTE / unit.length));
+  const commands = [
+    `${record}${filled(" ")}`,
+    `${record}${filled(" a")};`,
+    `${record}${filled(" 'a'")};`,
+    `${record} ${filled("a")};`,
+    `${record} '${filled("a")}`,
+    `${record}${filled(" <<'A'")}`,
+    `${record} <<'A'\n${filled("\n")}`,
+    `${record} <<'A'\n${filled("A\n")}`,
+  ];
+
+  const slowOrAllowed = commands.filter((command) => {
+    const startedAt = performance.now();
+    const mayRun = retroMayRun(command, RETRO_SCRIPTS);
+    return mayRun || performance.now() - startedAt >= TIME_LIMIT_MS;
+  });
+
+  assert.deepEqual(
+    slowOrAllowed.map((command) => command.slice(0, 80)),
     [],
   );
 });

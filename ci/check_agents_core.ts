@@ -56,11 +56,20 @@ const REQUIRED_TOOLS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ]),
   ["git-manager", new Set([BASH_TOOL, EDIT_TOOL])],
 ]);
+const RETRO_ROLE = "retro";
 export const SUPPORT_AGENTS: ReadonlyMap<string, readonly string[]> = new Map([
   ["flow-reader", ["Read", "Grep", "Glob"]],
 ]);
+const EXACT_TOOLS: ReadonlyMap<string, readonly string[]> = new Map([
+  ...SUPPORT_AGENTS,
+  [RETRO_ROLE, ["Read", "Grep", "Glob", BASH_TOOL]],
+]);
+export const CLAUDE_CODE_ONLY_AGENTS: ReadonlySet<string> = new Set([
+  ...SUPPORT_AGENTS.keys(),
+  RETRO_ROLE,
+]);
 const FORBIDDEN_TOOLS: ReadonlySet<string> = new Set(["Agent"]);
-const FALLBACK_EXEMPT_ROLES: ReadonlySet<string> = new Set(["engineer", "git-manager"]);
+const FALLBACK_EXEMPT_ROLES: ReadonlySet<string> = new Set(["engineer", "git-manager", RETRO_ROLE]);
 const FALLBACK_PATTERN = /(?:follows?|after) the PROBLEMS block/;
 const SKILL_REF_PATTERN = /`([a-z][a-z0-9-]*)` skill/g;
 export const STACK_TERMS: readonly string[] = [
@@ -273,7 +282,7 @@ function grantsExactly(granted: readonly string[] | null, tools: readonly string
 }
 
 export function toolProblems(stem: string, meta: AgentMeta): string[] {
-  const exactTools = SUPPORT_AGENTS.get(stem);
+  const exactTools = EXACT_TOOLS.get(stem);
   if (exactTools !== undefined) {
     if (grantsExactly(meta.tools, exactTools)) return [];
     return [`${agentSource(stem)}: tools differ from ${exactTools.join(", ")}`];

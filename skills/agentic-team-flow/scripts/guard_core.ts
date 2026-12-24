@@ -37,6 +37,11 @@ interface ExecutedCommand {
   readonly command: readonly string[];
 }
 
+interface RetroCall {
+  readonly words: readonly string[];
+  readonly heredocWord: string | null;
+}
+
 const PLUGIN_NAMESPACE = "agentic-team:";
 const REASON_PREFIX = `${PLUGIN_NAMESPACE} nothing in this call ran. `;
 const DEFER_RECORDED_REASON =
@@ -46,6 +51,26 @@ const PUSH_REASON = "git push is never deferred: raise Q to user";
 const SPLIT_PUSH_REASON = "Not recorded: call holds git push and a deferred command, split it";
 const SPLIT_OTHER_REASON =
   "Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it";
+
+export const RETRO_AGENT = "agentic-team:retro";
+const RETRO_INTERPRETER = "node";
+const RETRO_BOOK_SCRIPT = "book.ts";
+const RETRO_BOOK_COMMANDS: readonly string[] = [
+  "check",
+  "next",
+  "show",
+  "status",
+  "ids",
+  "metrics",
+];
+const RETRO_RECORD_SCRIPT = "retro.ts";
+const RETRO_RECORD_COMMAND = "record";
+const RETRO_STOP_OPTION = "--stop";
+const RETRO_WORD_CAP = 8;
+const RETRO_TOKEN =
+  /(?:^| +)(?:(?<bare>[A-Za-z0-9_./:@+=-]+)|'(?<single>[^'"$`\\]*)'|"(?<double>[^'"$`\\]*)"|<<'(?<heredoc>[A-Za-z0-9_]+)')(?= |$)/gy;
+const LINE_FEED = "\n";
+export const RETRO_REASON = `${PLUGIN_NAMESPACE} nothing in this call ran: retro runs only ${RETRO_BOOK_SCRIPT} ${RETRO_BOOK_COMMANDS.join("|")} and ${RETRO_RECORD_SCRIPT} ${RETRO_RECORD_COMMAND}`;
 
 const SUSPECT_TEXTS: readonly string[] = ["rm", "find", "git"];
 const REPLAYABLE: ReadonlySet<string> = new Set([
@@ -215,6 +240,44 @@ export function flowAgentRole(
   if (typeof agentType !== "string" || !agentType.startsWith(PLUGIN_NAMESPACE)) return null;
   const role = agentType.slice(PLUGIN_NAMESPACE.length);
   return roles.has(role) ? role : null;
+}
+
+export function retroMayRun(command: string, scriptsDir: string): boolean {
+  const [commandLine = "", ...laterLines] = withoutFinalLineFeed(command).split(LINE_FEED);
+  const call = retroCallOf(commandLine);
+  if (call === null) return false;
+  const [interpreter, script, subcommand = "", ...args] = call.words;
+  if (interpreter !== RETRO_INTERPRETER || [subcommand, ...args].some(stopsRun)) return false;
+  if (script === `${scriptsDir}/${RETRO_BOOK_SCRIPT}`) {
+    const readsBook = RETRO_BOOK_COMMANDS.includes(subcommand);
+    return readsBook && call.heredocWord === null && laterLines.length === 0;
+  }
+  if (script !== `${scriptsDir}/${RETRO_RECORD_SCRIPT}`) return false;
+  if (subcommand !== RETRO_RECORD_COMMAND) return false;
+  if (call.heredocWord === null) return laterLines.length === 0;
+  return laterLines.indexOf(call.heredocWord) === laterLines.length - 1 && laterLines.length > 0;
+}
+
+function withoutFinalLineFeed(command: string): string {
+  return command.endsWith(LINE_FEED) ? command.slice(0, -LINE_FEED.length) : command;
+}
+
+function stopsRun(word: string): boolean {
+  return word.startsWith(RETRO_STOP_OPTION);
+}
+
+function retroCallOf(commandLine: string): RetroCall | null {
+  const words: string[] = [];
+  let heredocWord: string | null = null;
+  let consumedChars = 0;
+  for (const token of commandLine.matchAll(RETRO_TOKEN)) {
+    if (heredocWord !== null || words.length === RETRO_WORD_CAP) return null;
+    const { bare, single, double, heredoc } = token.groups ?? {};
+    if (heredoc === undefined) words.push(bare ?? single ?? double ?? "");
+    else heredocWord = heredoc;
+    consumedChars += token[0].length;
+  }
+  return consumedChars === commandLine.length ? { words, heredocWord } : null;
 }
 
 function reasonText(ruling: Exclude<Ruling, { readonly kind: "none" }>, recorded: boolean): string {
