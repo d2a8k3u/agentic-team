@@ -144,6 +144,26 @@ function planted(flow: Flow, name: string, content: string | Uint8Array): void {
   writeFileSync(join(flow.store, name), content);
 }
 
+function claimKeys(count: number): readonly string[] {
+  return Array.from({ length: count }, (_, index) => index.toString(16).padStart(32, "0"));
+}
+
+function plantedClaims(flow: Flow, gate: string, keys: readonly string[]): void {
+  const claims = join(flow.store, "ran");
+  mkdirSync(claims, { recursive: true });
+  for (const key of keys) writeFileSync(join(claims, `${gate}-${key}.json`), "");
+}
+
+function settledOutcome(number: number, gate: string, key: string): string {
+  return entry(
+    `DEC-${number} · 2026-10-01 12:00 · dispatcher · Deferred command outcome`,
+    `Decision: deferred ${key} · gate ${gate} · exit 0`,
+    "Why: ran once by the dispatcher",
+    "By: dispatcher",
+    "Answers: none",
+  );
+}
+
 function printed(lines: readonly string[]): string {
   return lines.map((line) => `${line}\n`).join("");
 }
@@ -327,16 +347,11 @@ describe("DeferredStoreTest", () => {
 
   test("store holding more claimed names than the read cap is unreadable", () => {
     const flow = newFlow(handoverGate(1));
-    const claims = join(flow.store, "ran");
-    mkdirSync(claims, { recursive: true });
-    const names = Array.from(
-      { length: CLAIMED_READ_CAP + 1 },
-      (_, index) => `WO-1-${index.toString(16).padStart(32, "0")}.json`,
-    );
-    for (const name of names.slice(0, CLAIMED_READ_CAP)) writeFileSync(join(claims, name), "");
+    const keys = claimKeys(CLAIMED_READ_CAP + 1);
+    plantedClaims(flow, "WO-1", keys.slice(0, CLAIMED_READ_CAP));
     assert.equal(listing(flow)[0], `deferred: ${CLAIMED_READ_CAP} entries`);
 
-    writeFileSync(join(claims, names[CLAIMED_READ_CAP] ?? ""), "");
+    plantedClaims(flow, "WO-1", keys.slice(CLAIMED_READ_CAP));
 
     assert.deepEqual(listing(flow), ["deferred: store unreadable (too-many) · nothing runs"]);
     assert.deepEqual(deferred("approve", flow.book, "WO-1", KEY_A), [
@@ -344,6 +359,40 @@ describe("DeferredStoreTest", () => {
       "",
       "deferred store unreadable (too-many)\n",
     ]);
+  });
+
+  test("settled claims never fill the read cap", () => {
+    const settledKeys = claimKeys(CLAIMED_READ_CAP);
+    const flow = newFlow(
+      handoverGate(1),
+      ...settledKeys.map((key, index) => settledOutcome(index + 1, "WO-1", key)),
+    );
+    plantedClaims(flow, "WO-1", settledKeys);
+    const key = recorded(flow, "git clean -fd");
+
+    approvedAndClaimed(flow, "WO-1", key);
+
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", key, "0"), [
+      0,
+      `DEC-${CLAIMED_READ_CAP + 3}\n`,
+      "",
+    ]);
+    assert.deepEqual(listing(flow), ["deferred: none"]);
+    const next = recorded(flow, "rm -rf build");
+    approvedAndClaimed(flow, "WO-1", next);
+    assert.deepEqual(listing(flow), ["deferred: 1 entries", unknownOutcomeLine(next, "WO-1")]);
+  });
+
+  test("claim keeps its line and takes its outcome in a store flooded after it", () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, "git clean -fd");
+    approvedAndClaimed(flow, "WO-1", key);
+    plantedClaims(flow, "WO-1", claimKeys(CLAIMED_READ_CAP + 1));
+    const storeLine = "deferred: store unreadable (too-many) · nothing runs";
+
+    assert.deepEqual(listing(flow), [storeLine, unknownOutcomeLine(key, "WO-1")]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", key, "0"), [0, "DEC-3\n", ""]);
+    assert.deepEqual(listing(flow), [storeLine]);
   });
 
   test("handover gate without a store lists none", () => {

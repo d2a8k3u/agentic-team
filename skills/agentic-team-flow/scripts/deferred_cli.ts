@@ -34,12 +34,11 @@ import {
   runBlock,
   type StoredRecord,
   WORK_ORDER_PATTERN,
-  withBookClaims,
 } from "./deferred_core.ts";
 import {
   claimRecord,
   parsesAsShell,
-  readDeferred,
+  readUnsettled,
   runDirectory,
   StoreUnreadable,
 } from "./deferred_shell.ts";
@@ -153,8 +152,8 @@ function bookStep(call: Call, text: string, stamp: string): BookStep {
   return outcomeRecorded(site, command.key, command.outcome);
 }
 
-function storedRecords(flowDir: string): readonly StoredRecord[] {
-  return refusingUnreadableStore(() => readDeferred(flowDir));
+function unsettledRecords(site: GateSite): readonly StoredRecord[] {
+  return refusingUnreadableStore(() => readUnsettled(site.flowDir, site.entries));
 }
 
 function refusingUnreadableStore<Result>(access: () => Result): Result {
@@ -171,7 +170,7 @@ function notPending(key: string): UsageError {
 }
 
 function approved(site: GateSite, keys: readonly string[]): BookStep {
-  const stored = storedRecords(site.flowDir);
+  const stored = unsettledRecords(site);
   const missing = keys.find(
     (key) => !stored.some((record) => record.kind === "pending" && record.key === key),
   );
@@ -184,7 +183,7 @@ function claimed(site: GateSite, key: string): BookStep {
   if (!approvedKeys(site.entries, site.gate).has(key)) {
     throw new UsageError(`${key} is not approved at gate ${gate}`);
   }
-  const stored = storedRecords(site.flowDir);
+  const stored = unsettledRecords(site);
   const isTaken =
     hasClaim(site.entries, gate, key) ||
     hasOutcome(site.entries, gate, key) ||
@@ -221,11 +220,11 @@ function isClaimed(stored: readonly StoredRecord[], gate: string, key: string): 
 
 function outcomeRecorded(site: GateSite, key: string, outcome: Outcome): BookStep {
   const gate = site.gate.id;
-  if (!isClaimed(withBookClaims(storedRecords(site.flowDir), site.entries), gate, key)) {
-    throw new UsageError(`${key} has no claim at gate ${gate}`);
-  }
   if (hasOutcome(site.entries, gate, key)) {
     throw new UsageError(`${key} already has an outcome at gate ${gate}`);
+  }
+  if (!hasClaim(site.entries, gate, key) && !isClaimed(unsettledRecords(site), gate, key)) {
+    throw new UsageError(`${key} has no claim at gate ${gate}`);
   }
   return decisions(site, OUTCOME_TITLE, [outcomeDecision(gate, key, outcome)]);
 }

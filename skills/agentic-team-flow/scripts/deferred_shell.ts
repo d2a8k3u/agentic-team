@@ -19,6 +19,7 @@ import {
   recordKey,
   type StoredRecord,
   serializedRecord,
+  unreadableStoreLines,
   WORK_ORDER_PATTERN,
   withBookClaims,
   withoutSettled,
@@ -170,9 +171,15 @@ function claimListing(folder: string): Pick<StoreListing, "claimed" | "foreign">
     const groups = CLAIMED_NAME_PATTERN.exec(name)?.groups;
     if (groups?.key === undefined || groups.gate === undefined) foreign += 1;
     else claimed.push({ kind: "claimed", key: groups.key, gate: groups.gate });
-    if (claimed.length > CLAIMED_READ_CAP) throw new StoreUnreadable(TOO_MANY_CODE);
   }
   return { claimed, foreign };
+}
+
+export function readUnsettled(flowDir: string, entries: readonly Entry[]): readonly StoredRecord[] {
+  const unsettled = withoutSettled(readDeferred(flowDir), entries);
+  const claimedCount = unsettled.filter((record) => record.kind === "claimed").length;
+  if (claimedCount > CLAIMED_READ_CAP) throw new StoreUnreadable(TOO_MANY_CODE);
+  return unsettled;
 }
 
 function storedRecord(store: string, key: string, roles: ReadonlySet<string>): StoredRecord | null {
@@ -249,9 +256,9 @@ function syntaxVerdict({ shell, parseOnlyFlags }: SyntaxCheck, command: string):
 
 export function deferredGateLines(flowDir: string, entries: readonly Entry[]): readonly string[] {
   try {
-    return deferredLines(withoutSettled(withBookClaims(readDeferred(flowDir), entries), entries));
+    return deferredLines(withBookClaims(readUnsettled(flowDir, entries), entries));
   } catch (error) {
     if (!(error instanceof StoreUnreadable)) throw error;
-    return [`deferred: store unreadable (${error.code}) · nothing runs`];
+    return unreadableStoreLines(error.code, entries);
   }
 }

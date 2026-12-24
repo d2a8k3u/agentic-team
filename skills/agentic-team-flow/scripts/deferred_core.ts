@@ -192,15 +192,26 @@ export function runBlock(record: DeferredRecord): string {
 }
 
 export function deferredLines(records: readonly StoredRecord[]): readonly string[] {
-  const entryLines = records.filter(isListed).sort(byListingOrder).map(entryLine);
+  const listed = entryLines(records);
   const foreign = records
     .filter((record) => record.kind === "foreign")
     .reduce((count, record) => count + record.count, 0);
   return [
-    entryLines.length > 0 ? `deferred: ${entryLines.length} entries` : NO_ENTRIES,
-    ...entryLines,
+    listed.length > 0 ? `deferred: ${listed.length} entries` : NO_ENTRIES,
+    ...listed,
     ...(foreign > 0 ? [`deferred: ${foreign} foreign files ignored`] : []),
   ];
+}
+
+export function unreadableStoreLines(code: string, entries: readonly Entry[]): readonly string[] {
+  return [
+    `deferred: store unreadable (${code}) · nothing runs`,
+    ...entryLines(withBookClaims([], entries)),
+  ];
+}
+
+function entryLines(records: readonly StoredRecord[]): readonly string[] {
+  return records.filter(isListed).sort(byListingOrder).map(entryLine);
 }
 
 function isListed(record: StoredRecord): record is ListedRecord {
@@ -255,10 +266,11 @@ export function withBookClaims(
       record.kind === "claimed" ? [claimOf(record.gate, record.key)] : [],
     ),
   );
-  const onlyInBook = [...decidedClaims(entries, CLAIM_PATTERN)]
-    .filter(([claim]) => !stored.has(claim))
+  const settled = decidedClaims(entries, OUTCOME_PATTERN);
+  const startedOnlyInBook = [...decidedClaims(entries, CLAIM_PATTERN)]
+    .filter(([claim]) => !stored.has(claim) && !settled.has(claim))
     .map(([, { gate, key }]): StoredRecord => ({ kind: "claimed", key, gate }));
-  return [...records, ...onlyInBook];
+  return [...records, ...startedOnlyInBook];
 }
 
 export function hasOutcome(entries: readonly Entry[], gate: string, key: string): boolean {
