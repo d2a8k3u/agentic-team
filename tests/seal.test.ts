@@ -6,6 +6,7 @@ import fs, {
   cpSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -411,6 +412,20 @@ test("seal that cannot be linked is finished by the next tick", (t) => {
   assert.deepEqual(afterFailure, [false, true, whole]);
   assert.deepEqual([finished.exit, finished.errLines], [0, []]);
   assert.deepEqual(bookFiles(flow), [FIRST_PART, "book.md"]);
+});
+
+test("leftover that cannot be removed does not stop the launch", () => {
+  const flow = sealedFlow();
+  const part = join(flow.dir, FIRST_PART);
+  mkdirSync(`${part}.part`);
+  rmSync(flow.state);
+  rmSync(flow.marker);
+
+  const verdict = tick(flow);
+
+  assert.deepEqual([verdict.exit, verdict.lines[0]], [0, "relaunch"]);
+  assert.equal(verdict.errLines.length, 1);
+  assert.ok(verdict.errLines[0]?.startsWith(`seal not finished: ${part} (`), verdict.errLines[0]);
 });
 
 test("foreign sealed file is kept", () => {

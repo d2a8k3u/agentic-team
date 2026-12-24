@@ -106,15 +106,24 @@ function finishedOlderSeal(newest: PartRead | undefined, warn: (line: string) =>
     namePart(newest.sealed, warn);
     return true;
   }
-  rmSync(`${newest.sealed}${PENDING_SUFFIX}`, { force: true });
+  finishing(newest.sealed, warn, (pendingPath) => rmSync(pendingPath, { force: true }));
   return false;
 }
 
 function namePart(sealed: string, warn: (line: string) => void): void {
-  const pendingPath = `${sealed}${PENDING_SUFFIX}`;
-  try {
+  finishing(sealed, warn, (pendingPath) => {
     linkSync(pendingPath, sealed);
     unlinkSync(pendingPath);
+  });
+}
+
+function finishing(
+  sealed: string,
+  warn: (line: string) => void,
+  step: (pendingPath: string) => void,
+): void {
+  try {
+    step(`${sealed}${PENDING_SUFFIX}`);
   } catch (error) {
     if (!isSystemError(error)) throw error;
     warn(`seal not finished: ${sealed} (${error.code})`);

@@ -94,10 +94,12 @@ function preambleOf(live: string): Preamble {
   const lines = linesBeforeEntries(live);
   const slugIndex = lines.findIndex((line) => BOOK_HEADER_PATTERN.test(contentOf(line)));
   const parts: SealedPart[] = [];
-  if (slugIndex === -1) return { lines, slugIndex, parts };
-  for (let index = slugIndex + 1; index < lines.length; index += 1) {
-    const line = contentOf(lines[index] ?? "");
-    if (!line.startsWith(SEALED_PREFIX)) break;
+  for (const [index, text] of lines.entries()) {
+    const line = contentOf(text);
+    if (!line.startsWith(SEALED_PREFIX)) continue;
+    if (slugIndex === -1 || index !== slugIndex + 1 + parts.length) {
+      throw new SealBroken(`line ${index + 1}: Sealed line is not directly under the Slug line`);
+    }
     parts.push(sealedPartOf(line, parts.length + 1, index + 1));
   }
   return { lines, slugIndex, parts };

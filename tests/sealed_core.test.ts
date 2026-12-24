@@ -251,6 +251,11 @@ test("broken seal lines are refused", () => {
       `Sealed book-M1.md · 1 entries · ${DIGEST}\nSealed book-M1.md · 1 entries · ${DIGEST}`,
       "line 4: want 'Sealed book-M2.md · {n} entries · {hex16}'",
     ],
+    [
+      "blank line above",
+      `\nSealed book-M1.md · 1 entries · ${DIGEST}`,
+      "line 4: Sealed line is not directly under the Slug line",
+    ],
   ];
 
   for (const [name, lines, message] of rows) {
@@ -260,6 +265,13 @@ test("broken seal lines are refused", () => {
       name,
     );
   }
+  assert.throws(
+    () =>
+      sealedParts(sealedLines(`Sealed book-M1.md · 1 entries · ${DIGEST}`).replace("Slug ", "")),
+    (error) =>
+      error instanceof SealBroken &&
+      error.message === "line 3: Sealed line is not directly under the Slug line",
+  );
   assert.throws(
     () =>
       joined(sealedLines(`Sealed book-M1.md · 0 entries · ${DIGEST}`), [
