@@ -98,7 +98,7 @@ const ROLE_MAP_SUFFIXES: ReadonlySet<string> = new Set([".md", ".py", ".js", ".t
 const NODE_BUILTIN_PREFIX = "node:";
 const RELATIVE_PREFIXES = ["./", "../"];
 const IMPORT_SPECIFIERS = [
-  /\bfrom\s*["']([^"']+)["']/g,
+  /\bfrom\s*["']([^"'\n]+)["']/g,
   /\bimport\s*\(?\s*["']([^"']+)["']/g,
   /\brequire\s*\(\s*["']([^"']+)["']/g,
 ];

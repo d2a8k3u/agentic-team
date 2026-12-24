@@ -57,8 +57,12 @@ const WRAPPINGS: readonly ((command: string) => string)[] = [
   (command) => `sudo ${command}`,
   (command) => `sudo -u u ${command}`,
   (command) => `sudo -nu u ${command}`,
+  (command) => `sudo --close-from 3 ${command}`,
   (command) => `env A=1 ${command}`,
   (command) => `env -iu A ${command}`,
+  (command) => `env -ia n ${command}`,
+  (command) => `env --argv0 n ${command}`,
+  (command) => `env --env0-from f ${command}`,
   (command) => `timeout 5 ${command}`,
   (command) => `timeout -k 1 5 ${command}`,
   (command) => `timeout -vk 1 5 ${command}`,
@@ -70,6 +74,8 @@ const WRAPPINGS: readonly ((command: string) => string)[] = [
   (command) => `xargs -0I {} ${command}`,
   (command) => `xargs -Is ${command}`,
   (command) => `xargs -iI ${command}`,
+  (command) => `xargs --max-lines ${command}`,
+  (command) => `xargs --process-slot-var V ${command}`,
   (command) => `/usr/bin/${command}`,
 ];
 

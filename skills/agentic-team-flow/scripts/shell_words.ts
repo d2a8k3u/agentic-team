@@ -84,7 +84,7 @@ class ShellScanner {
       } else if (char === "\n") {
         endCommand();
         this.advance(1);
-        this.scanHeredocBodies(depth);
+        this.scanHeredocBodies(depth, closer);
       } else if (char === "#") {
         this.skipComment();
       } else if (char === closer && (closer === "`" || openSubshells === 0)) {
@@ -263,7 +263,9 @@ class ShellScanner {
     const closer = this.peek() === "`" ? "`" : ")";
     this.advance(closer === "`" ? 1 : 2);
     if (depth < NESTING_CAP) {
+      const outerHeredocs = this.pendingHeredocs.length;
       this.scanList(depth + 1, closer);
+      this.pendingHeredocs.splice(outerHeredocs);
     } else {
       this.commands.push({ words: [UNSCANNED_PROGRAM], writes: false });
       if (closer === "`") this.skipBackticked();
@@ -306,25 +308,29 @@ class ShellScanner {
     this.position = lineEnd === -1 ? this.source.length : lineEnd;
   }
 
-  private scanHeredocBodies(depth: number): void {
+  private scanHeredocBodies(depth: number, closer: Closer): void {
     const heredocs = this.pendingHeredocs;
     this.pendingHeredocs = [];
     for (const heredoc of heredocs) {
-      const body = this.heredocBody(heredoc);
+      const body = this.heredocBody(heredoc, closer);
       if (heredoc.expandsBody) new ShellScanner(body, this.commands).scanExpansions(depth);
     }
   }
 
-  private heredocBody(heredoc: Heredoc): string {
+  private heredocBody(heredoc: Heredoc, closer: Closer): string {
     const bodyStart = this.position;
     while (!this.atEnd()) {
       const lineStart = this.position;
       const lineEnd = this.source.indexOf("\n", lineStart);
       const end = lineEnd === -1 ? this.source.length : lineEnd;
       const line = this.source.slice(lineStart, end);
-      this.position = Math.min(end + 1, this.source.length);
-      if ((heredoc.stripsTabs ? line.replace(LEADING_TABS, "") : line) === heredoc.delimiter)
+      const text = heredoc.stripsTabs ? line.replace(LEADING_TABS, "") : line;
+      if (closer !== null && text.startsWith(`${heredoc.delimiter}${closer}`)) {
+        this.position = end - text.length + heredoc.delimiter.length;
         return this.source.slice(bodyStart, lineStart);
+      }
+      this.position = Math.min(end + 1, this.source.length);
+      if (text === heredoc.delimiter) return this.source.slice(bodyStart, lineStart);
     }
     return this.source.slice(bodyStart);
   }
