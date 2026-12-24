@@ -438,7 +438,7 @@ function appendDiagnostic(book: string, diagnostic: string, stamp: string, rules
 
 function bookView(text: string): BookView {
   const { entries } = parseBook(text);
-  return { entries, next: nextReport(text, entries), stage: stageName(stageOf(entries)) };
+  return { entries, next: nextReport(text, entries, null), stage: stageName(stageOf(entries)) };
 }
 
 function planRead(entries: readonly Entry[], book: string): Read<Plan | null> {

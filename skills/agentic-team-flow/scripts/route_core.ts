@@ -3,6 +3,7 @@ import {
   type Entry,
   FLOW,
   GIT_MANAGER,
+  isWithdrawal,
   type LandedRecord,
   LINE_CHAR_CAP,
   landedDecision,
@@ -279,6 +280,8 @@ function ledgerOf(plan: Plan | null, entries: readonly Entry[]): Ledger {
   epoch.forEach((entry, index) => {
     if (entry.kind === "WO") {
       if (entry.author !== FLOW && entry.author !== GIT_MANAGER) return;
+      const closer = byId.get(resolved.get(entry.id) ?? "");
+      if (closer !== undefined && isWithdrawal(closer)) return;
       const tasks = tasksOf(entry);
       for (const task of tasks) histories.get(task)?.workOrders.push(entry);
       if (entry.author === FLOW) {

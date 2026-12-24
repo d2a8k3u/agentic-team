@@ -45,6 +45,8 @@ import {
 import { main, withBookFile } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import { recordKey } from "../skills/agentic-team-flow/scripts/deferred_core.ts";
 import { recordDeferred } from "../skills/agentic-team-flow/scripts/deferred_shell.ts";
+import { QUEUE_NAME, type QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
+import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
 import { memoryIo, tempDir } from "./support.ts";
 
 const execFileAsync = promisify(execFile);
@@ -786,7 +788,7 @@ describe("HandoffMatrixTest", () => {
   test("real matrix parses clean", () => {
     const { rows, problems } = parseHandoffs(HANDOFFS_TEXT);
 
-    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [70, []]);
+    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [73, []]);
   });
 
   test("matrix defects reported", () => {
@@ -2212,7 +2214,7 @@ describe("StallRoutingTest", () => {
     ]);
   });
 
-  test("idle is a known outcome", () => {
+  test("idle and steered are known outcomes", () => {
     const copy = join(tempDir(), "agentic-team-flow");
     cpSync(SKILL_DIR, copy, { recursive: true });
     const handoffsPath = join(copy, "references", "handoffs.md");
@@ -2223,14 +2225,283 @@ describe("StallRoutingTest", () => {
     assert.deepEqual(checkCopy(), CHECK_OK);
 
     const rows = readFileSync(handoffsPath, "utf8");
-    const idleRowLine = rows.split("\n").findIndex((row) => row.startsWith("| flow | idle |")) + 1;
-    writeFileSync(handoffsPath, rows.replace("| flow | idle |", "| flow | idled |"));
+    for (const outcome of ["idle", "steered"]) {
+      const rowStart = `| flow | ${outcome} |`;
+      const rowLine = rows.split("\n").findIndex((row) => row.startsWith(rowStart)) + 1;
+      writeFileSync(handoffsPath, rows.replace(rowStart, `| flow | ${outcome}x |`));
 
-    assert.deepEqual(checkCopy(), [
+      assert.deepEqual(checkCopy(), [
+        2,
+        "",
+        `handoffs.md: line ${rowLine}: unknown outcome ${outcome}x\n`,
+      ]);
+    }
+  });
+});
+
+function steeringOrder(number: number, author = "flow"): string {
+  return (
+    `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:${twoDigits(number)} · ${author} → cto · Steering\n` +
+    "- Read: brief.md §User directives queue-1..queue-1; book.md\n" +
+    "- Do: apply steering queue 1-1\n" +
+    "- Done when: each steering line applied or answered in DONE"
+  );
+}
+
+interface WithdrawalFields {
+  readonly author?: string;
+  readonly by?: string;
+  readonly decision?: string;
+}
+
+function withdrawal(answers: string, fields: WithdrawalFields = {}): string {
+  const { author = "cto", by = author, decision = "withdrawn · steering WO-3" } = fields;
+  return (
+    `## DEC-1 · ${AFTER_HANDOFF_CUTOFF} 09:50 · ${author} · Superseded work withdrawn\n` +
+    `- Decision: ${decision}\n` +
+    "- Why: brief.md queue-1\n" +
+    `- By: ${by}\n` +
+    `- Answers: ${answers}`
+  );
+}
+
+const SUPERSEDED_WORK = workOrder(1, DISPATCHER_NAME, "researcher", AFTER_HANDOFF_CUTOFF);
+const KEPT_WORK = workOrder(2, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF);
+const STEERED = [SUPERSEDED_WORK, KEPT_WORK, steeringOrder(3)] as const;
+
+describe("SteeringTest", () => {
+  test("open steering runs alone", () => {
+    const blocksSteering = questionToUser("WO-3", { author: "cto" });
+    const blocksOtherWork = questionToUser("WO-1").replace("## Q-1", "## Q-2");
+    const steeringRoute = "WO-3 → cto · Steering";
+    const cases = [
+      ["steering hides other work", STEERED, steeringRoute],
+      [
+        "only the question blocking steering",
+        [...STEERED, blocksSteering, blocksOtherWork],
+        "Q-1 → user · Admin greeting · blocks WO-3",
+      ],
+      [
+        "answered steering resumes",
+        [...STEERED, blocksSteering, userAnswer("Q-1")],
+        `${steeringRoute} · resume: Q-1 answered by DEC-1`,
+      ],
+      ["earlier steering first", [...STEERED, steeringOrder(4)], steeringRoute],
+      [
+        "closed steering releases the list",
+        [...STEERED, closure(1, "cto", 3)],
+        "WO-1 → researcher · Step 1\nWO-2 → engineer · Step 2",
+      ],
+    ] as const;
+    for (const [name, entries, routed] of cases) {
+      assert.equal(nextOf(book(...entries)), routed, name);
+    }
+  });
+
+  test("cto withdraws superseded work", () => {
+    const bookPath = newBookPath();
+    writeFileSync(
+      bookPath,
+      book(
+        workOrder(1, DISPATCHER_NAME, "planner", AFTER_HANDOFF_CUTOFF),
+        result("planner", "WO-2", AFTER_HANDOFF_CUTOFF),
+        workOrder(2, "planner", "user", AFTER_HANDOFF_CUTOFF),
+        workOrder(3, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF),
+        questionToUser("WO-3", { author: "engineer" }),
+        workOrder(4, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF),
+        steeringOrder(5),
+        withdrawal("WO-2, WO-3, Q-1", { decision: "withdrawn · steering WO-5" }),
+        closure(2, "cto", 5),
+      ),
+    );
+
+    assert.deepEqual(runCli("check", bookPath), CHECK_OK);
+    assert.deepEqual(runCli("next", bookPath), [0, "WO-4 → engineer · Step 4\n", ""]);
+  });
+
+  test("waiters are released", () => {
+    const bookPath = newBookPath();
+    const waiter = `${KEPT_WORK}\n- After: WO-1`;
+    writeFileSync(
+      bookPath,
+      book(SUPERSEDED_WORK, waiter, steeringOrder(3), withdrawal("WO-1"), closure(1, "cto", 3)),
+    );
+
+    assert.deepEqual(runCli("next", bookPath), [0, "WO-2 → engineer · Step 2\n", ""]);
+  });
+
+  test("withdrawal is refused", () => {
+    const onlyDispatcherCloses = "Answers: WO-1 — only dispatcher decisions close work orders";
+    const notOpenSteering = "Decision: WO-3 is not an open Steering work order of the flow";
+    const cases = [
+      [
+        "author engineer",
+        [...STEERED, withdrawal("WO-1", { author: "engineer" })],
+        [`line 23: DEC-1 (engineer) ${onlyDispatcherCloses}`],
+      ],
+      [
+        "by another role",
+        [...STEERED, withdrawal("WO-1", { by: "architect" })],
+        [
+          "line 22: DEC-1 (cto) By: architect; a role decides only as itself",
+          `line 23: DEC-1 (cto) ${onlyDispatcherCloses}`,
+        ],
+      ],
+      [
+        "text after the decision form",
+        [...STEERED, withdrawal("WO-1", { decision: "withdrawn · steering WO-3 · partly" })],
+        [`line 23: DEC-1 (cto) ${onlyDispatcherCloses}`],
+      ],
+      [
+        "steering closed earlier",
+        [...STEERED, closure(1, "cto", 3), withdrawal("WO-1")],
+        [`line 26: DEC-1 (cto) ${notOpenSteering}`],
+      ],
+      [
+        "steering title by another author",
+        [SUPERSEDED_WORK, KEPT_WORK, steeringOrder(3, DISPATCHER_NAME), withdrawal("WO-1")],
+        [`line 20: DEC-1 (cto) ${notOpenSteering}`],
+      ],
+      [
+        "target closed earlier",
+        [...STEERED, closure(1, "researcher", 1), withdrawal("WO-1")],
+        ["line 25: DEC-1 (cto) WO-1 already resolved by DONE-1"],
+      ],
+      [
+        "another steering as target",
+        [...STEERED, steeringOrder(4), withdrawal("WO-4")],
+        [
+          "line 28: DEC-1 (cto) Answers: WO-4 is a Steering work order; it closes only by its own DONE",
+        ],
+      ],
+      [
+        "question that also blocks kept work",
+        [...STEERED, questionToUser("WO-1, WO-2"), withdrawal("WO-1, Q-1")],
+        ["line 29: DEC-1 (cto) Answers: Q-1 blocks WO-2, which this decision does not withdraw"],
+      ],
+      [
+        "unknown target",
+        [...STEERED, withdrawal("WO-9")],
+        ["line 23: DEC-1 (cto) Answers: WO-9 not found"],
+      ],
+      [
+        "target written later",
+        [
+          ...STEERED,
+          withdrawal("WO-4"),
+          workOrder(4, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF),
+        ],
+        ["line 23: DEC-1 (cto) Answers: WO-4 is not an earlier entry"],
+      ],
+      [
+        "no target",
+        [...STEERED, withdrawal("none")],
+        ["line 23: DEC-1 (cto) Answers: none; a withdrawal names the work it withdraws"],
+      ],
+    ] as const;
+    for (const [name, entries, problems] of cases) {
+      assert.deepEqual(checkedBook(...entries), [1, printed(problems), ""], name);
+    }
+  });
+});
+
+const PENDING_QUEUE: readonly QueueEntry[] = [
+  { seq: 1, kind: "steer", text: "drop the export", at: 1_790_000_000 },
+];
+const QUEUE_APPLIED = landedEntry(1, 1, {
+  decision: "queue 1-1 · steer 1 · running",
+  why: "queue.json, steering verbatim in brief.md",
+});
+const HELD: CliRun = [0, "hold · queue 1 waiting\n", ""];
+const BROKEN_BOOK = book(WO_1.replace("- Do: research.md\n", ""));
+
+function queuedBook(text: string): string {
+  const bookPath = newBookPath();
+  writeFileSync(bookPath, text);
+  writeQueue(dirname(bookPath), PENDING_QUEUE);
+  return bookPath;
+}
+
+function corruptQueueBeside(bookPath: string): void {
+  writeFileSync(join(dirname(bookPath), QUEUE_NAME), "garbage");
+}
+
+describe("QueueHoldTest", () => {
+  test("next mark prints the hold line third", () => {
+    const text = book(...PLANNING);
+    const head = `mark 7:${digestOf(text)}\nstage design-1\n`;
+    const bookPath = queuedBook(text);
+
+    assert.deepEqual(runCli("next", bookPath, "--mark"), [
+      0,
+      `${head}hold · queue 1 waiting\n${PLANNING_ROUTE}`,
+      "",
+    ]);
+    assert.deepEqual(runCli("next", bookPath), [0, PLANNING_ROUTE, ""]);
+
+    corruptQueueBeside(bookPath);
+
+    assert.deepEqual(runCli("next", bookPath, "--mark"), [
+      0,
+      `${head}hold · queue unreadable (corrupt)\n${PLANNING_ROUTE}`,
+      "",
+    ]);
+  });
+
+  test("next mark prints no hold line for applied entries", () => {
+    const text = book(SUPERSEDED_WORK, QUEUE_APPLIED);
+
+    assert.deepEqual(runCli("next", queuedBook(text), "--mark"), [
+      0,
+      `mark 2:${digestOf(text)}\nstage design-1\nWO-1 → researcher · Step 1\n`,
+      "",
+    ]);
+  });
+
+  test("check start holds before judging", () => {
+    const stoppedPath = queuedBook(book(...PLANNING));
+    writeFileSync(join(dirname(stoppedPath), "run-stop"), MALFORMED_RUN_STOP);
+
+    assert.deepEqual(runCli("check", queuedBook(book(...PLANNING)), "--start"), HELD);
+    assert.deepEqual(runCli("check", queuedBook(BROKEN_BOOK), "--start"), HELD);
+    assert.deepEqual(runCli("check", stoppedPath, "--start"), HELD);
+  });
+
+  test("check start without a waiting queue is a plain check", () => {
+    for (const text of [book(...PLANNING), BROKEN_BOOK]) {
+      const bookPath = newBookPath();
+      writeFileSync(bookPath, text);
+
+      assert.deepEqual(runCli("check", bookPath, "--start"), runCli("check", bookPath));
+    }
+  });
+
+  test("check start keeps the usage errors", () => {
+    const bookPath = queuedBook(book(...PLANNING));
+
+    assert.deepEqual(runCli("check", bookPath, "--start", "--stop"), [
       2,
       "",
-      `handoffs.md: line ${idleRowLine}: unknown outcome idled\n`,
+      "--start and --stop exclude each other\n",
     ]);
+    assert.deepEqual(runCli("check", bookPath, "--since=7", "--start"), [
+      2,
+      "",
+      "bad --since token 7: want N:16-hex\n",
+    ]);
+  });
+
+  test("plain check ignores the queue", () => {
+    const text = book(...PLANNING);
+    const bookPath = queuedBook(text);
+    const since = `--since=7:${digestOf(text)}`;
+
+    assert.deepEqual(runCli("check", bookPath), CHECK_OK);
+    assert.deepEqual(runCli("check", bookPath, since), CHECK_OK);
+
+    corruptQueueBeside(bookPath);
+
+    assert.deepEqual(runCli("check", bookPath), CHECK_OK);
   });
 });
 

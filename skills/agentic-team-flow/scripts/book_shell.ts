@@ -59,6 +59,7 @@ import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { deferredGateLines } from "./deferred_shell.ts";
 import { isSystemError } from "./paths.ts";
+import { holdLine } from "./queue_shell.ts";
 import { ROLES_PATH, rosterRoles } from "./roster.ts";
 import { gateKind, nextReport } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
@@ -70,6 +71,7 @@ export const BARS_DIR = join(dirname(ROLES_PATH), "bars");
 const OPTIONS = {
   since: { type: "string" },
   stop: { type: "boolean" },
+  start: { type: "boolean" },
   mark: { type: "boolean" },
   author: { type: "string" },
   to: { type: "string" },
@@ -88,7 +90,11 @@ interface CommandShape {
 const COMMAND_SHAPES: ReadonlyMap<string, CommandShape> = new Map([
   [
     "check",
-    { operands: 1, options: ["since", "stop"], usage: "check BOOK [--since N:HEX16] [--stop]" },
+    {
+      operands: 1,
+      options: ["since", "stop", "start"],
+      usage: "check BOOK [--since N:HEX16] [--stop|--start]",
+    },
   ],
   ["next", { operands: 1, options: ["mark"], usage: "next BOOK [--mark]" }],
   ["ids", { operands: 1, options: [], usage: "ids BOOK" }],
@@ -113,13 +119,16 @@ const OPEN_TO_APPEND_WITHOUT_FOLLOWING =
 const SYMLINK_NOT_FOLLOWED_CODE = "ELOOP";
 const MARK_LINE_END = "\n";
 
+interface CheckCommand {
+  readonly name: "check";
+  readonly book: string;
+  readonly since: string | null;
+  readonly stop: boolean;
+  readonly start: boolean;
+}
+
 type ReadingCommand =
-  | {
-      readonly name: "check";
-      readonly book: string;
-      readonly since: string | null;
-      readonly stop: boolean;
-    }
+  | CheckCommand
   | { readonly name: "next"; readonly book: string; readonly mark: boolean }
   | { readonly name: "ids" | "status"; readonly book: string }
   | { readonly name: "show"; readonly book: string; readonly entryId: string }
@@ -206,7 +215,7 @@ function parseCommand(argv: readonly string[]): BookCommand {
   const book = operand(operands, 0);
   switch (name) {
     case "check":
-      return { name, book, since: values.since ?? null, stop: values.stop ?? false };
+      return checkCommand(book, values);
     case "next":
       return { name, book, mark: values.mark ?? false };
     case "ids":
@@ -255,6 +264,14 @@ function operand(operands: readonly string[], index: number): string {
   return value;
 }
 
+function checkCommand(
+  book: string,
+  { since, stop = false, start = false }: ReturnType<typeof parseAll>["values"],
+): CheckCommand {
+  if (start && stop) throw new UsageError("--start and --stop exclude each other");
+  return { name: "check", book, since: since ?? null, stop, start };
+}
+
 function addCommand(
   book: string,
   kind: string,
@@ -282,6 +299,11 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
   }
   const since =
     command.name === "check" && command.since !== null ? parseMark(command.since) : null;
+  const holdAtStart = command.name === "check" && command.start ? holdOf(command.book, text) : null;
+  if (holdAtStart !== null) {
+    io.out(holdAtStart);
+    return EXIT_OK;
+  }
   const stopMark = command.name === "check" ? stopMarkOf(since, command.stop) : null;
   if (stopMark !== null) {
     const runLines = runProblems(text, stopMark);
@@ -303,13 +325,21 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
   if (command.name === "show") return show(text, command.entryId, dirname(command.book), io);
   const { entries } = parseBook(text);
   if (command.name === "next") {
-    io.out(command.mark ? nextReport(text, entries) : nextAction(entries));
+    io.out(
+      command.mark
+        ? nextReport(text, entries, holdLine(dirname(command.book), entries))
+        : nextAction(entries),
+    );
   } else if (command.name === "status") {
     io.out(bookStatus(entries));
   } else {
     io.out(VALID);
   }
   return EXIT_OK;
+}
+
+function holdOf(bookPath: string, text: string): string | null {
+  return holdLine(dirname(bookPath), parseBook(text).entries);
 }
 
 function printLines(io: CliIo, lines: readonly string[]): void {

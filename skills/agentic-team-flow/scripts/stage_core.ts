@@ -86,10 +86,11 @@ export function acceptedHandover(entries: readonly Entry[]): Entry | null {
   return accepting;
 }
 
-export function nextReport(text: string, entries: readonly Entry[]): string {
+export function nextReport(text: string, entries: readonly Entry[], hold: string | null): string {
   return [
     `mark ${markOf(text, entries).token}`,
     `stage ${stageName(stageOf(entries))}`,
+    ...(hold === null ? [] : [hold]),
     nextAction(entries),
   ].join("\n");
 }

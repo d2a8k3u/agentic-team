@@ -54,6 +54,7 @@
 | flow | clean | git-manager DEC full suite {plan} · 0 new | WO | compliance-auditor | — |
 | flow | landed | landed WO outside the plan: route | WO | git-manager | — |
 | flow | idle | no runnable work, no accepted handover: diagnostic | WO | cto | — |
+| flow | steered | user steering batch | WO | cto | — |
 | engineer | done | task, fix or integrate committed in worktree | — | flow | code-reviewer |
 | tech-writer | done | docs task committed in worktree | — | flow | user |
 | tech-writer | done | handover.md + docs committed, last milestone | gate | user | user |
@@ -66,6 +67,8 @@
 | cto | escalated | user's call: scope, AC, destructive, user DEC | Q | user | user |
 | cto | done | stalled flow: owner's step | WO | research-lead / researcher / research-synthesizer / product-analyst / architect / planner / designer / code-reviewer / security-reviewer / performance-reviewer / engineer / qa-verifier / compliance-auditor / tech-writer / git-manager | — |
 | cto | done | stalled flow: nothing missing | — | none | — |
+| cto | done | steering applied: reissued or new work | WO | research-lead / researcher / research-synthesizer / product-analyst / architect / planner / designer / code-reviewer / security-reviewer / performance-reviewer / engineer / qa-verifier / compliance-auditor / tech-writer / git-manager | — |
+| cto | done | steering applied, nothing to reissue | — | none | — |
 | * | question | scope added or dropped, AC change, destructive, irreversible, outward-facing, permission denial | Q | user | user |
 | * | question | domain detail inside approved design | Q | architect / designer / code-reviewer / security-reviewer / performance-reviewer | user |
 | * | question | requirement reading, NFR target, trade-off, role conflict, env blocker | Q | cto | user |

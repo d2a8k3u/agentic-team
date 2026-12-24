@@ -93,7 +93,7 @@ function factsOf(text: string, overrides: Partial<TickFacts> = {}): TickFacts {
   assert.deepEqual(problems, []);
   return {
     entries,
-    next: nextReport(text, entries),
+    next: nextReport(text, entries, null),
     stage: stageName(stageOf(entries)),
     problems: [],
     runLines: [],

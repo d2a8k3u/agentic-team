@@ -63,6 +63,8 @@ const HANDOFFS = [
   `| engineer / qa-verifier / code-reviewer / ${SECURITY} / ${PERFORMANCE} / git-manager | done | script lands | — | flow | user |`,
   "| git-manager | done | hands off | WO | engineer | — |",
   "| qa-verifier | question | blocked | Q | cto | — |",
+  "| flow | steered | user steering batch | WO | cto | — |",
+  "| cto | done | steering applied | — | none | — |",
 ].join("\n");
 const RULES: Rules = { roles: ROLES, matrix: buildMatrix(parseHandoffs(HANDOFFS).rows, ROLES) };
 
@@ -282,6 +284,29 @@ class FlowBook {
     const done = this.close(workOrder, result);
     this.land(workOrder, "none", 0);
     return done;
+  }
+
+  withdraw(workOrder: string): void {
+    const steering = this.only(
+      [
+        "## WO-a · flow → cto · Steering",
+        "- Read: brief.md",
+        "- Do: apply steering queue 1-1",
+        "- Done when: each steering line applied",
+      ].join("\n"),
+    );
+    this.decide("cto", `withdrawn · steering ${steering}`, workOrder);
+    this.close(steering);
+  }
+
+  routeWithdrawnAgain(): Entry {
+    const withdrawn = this.routeOne();
+    assert.equal(this.pending(), "");
+    this.withdraw(withdrawn.id);
+    assert.ok(!unverifiedWorkOrders(this.plan, this.entries).includes(withdrawn.id));
+    const reopened = this.routeOne();
+    assert.deepEqual(brief([reopened]), brief([withdrawn]));
+    return reopened;
   }
 }
 
@@ -607,6 +632,36 @@ test("idempotent by cause", () => {
   suite.finish(suite.routeOne().id, "green");
   assert.equal(suite.routeOne().title, `Full suite ${PLAN}`);
   assert.equal(suite.pending(), "");
+});
+
+test("withdrawn task is reopened from the plan", () => {
+  const book = FlowBook.of([{ riskHigh: true, lenses: [SECURITY] }]);
+  book.finish(book.routeWithdrawnAgain().id, "red");
+
+  const fix = book.routeWithdrawnAgain();
+  assert.equal(fix.title, "Fix Task 1: red");
+  book.finish(fix.id, "green");
+
+  const qa = book.routeWithdrawnAgain();
+  assert.equal(qa.title, "QA Task 1");
+  book.pass(qa.id, "Task 1 PASS");
+
+  const review = book.routeWithdrawnAgain();
+  assert.equal(review.title, `Review Task 1: ${SECURITY}`);
+  book.close(review.id, "Task 1 PASS");
+
+  assert.equal(book.routeWithdrawnAgain().title, `Full suite ${PLAN}`);
+});
+
+test("withdrawn task gone from the plan stays closed", () => {
+  const book = FlowBook.of([{}, {}]);
+  const [, dropped] = book.route();
+  assert.ok(dropped !== undefined);
+  book.withdraw(dropped.id);
+  book.plan = planOf(PLAN, [{}]);
+
+  assert.equal(book.pending(), "");
+  assert.deepEqual(unverifiedWorkOrders(book.plan, book.entries), []);
 });
 
 test("unverified lists silent waits", () => {

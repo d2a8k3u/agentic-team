@@ -19,6 +19,7 @@ export const FLOW_RULES_SINCE = "2026-11-19 00:00";
 export const HANDOFF_RULES_SINCE = "2026-12-07 00:00";
 export const GIT_MANAGER = "git-manager";
 export const FLOW = "flow";
+const CTO = "cto";
 export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]);
 export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
 export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
@@ -42,6 +43,7 @@ export const OUTCOMES: ReadonlySet<string> = new Set([
   "amend",
   "doc-defect",
   "idle",
+  "steered",
 ]);
 export const GATE_VIA = "gate";
 export const EMPTY_CELL = "—";
@@ -145,6 +147,7 @@ export const LANDED_PATTERN = new RegExp(
 );
 export const QUEUE_APPLIED_PATTERN =
   /^queue [1-9]\d*-(?<last>[1-9]\d*) · steer \d+ · (?<state>running|paused)$/u;
+const WITHDRAWAL_PATTERN = /^withdrawn · steering (?<steering>WO-\d+)$/u;
 export const LANDED_WHY_PATTERN = /^(?<done>DONE-\d+) closes (?<workOrder>WO-\d+)(?: · .*)?$/su;
 export const VERDICTS = ["PASS", "FAIL"] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -733,13 +736,90 @@ function resolutionProblems(entries: readonly Entry[]): string[] {
 
 function workOrderClosureProblems(entries: readonly Entry[]): string[] {
   return entries
-    .filter((entry) => entry.kind === "DEC" && entry.author !== DISPATCHER)
+    .filter((entry) => entry.kind === "DEC" && entry.author !== DISPATCHER && !isWithdrawal(entry))
     .flatMap((entry) =>
       fieldTokens(entry, "Answers")
         .filter(([, token]) => token !== NO_REFERENCE && kindOf(token) === "WO")
         .map(([line, token]) =>
           problem(line, `Answers: ${token} — only dispatcher decisions close work orders`, entry),
         ),
+    );
+}
+
+function isSteering(entry: Entry): boolean {
+  return entry.kind === "WO" && entry.author === FLOW && entry.title === STEERING_TITLE;
+}
+
+export function openSteering(
+  entries: readonly Entry[],
+  resolved: ReadonlyMap<string, string>,
+): Entry | null {
+  return entries.find((entry) => isSteering(entry) && !resolved.has(entry.id)) ?? null;
+}
+
+function steeringOfWithdrawal(entry: Entry): string | null {
+  if (entry.kind !== "DEC" || entry.author !== CTO) return null;
+  if (entry.fields.find((field) => field.key === "By")?.value !== CTO) return null;
+  return WITHDRAWAL_PATTERN.exec(decisionText(entry))?.groups?.steering ?? null;
+}
+
+export function isWithdrawal(entry: Entry): boolean {
+  return steeringOfWithdrawal(entry) !== null;
+}
+
+function withdrawalProblems(entries: readonly Entry[], byId: ReadonlyMap<string, Entry>): string[] {
+  const problems: string[] = [];
+  const earlier = new Map<string, Entry>();
+  const closed = new Set<string>();
+  for (const entry of entries) {
+    const steeringId = steeringOfWithdrawal(entry);
+    if (steeringId !== null) {
+      const steering = earlier.get(steeringId);
+      if (steering === undefined || !isSteering(steering) || closed.has(steeringId)) {
+        const message = `Decision: ${steeringId} is not an open Steering work order of the flow`;
+        problems.push(problem(fieldLine(entry, "Decision"), message, entry));
+      }
+      problems.push(...withdrawnTargetProblems(entry, earlier, byId));
+    }
+    for (const target of resolvedTargets(entry)) closed.add(target);
+    earlier.set(entry.id, entry);
+  }
+  return problems;
+}
+
+function withdrawnTargetProblems(
+  entry: Entry,
+  earlier: ReadonlyMap<string, Entry>,
+  byId: ReadonlyMap<string, Entry>,
+): string[] {
+  const targets = fieldTokens(entry, "Answers").filter(([, token]) => token !== NO_REFERENCE);
+  if (targets.length === 0) {
+    const message = `Answers: ${NO_REFERENCE}; a withdrawal names the work it withdraws`;
+    return [problem(fieldLine(entry, "Answers"), message, entry)];
+  }
+  const withdrawn = new Set(targets.map(([, token]) => token));
+  return targets.flatMap(([line, token]) => {
+    const target = earlier.get(token);
+    if (target === undefined) {
+      const writtenLater = `Answers: ${token} is not an earlier entry`;
+      return byId.has(token) ? [problem(line, writtenLater, entry)] : [];
+    }
+    return withdrawnTargetMessages(target, withdrawn).map((message) =>
+      problem(line, message, entry),
+    );
+  });
+}
+
+function withdrawnTargetMessages(target: Entry, withdrawn: ReadonlySet<string>): string[] {
+  if (isSteering(target)) {
+    return [`Answers: ${target.id} is a Steering work order; it closes only by its own DONE`];
+  }
+  if (target.kind !== "Q") return [];
+  return fieldTokens(target, "Blocks")
+    .filter(([, workOrder]) => !withdrawn.has(workOrder))
+    .map(
+      ([, workOrder]) =>
+        `Answers: ${target.id} blocks ${workOrder}, which this decision does not withdraw`,
     );
 }
 
@@ -834,7 +914,7 @@ function userAuthorityMessage(token: string, answered: Entry): string | null {
 }
 
 function gateClosureProblems(entry: Entry, byId: ReadonlyMap<string, Entry>): string[] {
-  if (entry.kind !== "DEC" || decidedByUser(entry)) return [];
+  if (entry.kind !== "DEC" || decidedByUser(entry) || isWithdrawal(entry)) return [];
   return fieldTokens(entry, "Answers").flatMap(([line, token]) => {
     const answered = byId.get(token);
     const message = answered === undefined ? null : userAuthorityMessage(token, answered);
@@ -1292,6 +1372,7 @@ export function checkBook(
     ...numberingProblems(entries),
     ...resolutionProblems(entries),
     ...workOrderClosureProblems(entries),
+    ...withdrawalProblems(entries, context.byId),
     ...blockedClosureProblems(entries, clocks),
     ...landedProblems(entries, context.byId),
   );
@@ -1406,30 +1487,48 @@ function waitsOnUnfinishedWork(workOrder: Entry, unfinishedIds: ReadonlySet<stri
   return referenceTokens(after).some((token) => unfinishedIds.has(token));
 }
 
+function questionLine(question: Entry): string {
+  return `${addressed(question)} · blocks ${fieldValue(question, "Blocks")}`;
+}
+
+function workOrderLine(
+  workOrder: Entry,
+  entries: readonly Entry[],
+  resolved: ReadonlyMap<string, string>,
+): string {
+  return (
+    addressed(workOrder) +
+    fieldHint(workOrder, "Model") +
+    fieldHint(workOrder, "Effort") +
+    resumeHint(workOrder, entries, resolved)
+  );
+}
+
 export function nextAction(entries: readonly Entry[]): string {
   const resolved = resolvers(entries);
   const openQuestions = openEntries(entries, "Q", resolved);
+  const steering = openSteering(entries, resolved);
+  if (steering !== null) {
+    const blocking = openQuestions.filter((question) =>
+      referenceTokens(fieldValue(question, "Blocks")).includes(steering.id),
+    );
+    return blocking.length > 0
+      ? blocking.map(questionLine).join("\n")
+      : workOrderLine(steering, entries, resolved);
+  }
   const openWorkOrders = openEntries(entries, "WO", resolved);
   const unfinishedIds = unfinishedWorkIds(entries, resolved);
   const blocked = new Set(
     openQuestions.flatMap((question) => referenceTokens(fieldValue(question, "Blocks"))),
   );
   const lines = [
-    ...openQuestions.map(
-      (question) => `${addressed(question)} · blocks ${fieldValue(question, "Blocks")}`,
-    ),
+    ...openQuestions.map(questionLine),
     ...openWorkOrders
       .filter(
         (workOrder) =>
           !blocked.has(workOrder.id) && !waitsOnUnfinishedWork(workOrder, unfinishedIds),
       )
-      .map(
-        (workOrder) =>
-          addressed(workOrder) +
-          fieldHint(workOrder, "Model") +
-          fieldHint(workOrder, "Effort") +
-          resumeHint(workOrder, entries, resolved),
-      ),
+      .map((workOrder) => workOrderLine(workOrder, entries, resolved)),
   ];
   return lines.length > 0 ? lines.join("\n") : IDLE;
 }

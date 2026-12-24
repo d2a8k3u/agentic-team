@@ -153,6 +153,23 @@ test("accepted handover table", () => {
   }
 });
 
+test("withdrawn gate is not approved", () => {
+  const withdrawn = [
+    "## DEC-1 · 2026-10-01 10:00 · cto · Gate withdrawn",
+    "- Decision: withdrawn · steering WO-2",
+    "- Why: brief.md queue-1",
+    "- By: cto",
+    "- Answers: WO-1",
+  ].join("\n");
+  const steering = workOrder(2, "flow", "cto");
+
+  assert.equal(
+    stageAfter(workOrder(1, "planner", "user", "plan.md"), steering, withdrawn),
+    "design-1",
+  );
+  assert.equal(acceptedHandover(entriesOf(HANDOVER_GATE, steering, withdrawn)), null);
+});
+
 test("stage name", () => {
   const stages: readonly Stage[] = [
     { phase: "research", milestone: 0 },
