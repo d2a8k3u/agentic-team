@@ -25,6 +25,8 @@ Everything the flow knows is in that directory, not in the conversation. After a
   compliance-audit.md
   handover.md
   logs/                  output of the git manager's commands
+  tick.json              what the flow remembers between runs
+  flow-active            present while a run is going or the flow waits, read by the wake monitor
 ```
 
 When the request spans several milestones, `prd.md`, `technical-design.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
@@ -57,13 +59,46 @@ On Codex, start the session with the profile in [Start Codex in a folder of repo
 | Docs and handover | The tech writer updates the docs and writes `handover.md`. |
 | Handover gate | You approve `handover.md`. |
 
-In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most five at a time. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step.
+In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most five at a time. One run covers one stage: the research, the design of a milestone up to its gate, its build, or its audit with docs and handover. When the flow reaches the next stage, or a run has started 40 agents, the run lets its agents finish and the dispatcher starts a new one without asking you. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step, without stage runs.
 
 ## Questions and gates
 
 Agents ask you when the answer changes scope or an approved acceptance criterion, and before anything destructive or outward-facing, such as a push, a deploy or a change to production data. Other questions go to the role that owns the answer or to the CTO agent. Your answers go into `brief.md` word for word.
 
 Nothing moves on without your answer. Silence is not approval.
+
+## Running unattended
+
+Between runs, after your answers and when you resume, the dispatcher asks `tick.ts` what comes next. The script reads the book and, with the [status line](install.md#show-usage-in-the-status-line) set up, your usage figures.
+
+| Answer | What happens |
+|---|---|
+| `relaunch` | The next run starts. |
+| `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. |
+| `ask user` | A question, a gate or a problem needs you. |
+| `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. |
+
+### Usage limits
+
+These apply in Claude Code.
+
+- With the status line set up, the flow waits before it starts a run when the 5-hour window is at least 90 % used or the 7-day window at least 95 % used.
+- When a usage limit kills agents, the dispatcher starts a new run from the current book right away, unless the rule above makes it wait. Finished work stays done, and an agent that died starts its work order again. It does this twice per stage. The third time it waits for the reset. If it cannot read a reset time from the limit message, it starts a new run only once and then asks you.
+- When the reset is more than 24 hours away, the flow stops instead of waiting and prints `stop: reset >24 h · worktrees kept`. When a limit kills agents, this already happens the second time.
+
+Claude Code can also pause a run at a limit and wait by itself, a limited number of times per run. A relaunched flow is a new run, so it should get that allowance again. I infer this and have not observed it at a real limit.
+
+### Waking after a reset
+
+In Claude Code a plugin monitor wakes the flow. 2 to 3 minutes after the reset it prints `agentic-team wake: usage reset <HH:MM ±HH:MM> passed · resume team flow <slug>` into your session, and the dispatcher carries on. The session has to stay open, and you must have started it in the directory that holds the flow's `.agent-docs/`.
+
+No line comes when the monitor never saw a reset time, or after a `stop: reset >24 h`. Then say `resume team flow <slug>` yourself once the limit has reset, at the time the flow printed if it printed one.
+
+Codex and OpenCode have no status line, stage runs or wake.
+
+### When nothing can run
+
+If nothing can run and you have not approved a handover, the flow adds one `Stalled flow` work order for the `cto` agent to find the missing step. If the flow is still unchanged after that, it asks you and names the ids that are stuck.
 
 ## Roles
 
@@ -100,4 +135,4 @@ You can call one role for a single review, design or change without a flow. The 
 
 ## The book
 
-Agents and the dispatcher add to `book.md` only through `book.ts` and `flow.ts` in `skills/agentic-team-flow/scripts/`. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+Agents and the dispatcher add to `book.md` only through `book.ts` and `flow.ts` in `skills/agentic-team-flow/scripts/`, and `tick.ts` there adds only the `Stalled flow` work order. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.

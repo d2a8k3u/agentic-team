@@ -5,8 +5,9 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 ## Requirements
 
 - macOS or Linux. The flow's scripts do not run on native Windows.
-- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `flow.ts` and `stack.ts` with it, and Codex and OpenCode also run the installer with it. Check with `node --version`.
+- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `flow.ts`, `stack.ts` and `tick.ts` with it, and Codex and OpenCode also run the installer with it. Check with `node --version`.
 - git. Engineers build each task in its own worktree, and the flow script lands it.
+- Claude Code 2.1.352 or newer for the plugin. Check with `claude --version`.
 
 ## Claude Code
 
@@ -20,6 +21,38 @@ The agents are then available as `agentic-team:<role>`, for example `agentic-tea
 ```sh
 claude plugin uninstall agentic-team@d2a8k3u-construct
 ```
+
+Start a new session after you install or update the plugin, so its session start hook and wake monitor load.
+
+### Keep the plugin out of reach of the sandbox
+
+The plugin's session start hook, wake monitor and status line run outside Claude Code's sandbox. Whatever sandboxed commands can write into their code then runs outside it too.
+
+- Never load the plugin from a directory sandboxed commands can write: your project, a linked worktree, a directory added with `--add-dir` or a temporary directory. A plugin loaded from your project or a linked worktree also gets no status line script.
+- Never add the plugin's data folder (`<data>` below) to `sandbox.filesystem.allowWrite` or to an `Edit` allow rule. Agents could then rewrite the code your status line runs outside the sandbox.
+
+### Show usage in the status line
+
+This is optional. With it the flow sees your 5-hour and 7-day usage, so it can [wait before a run](flow.md#usage-limits) instead of losing agents to a limit, and your status line shows both, for example `5h 40% · 7d 12%`. It replaces a status line you already have.
+
+1. Start a flow. The dispatcher shows a line that ends in `status line: node "<data>/statusline.mjs"`.
+2. Add `statusLine` to `~/.claude/settings.json`, with `<data>` replaced by the folder from that line:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "node \"<data>/statusline.mjs\"",
+    "refreshInterval": 30
+  }
+}
+```
+
+The plugin writes `statusline.mjs` when a session starts. The script stores only the usage percentages, their reset times and the time of writing, in `usage.json` next to it.
+
+### Resume by hand
+
+When a flow waits for a usage limit and no [wake line](flow.md#waking-after-a-reset) comes, say `resume team flow <slug>` once the limit has reset, at the time the flow printed if it printed one. You can run `/clear` first.
 
 ## Codex
 
@@ -104,5 +137,6 @@ node hosts/host_install.ts opencode --uninstall
 
 - The flow runs without the Claude Code workflow tool. The dispatcher follows the loop written in the skill instead and runs at most three agents at once.
 - The `Model:` line of a work order has no effect. Every agent runs on the model your host configuration sets.
+- There is no status line, stage runs or wake after a usage limit. Resume a stopped flow yourself.
 
 I tested Codex 0.154.0 and OpenCode v2.2.5 on macOS only, driving them with a scripted model, so this shows the installation and the flow mechanics work but says nothing about how a real model behaves there. Linux is untested.
