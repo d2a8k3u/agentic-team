@@ -111,7 +111,7 @@ function queueLines(command: Command, text: string, io: QueueIo): readonly strin
 }
 
 function store(flowDir: string, entries: readonly QueueEntry[]): void {
-  const refusal = capacityRefusal(entries);
+  const refusal = capacityRefusal(withRoomForResume(entries));
   if (refusal !== null) throw new UsageError(refusal);
   try {
     writeQueue(flowDir, entries);
@@ -119,6 +119,12 @@ function store(flowDir: string, entries: readonly QueueEntry[]): void {
     if (!isSystemError(error)) throw error;
     throw new UsageError(`queue not written: ${join(flowDir, QUEUE_NAME)} (${error.code})`);
   }
+}
+
+function withRoomForResume(entries: readonly QueueEntry[]): readonly QueueEntry[] {
+  const last = entries.at(-1);
+  if (last?.kind !== "steer") return entries;
+  return [...entries, { seq: last.seq + 1, kind: "resume", text: "", at: last.at }];
 }
 
 function capacityRefusal(entries: readonly QueueEntry[]): string | null {

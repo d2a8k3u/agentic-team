@@ -293,14 +293,47 @@ test("refusals keep the old queue", () => {
   }
 });
 
-test("the last free place takes the longest steer", () => {
-  const flow = newFlow();
-  writeQueue(flow.dir, steers(QUEUE_MAX_ENTRIES - 1));
+function steerFillingTheFileBeforeResume(before: readonly QueueEntry[]): string {
+  const seq = before.length + 1;
+  const smallest = [...before, queued(seq, "steer", "a"), queued(seq + 1, "resume")];
+  const spareBytes = QUEUE_MAX_BYTES - Buffer.byteLength(renderQueue(smallest));
+  const escapedBytes = 6;
+  const escaped = ESCAPED_IN_SIX_BYTES.repeat(Math.floor(spareBytes / escapedBytes));
+  return `a${escaped}${"a".repeat(spareBytes % escapedBytes)}`;
+}
 
-  const answer = runQueue(["steer", flow.book], `${"😀".repeat(STEER_MAX_CHARS)}\n`);
+test("a queue full of steers still takes the resume of a paused flow", () => {
+  const largeSteers = steers(21, ESCAPED_IN_SIX_BYTES.repeat(STEER_MAX_CHARS));
+  const rows: readonly (readonly [string, readonly QueueEntry[], string, string])[] = [
+    [
+      "entry cap",
+      steers(QUEUE_MAX_ENTRIES - 2),
+      "😀".repeat(STEER_MAX_CHARS),
+      "queue full (100 entries)",
+    ],
+    [
+      "byte cap",
+      largeSteers,
+      steerFillingTheFileBeforeResume(largeSteers),
+      "queue would exceed 1048576 bytes",
+    ],
+  ];
 
-  assert.equal(answer.exit, 0);
-  assert.equal(storedQueue(flow)?.length, QUEUE_MAX_ENTRIES);
+  for (const [name, before, lastSteer, reason] of rows) {
+    const flow = newFlow(applied("1-1", "paused"));
+    writeQueue(flow.dir, before);
+    const lastSeq = before.length + 1;
+    const full = [...before, queued(lastSeq, "steer", lastSteer)];
+
+    assert.equal(runQueue(["steer", flow.book], `${lastSteer}\n`).exit, 0, name);
+    assert.deepEqual(runQueue(["steer", flow.book], "a"), refused(reason), name);
+    assert.deepEqual(storedQueue(flow), full, name);
+
+    const answer = runQueue(["resume", flow.book]);
+
+    assert.deepEqual(answer, done(`queued ${lastSeq + 1} · resume · ${RUN_TICK}`), name);
+    assert.deepEqual(storedQueue(flow), [...full, queued(lastSeq + 1, "resume")], name);
+  }
 });
 
 test("a queue that is no plain file is refused at once", () => {
