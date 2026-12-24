@@ -92,7 +92,7 @@ function codeStep(number: number, author: string, title: string, read: string): 
   return entry(
     `WO-${number} · 2026-10-01 10:00 · ${author} → engineer · ${title}`,
     `Read: ${read}`,
-    `Do: impl per packet, TDD, commit · Project /work/wt-${number} · branch flow/WO-${number}`,
+    `Do: impl per packet, TDD, commit · Project /work/wt-${number} · branch flow/${SLUG}-WO-${number}`,
     "Done when: packet Test line green",
   );
 }
@@ -322,7 +322,7 @@ test("far second death stops", () => {
   const flow = newFlow(step(1));
   const git = gitRepo(flow.root);
   git("commit", "--quiet", "--allow-empty", "--message", "base");
-  git("worktree", "add", "--quiet", "-b", "flow/WO-1", join(tempDir(), "wt"));
+  git("worktree", "add", "--quiet", "-b", `flow/${SLUG}-WO-1`, join(tempDir(), "wt"));
   const gitLists = (): readonly string[] => [git("worktree", "list"), git("branch", "--list")];
   const listsBefore = gitLists();
   const launched = tick(flow);

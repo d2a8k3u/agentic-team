@@ -73,7 +73,9 @@ export const AGENT_DOCS = ".agent-docs";
 export const DEFAULT_WORKTREES = `${AGENT_DOCS}/worktrees`;
 export const PROJECT_PATTERN =
   /· Project (?<path>\S+) · branch (?<branch>\S+)(?: · repo (?<repo>\S+))?/u;
-const INTEGRATE_PATTERN = /^integrate flow\/(?<workOrder>WO-\d+)(?:\s|$)/u;
+const TASK_BRANCH_PATTERN = /^flow\/(?:[\w.-]+-)?(?<workOrder>WO-\d+)$/u;
+const INTEGRATE_PATTERN = /^integrate (?<branch>flow\/\S+)(?:\s|$)/u;
+const UNKNOWN_SLUG = "{slug}";
 export const COMMITTING_ROLES: ReadonlySet<string> = new Set([
   "engineer",
   "tech-writer",
@@ -235,6 +237,7 @@ export interface Entry {
 export interface NamedProject {
   readonly path: string;
   readonly repo: string | null;
+  readonly branch: string;
 }
 
 export interface LandedRecord {
@@ -469,6 +472,14 @@ export function worktreeName(slug: string, workOrder: string): string {
   return `cm-flow-${slug}-${workOrder}-wt`;
 }
 
+export function taskBranch(slug: string, workOrder: string): string {
+  return `flow/${slug}-${workOrder}`;
+}
+
+function earlierTaskBranch(workOrder: string): string {
+  return `flow/${workOrder}`;
+}
+
 export function scratchName(slug: string): string {
   return `cm-flow-${slug}-scratch`;
 }
@@ -520,8 +531,11 @@ function splitBlocks(text: string): { blocks: readonly Block[]; problems: readon
 }
 
 function cappedLength(line: string): number {
-  const projectPaths = allMatches(PROJECT_PATTERN, line).map((project) => group(project, "path"));
-  const uncapped = projectPaths.reduce((total, path) => total + codePointLength(path), 0);
+  const projectNames = allMatches(PROJECT_PATTERN, line).flatMap((project) => [
+    group(project, "path"),
+    group(project, "branch"),
+  ]);
+  const uncapped = projectNames.reduce((total, name) => total + codePointLength(name), 0);
   return codePointLength(line) - uncapped;
 }
 
@@ -862,12 +876,17 @@ function projectLines(entry: Entry): RegExpExecArray[] {
 }
 
 export function namedProject(entry: Entry): NamedProject | null {
-  const workOrderBranch = `flow/${entry.id}`;
   for (const { groups } of projectLines(entry)) {
-    if (groups?.path === undefined || groups.branch !== workOrderBranch) continue;
-    return { path: groups.path, repo: groups.repo ?? null };
+    if (groups?.path === undefined || groups.branch === undefined) continue;
+    if (TASK_BRANCH_PATTERN.exec(groups.branch)?.groups?.workOrder !== entry.id) continue;
+    return { path: groups.path, repo: groups.repo ?? null, branch: groups.branch };
   }
   return null;
+}
+
+export function branchOfWorkOrder(entry: Entry, slug: string): string {
+  const earlier = earlierTaskBranch(entry.id);
+  return namedProject(entry)?.branch === earlier ? earlier : taskBranch(slug, entry.id);
 }
 
 export function reservedAuthorProblems(entries: readonly Entry[]): string[] {
@@ -974,8 +993,9 @@ function isOwnWorktree(project: RegExpExecArray, workOrder: string, header: Book
   const parts = posixParts(group(project, "path"));
   const name = parts.length > 0 && !isAnchor(parts.at(-1)) ? parts.at(-1) : "";
   const parent = name === "" ? parts : parts.slice(0, -1);
+  const branch = group(project, "branch");
   return (
-    group(project, "branch") === `flow/${workOrder}` &&
+    (branch === taskBranch(header.slug, workOrder) || branch === earlierTaskBranch(workOrder)) &&
     isAnchor(parts[0]) &&
     name === worktreeName(header.slug, workOrder) &&
     inWorktreeRoot(parent, header.worktrees)
@@ -1002,8 +1022,12 @@ function projectLineProblems(
     return [problem(entry.line, `Project line needs the ${BOOK_HEADER_SHAPE} header`, entry)];
   }
   if (projects.every((project) => isOwnWorktree(project, entry.id, header))) return [];
-  const expected = `…/${worktreeName(header.slug, entry.id)} · branch flow/${entry.id}`;
-  return [problem(entry.line, `Project must be ${expected}`, entry)];
+  return [wrongProjectProblem(entry, header.slug)];
+}
+
+function wrongProjectProblem(entry: Entry, slug: string): string {
+  const expected = `…/${worktreeName(slug, entry.id)} · branch ${taskBranch(slug, entry.id)}`;
+  return problem(entry.line, `Project must be ${expected}`, entry);
 }
 
 function projectProblems(entry: Entry, clock: string, header: BookHeader | null): string[] {
@@ -1011,7 +1035,8 @@ function projectProblems(entry: Entry, clock: string, header: BookHeader | null)
   const projects = projectLines(entry);
   if (projects.length > 0) return projectLineProblems(entry, projects, header);
   if (isCodeWorkOrder(entry)) {
-    return [problem(entry.line, `code WO needs · Project … · branch flow/${entry.id}`, entry)];
+    const branch = taskBranch(header?.slug ?? UNKNOWN_SLUG, entry.id);
+    return [problem(entry.line, `code WO needs · Project … · branch ${branch}`, entry)];
   }
   return [];
 }
@@ -1310,18 +1335,51 @@ function fieldHint(workOrder: Entry, key: string): string {
   return value === undefined ? "" : ` · ${key.toLowerCase()} ${value}`;
 }
 
-function integratedWorkOrder(workOrder: Entry): string | null {
+function integratedBranch(workOrder: Entry): string | null {
   const work = workOrder.fields.find((field) => field.key === "Do")?.value ?? "";
-  return INTEGRATE_PATTERN.exec(work)?.groups?.workOrder ?? null;
+  return INTEGRATE_PATTERN.exec(work)?.groups?.branch ?? null;
+}
+
+function workOrdersByBranch(entries: readonly Entry[]): ReadonlyMap<string, string> {
+  return new Map(
+    entries.flatMap((entry) => {
+      const branch = namedProject(entry)?.branch;
+      return branch === undefined ? [] : [[branch, entry.id] as const];
+    }),
+  );
 }
 
 function settledWorkIds(entries: readonly Entry[]): ReadonlySet<string> {
   const settled = new Set(entries.flatMap((entry) => landedRecordOf(entry)?.workOrder ?? []));
+  const workOrders = workOrdersByBranch(entries);
   for (const entry of entries.toReversed()) {
-    const integrated = entry.kind === "WO" ? integratedWorkOrder(entry) : null;
-    if (integrated !== null && settled.has(entry.id)) settled.add(integrated);
+    const branch = entry.kind === "WO" ? integratedBranch(entry) : null;
+    const integrated = branch === null ? undefined : workOrders.get(branch);
+    if (integrated !== undefined && settled.has(entry.id)) settled.add(integrated);
   }
   return settled;
+}
+
+export function newTaskBranchProblems(text: string, added: readonly Entry[]): string[] {
+  const header = findHeader(text);
+  if (header === null) return [];
+  const workOrders = workOrdersByBranch(parseBook(text).entries);
+  return added.flatMap((entry) => [
+    ...ownBranchProblems(entry, header.slug),
+    ...integrateTargetProblems(entry, workOrders),
+  ]);
+}
+
+function ownBranchProblems(entry: Entry, slug: string): string[] {
+  const ownBranch = taskBranch(slug, entry.id);
+  const namesOnlyOwn = projectLines(entry).every((line) => group(line, "branch") === ownBranch);
+  return namesOnlyOwn ? [] : [wrongProjectProblem(entry, slug)];
+}
+
+function integrateTargetProblems(entry: Entry, workOrders: ReadonlyMap<string, string>): string[] {
+  const branch = integratedBranch(entry);
+  if (branch === null || workOrders.has(branch)) return [];
+  return [problem(entry.line, `integrate ${branch}: no task branch of this book`, entry)];
 }
 
 export function unfinishedWorkIds(

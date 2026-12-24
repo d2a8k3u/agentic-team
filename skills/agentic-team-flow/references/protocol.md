@@ -15,10 +15,10 @@ Every agent. Read once, fully, before work.
 
 - Git, files, TDD, standards, processes: agent-contract + user's global rules; below = flow additions / overrides.
 - Tests in a WO: its `Done when` Test line + lint / types / format on touched files. Never full suite (shared machine); git-manager runs it once every plan task is verified.
-- Project: WO `Do:` names `· Project {path} · branch flow/WO-n[ · repo {name}]` → that worktree = your Project: code, tests, commits there; book + flow docs at main paths. Each Bash cmd `cd {root} && …`. `?? …/node_modules` = shared deps link: never add; install / upgrade deps → Q.
+- Project: WO `Do:` names `· Project {path} · branch flow/{slug}-WO-n[ · repo {name}]` → that worktree = your Project: code, tests, commits there; book + flow docs at main paths. Your branch = the one your WO names (older WOs: `flow/WO-n`). Each Bash cmd `cd {root} && …`. `?? …/node_modules` = shared deps link: never add; install / upgrade deps → Q.
 - Per-repo book (header `Base per repo`, `{root}` holds the repos): every code WO, task and landing is in one repo. Landed work = `{branch}` in the worktree of that repo that has it checked out (`git -C {root}/{repo} worktree list | grep '\[{branch}\]'`): QA, review, audit, test runs there.
 - Squash = last git step before DONE in a worktree: `git reset --soft $(git merge-base HEAD {base})`, then `git commit -m "{type}({scope}): {summary}"` → WO = one commit, one Conventional Commits subject, no body / trailer; beats global thematic split. Migration → `git restore --staged {paths}` first, commit it alone, last. DONE Evidence shas = these; `flow.ts append` lands them.
-- Integrate WO (`Do: integrate flow/WO-j`): own worktree, `git cherry-pick {branch}..flow/WO-j`, resolve, squash → 1 commit. No rebase, no merge.
+- Integrate WO (`Do: integrate flow/{slug}-WO-j`, the branch WO-j names): own worktree, `git cherry-pick {branch}..{WO-j branch}`, resolve, squash → 1 commit. No rebase, no merge.
 - Scratch only in `{root}/.agent-docs/worktrees/cm-flow-{slug}-scratch/` (`{slug}` = `Slug` in `grep -m1 '^Slug ' {book}`, not book's dir name; git-ignored), never in a worktree, `/tmp`, `~` / `$HOME`. Leave scratch in place; never plan / ask to `rm` it: git-manager's `flow.ts clean` removes it. Probes, servers, installs, network → `timeout 60 …`; nothing that can wait forever.
 - No secrets, credentials, personal data in book, docs, fixtures. People by ID.
 - Scope = your item. Finding outside it (bug, debt, tooling, refactor) → DONE `Out of scope:`, never WO or Q. Work another role owns → §Routing; new scope → Q user. No silent widening.
@@ -54,9 +54,9 @@ Read Q + only what the answer needs.
 ## Finish
 
 0. Work + checks finished, every process you started dead. Book entries last, then `check`, then reply. Nothing runs after.
-1. Write draft `{scratch}/{your WO-n or Q-n}.md` (scratch: §Rules): DONE (`Closes:` your WO), then the WOs its `Next:` names (Routing). Questions, consult DECs → same way. Draft header `## {KIND}-{letter} · {author}[ → {assignee}] · {title}`: letter = label, used wherever the draft names that entry (`Next: WO-a`, `flow/WO-a`). No number, no time: script sets both.
+1. Write draft `{scratch}/{your WO-n or Q-n}.md` (scratch: §Rules): DONE (`Closes:` your WO), then the WOs its `Next:` names (Routing). Questions, consult DECs → same way. Draft header `## {KIND}-{letter} · {author}[ → {assignee}] · {title}`: letter = label, used wherever the draft names that entry (`Next: WO-a`, `flow/{slug}-WO-a`). No number, no time: script sets both.
 2. `node {skill}/scripts/flow.ts append {book} {draft}` → prints ids = written. Problem lines → nothing written: fix draft, rerun. Never edit `book.md` yourself; only exception: prompt says `Fix book`.
-   - DONE closing a WO with `· Project` or written by `flow`, your row `flow →` = `flow` → `Next: none`, script routes. WO with commits → DONE Evidence carries the `flow/WO-n` tip sha (≥7 hex).
+   - DONE closing a WO with `· Project` or written by `flow`, your row `flow →` = `flow` → `Next: none`, script routes. WO with commits → DONE Evidence carries the `flow/{slug}-WO-n` tip sha (≥7 hex).
    - DONE closing a QA or review WO: `Result:` starts `Task n PASS|FAIL[, Task m …]` naming exactly the WO's tasks.
    - append may land and run Test cmds → Bash `timeout` 600000. After the ids it prints `landed …` / `conflict …` / `error …` lines: `conflict` / `error` already opened a git-manager WO.
 3. `node {skill}/scripts/book.ts check {book} --since {mark}` → must print `ok`.
@@ -95,7 +95,7 @@ Evidence = path:line · `cmd` → numbers · sha · RED reason · mutation (line
 ```markdown
 ## WO-1 · 2026-10-02 09:10 · git-manager → engineer · Task 2: export endpoint
 - Read: packets/task-2.md; DECs incl. baseline
-- Do: impl per packet, TDD, commit · Project /repo/.agent-docs/worktrees/cm-flow-export-WO-1-wt · branch flow/WO-1
+- Do: impl per packet, TDD, commit · Project /repo/.agent-docs/worktrees/cm-flow-export-WO-1-wt · branch flow/export-WO-1
 - Done when: packet Test line green, lint / types 0 new
 
 ## Q-1 · 2026-10-02 09:40 · engineer → cto · Export rate limit key

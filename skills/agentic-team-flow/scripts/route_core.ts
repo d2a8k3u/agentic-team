@@ -12,6 +12,7 @@ import {
   referenceTokens,
   resolvers,
   type TestResult,
+  taskBranch,
   tasksOf,
   unfinishedWorkIds,
   VERDICT_ROLES,
@@ -196,7 +197,7 @@ export function failureDraft(failure: LandFailure): string {
   return [
     `## WO-a · ${FLOW} → ${GIT_MANAGER} · Land ${failure.kind} ${failure.workOrder}`,
     `- Read: ${read}`,
-    `- Do: ${failure.kind} ${failure.branch}: ${reason}`,
+    cut(`- Do: ${failure.kind} ${failure.branch}: ${reason}`, LINE_CHAR_CAP),
     `- Done when: ${ROUTED_DONE_WHEN}`,
   ].join("\n");
 }
@@ -691,7 +692,7 @@ function selected(
 function projectSuffix(repo: string | null, workOrder: string, site: WorktreeSite): string {
   const repoSuffix = repo === null ? "" : ` · repo ${repo}`;
   const worktree = `${site.worktreeRoot}/${worktreeName(site.slug, workOrder)}`;
-  return ` · Project ${worktree} · branch flow/${workOrder}${repoSuffix}`;
+  return ` · Project ${worktree} · branch ${taskBranch(site.slug, workOrder)}${repoSuffix}`;
 }
 
 function renderDraft(draft: Draft, label: string, site: WorktreeSite): string {

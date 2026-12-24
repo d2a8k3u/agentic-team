@@ -40,7 +40,7 @@ function cycle(number: number, decisionsBefore: number): string {
   const workOrder =
     `## WO-${number} · ${stamp} · flow → engineer · Task ${number}: load\n` +
     `- Read: packets/task-${number}.md; ${PAD}\n` +
-    `- Do: impl per packet, TDD, commit · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Do: impl per packet, TDD, commit · Project ${worktree} · branch flow/${SLUG}-WO-${number}\n` +
     `- Done when: Test line green ${PAD}\n` +
     `- After: ${number === 1 ? "none" : `WO-${number - 1}`}`;
   const done =

@@ -82,7 +82,7 @@ const RUN_UNTIL_LIMIT = [
   entry(
     written(2, "WO-4", "git-manager → engineer", "Fix export"),
     "Read: brief.md",
-    `Do: fix, TDD, commit · Project ${WORKTREE} · branch flow/WO-4`,
+    `Do: fix, TDD, commit · Project ${WORKTREE} · branch flow/${SLUG}-WO-4`,
     "Done when: tests green",
   ),
 ];
@@ -108,7 +108,7 @@ const RUN_UNTIL_HANDOVER_GATE = [
   entry(
     written(5, "WO-6", "cto → git-manager", "Land WO-4"),
     "Read: DONE-3",
-    "Do: land flow/WO-4, then hand over",
+    `Do: land flow/${SLUG}-WO-4, then hand over`,
     "Done when: landed, handover routed",
   ),
   entry(

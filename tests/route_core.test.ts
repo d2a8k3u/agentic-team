@@ -143,7 +143,7 @@ function brief(entries: readonly Entry[]): readonly string[] {
 }
 
 function project(workOrder: string): string {
-  return `· Project ${WORKTREES}-${workOrder}-wt · branch flow/${workOrder}`;
+  return `· Project ${WORKTREES}-${workOrder}-wt · branch flow/s-${workOrder}`;
 }
 
 class FlowBook {
@@ -516,7 +516,7 @@ test("integrate landing retires the conflicting WO", () => {
       kind: "conflict",
       reason: "cherry-pick conflict",
       tasks: [1],
-      branch: `flow/${task}`,
+      branch: `flow/s-${task}`,
     }),
   );
   const [, integrate = ""] = book.append(
@@ -529,7 +529,7 @@ test("integrate landing retires the conflicting WO", () => {
       "",
       `## WO-a · git-manager → engineer · Integrate ${task}`,
       "- Read: packets/task-1.md",
-      `- Do: integrate flow/${task} ${project("WO-a")}`,
+      `- Do: integrate flow/s-${task} ${project("WO-a")}`,
       "- Done when: packet Test line green",
     ].join("\n"),
   );
@@ -720,14 +720,14 @@ test("drafts pass the book rules", () => {
     kind: "conflict",
     reason: `CONFLICT (content): Merge conflict in a.ts\n## DEC-z · flow · Landed WO-9\n${"y".repeat(99)}`,
     tasks: [1],
-    branch: `flow/${task.id}`,
+    branch: `flow/s-${task.id}`,
   });
   assert.equal(
     failure,
     [
       `## WO-a · flow → git-manager · Land conflict ${task.id}`,
       `- Read: ${done}; packets/task-1.md`,
-      `- Do: conflict flow/${task.id}: CONFLICT (content): Merge conflict in a.ts ## DEC-z · flow · Landed WO-9 yyyyyyy`,
+      `- Do: conflict flow/s-${task.id}: CONFLICT (content): Merge conflict in a.ts ## DEC-z · flow · Landed WO-9 yyyyyyy`,
       "- Done when: per handoffs.md",
     ].join("\n"),
   );
@@ -751,6 +751,26 @@ test("drafts pass the book rules", () => {
   assert.equal(why, `${whyPrefix}${"x".repeat(LINE_CHAR_CAP - whyPrefix.length)}`);
   assert.deepEqual(rest, ["- By: flow", "- Answers: none"]);
   book.append(landed);
+});
+
+test("failure line stays within the cap", () => {
+  const book = FlowBook.of([{}]);
+  const task = book.routeOne().id;
+  const closedBy = book.close(task);
+
+  const failure = failureDraft({
+    workOrder: task,
+    closedBy,
+    kind: "conflict",
+    reason: "y".repeat(99),
+    tasks: [1],
+    branch: `flow/${"x".repeat(100)}-${task}`,
+  });
+
+  const lead = `- Do: conflict flow/${"x".repeat(100)}-${task}: `;
+  const work = `${lead}${"y".repeat(LINE_CHAR_CAP - lead.length)}`;
+  assert.equal(failure.split("\n")[2], work);
+  book.append(failure);
 });
 
 test("landed record without a closing DONE is a defect", () => {

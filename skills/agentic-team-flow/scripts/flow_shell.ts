@@ -17,6 +17,7 @@ import { readSmallFile } from "./atomic_file.ts";
 import {
   AGENT_DOCS,
   type BookHeader,
+  branchOfWorkOrder,
   checkBook,
   checkedAddition,
   DEFAULT_WORKTREES,
@@ -29,6 +30,7 @@ import {
   type LandMode,
   landedRecordOf,
   NOTHING_LANDED,
+  newTaskBranchProblems,
   numberDraft,
   parseBook,
   parseHeader,
@@ -48,6 +50,7 @@ import {
 import { BookSwapped, loadRules, standingStopLines, withBookFile } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
+  branchOf,
   type Closure,
   closureOf,
   commitIdOf,
@@ -68,6 +71,7 @@ import {
   namedProject,
   OWN_COMMITS_READ_LIMIT,
   openedWorkOrders,
+  openRef,
   plannedTasks,
   planOfRecordName,
   type RepoJoin,
@@ -139,7 +143,6 @@ const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const FLOW_DOCUMENT_MAX_BYTES = 1_048_576;
 const HOOKS_DISABLED: readonly string[] = ["-c", "core.hooksPath=/dev/null"];
 const LFS_SMUDGE_SKIPPED: GitEnv = { GIT_LFS_SKIP_SMUDGE: "1" };
-const OPEN_REF_PREFIX = "refs/flow/open/";
 const GIT_ENTRY = ".git";
 const IGNORE_FILE = ".gitignore";
 const IGNORE_EVERYTHING = "*\n";
@@ -385,17 +388,13 @@ function joinRepositories(text: string, book: string, joining: readonly RepoJoin
   }
 }
 
-function openRefOf(workOrder: string): string {
-  return `${OPEN_REF_PREFIX}${workOrder}`;
-}
-
 export function openWorkOrder(
   flow: Flow,
   workOrder: string,
   worktree: string,
   deadlineAt: number = NO_DEADLINE,
 ): string {
-  const branch = `flow/${workOrder}`;
+  const branch = branchOf(flow, workOrder);
   refuseSymlinkedWorktree(worktree);
   if (exists(worktree)) {
     refuseForeignWorktree(flow.root, worktree, branch, deadlineAt);
@@ -407,7 +406,7 @@ export function openWorkOrder(
     } else {
       const start = git.output("rev-parse", "--verify", `${flow.branch}^{commit}`);
       git.output("worktree", "add", "--quiet", "-b", branch, worktree, start);
-      git.output("update-ref", openRefOf(workOrder), start);
+      git.output("update-ref", openRef(branch), start);
     }
   }
   linkDeps(flow, worktree);
@@ -453,7 +452,7 @@ function unlandedCommitCount(git: Git, flowBranch: string, head: string): number
 }
 
 function cleanWorkOrder(flow: Flow, workOrder: string): string | null {
-  const branch = `flow/${workOrder}`;
+  const branch = branchOf(flow, workOrder);
   const worktree = worktreeOf(flow, workOrder);
   refuseSymlinkedWorktree(worktree);
   if (!branchExists(flow.root, branch)) return null;
@@ -464,7 +463,7 @@ function cleanWorkOrder(flow: Flow, workOrder: string): string | null {
     return `kept ${branch} (worktree not clean)`;
   }
   gitAt(flow.root).output("update-ref", "-d", `refs/heads/${branch}`, head);
-  gitAt(flow.root).output("update-ref", "-d", openRefOf(workOrder));
+  gitAt(flow.root).output("update-ref", "-d", openRef(branch));
   return `cleaned ${workOrder}`;
 }
 
@@ -496,7 +495,7 @@ export function cleanFlow(workspace: Workspace): string {
   const scratch = workspace.scratch;
   if (isSymlink(scratch)) throw new FlowError(`scratch path ${scratch} is a symlink`);
   const lines = workspace.flows.flatMap((flow) =>
-    flow.opened.flatMap((workOrder) => cleanWorkOrder(flow, workOrder) ?? []),
+    [...flow.opened.keys()].flatMap((workOrder) => cleanWorkOrder(flow, workOrder) ?? []),
   );
   lines.push(...workspace.flows.flatMap((flow) => cleanIntegration(flow) ?? []));
   if (exists(scratch)) {
@@ -610,7 +609,7 @@ export function landWorkOrder(
     throw new FlowError(`main tree is on ${current}, flow branch is ${flow.branch}`);
   }
   if (site === "outside-sandbox") {
-    refuseSubmoduleEntry(git, flow.branch, `flow/${workOrder}`, tip);
+    refuseSubmoduleEntry(git, flow.branch, branchOf(flow, workOrder), tip);
   }
   return integrate(git, flow.branch, tip);
 }
@@ -659,13 +658,14 @@ interface OwnCommits {
 }
 
 interface LandingTip extends TipReading, OwnCommits {
+  readonly branch: string;
   readonly sha: string;
 }
 
 const NO_OWN_COMMITS: OwnCommits = { own: [], ownLastCommitPaths: [] };
 
-function ownCommits(git: Git, workOrder: string, tip: string): OwnCommits {
-  const opened = git.run("rev-parse", "--verify", "--quiet", `${openRefOf(workOrder)}^{commit}`);
+function ownCommits(git: Git, branch: string, tip: string): OwnCommits {
+  const opened = git.run("rev-parse", "--verify", "--quiet", `${openRef(branch)}^{commit}`);
   if (opened.status !== 0) return NO_OWN_COMMITS;
   const start = opened.stdout.toString("utf8").trim();
   const readLimit = `--max-count=${OWN_COMMITS_READ_LIMIT}`;
@@ -674,14 +674,14 @@ function ownCommits(git: Git, workOrder: string, tip: string): OwnCommits {
 }
 
 function landingTip(flow: Flow, workOrder: string, site: LandSite, deadlineAt: number): LandingTip {
-  const branch = `flow/${workOrder}`;
+  const branch = branchOf(flow, workOrder);
   const git = landGit(flow.root, site, deadlineAt);
   const found = git.run("rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`);
   if (found.status !== 0) throw new FlowError(`${branch} is not a branch of ${flow.root}`);
   const sha = found.stdout.toString("utf8").trim();
   const reading = readTip(git, flow.branch, sha);
-  const owned = reading.commits === 0 ? ownCommits(git, workOrder, sha) : NO_OWN_COMMITS;
-  return { sha, ...reading, ...owned };
+  const owned = reading.commits === 0 ? ownCommits(git, branch, sha) : NO_OWN_COMMITS;
+  return { branch, sha, ...reading, ...owned };
 }
 
 type Refusal = readonly [number, string];
@@ -737,14 +737,14 @@ function tipCheck(
   entries: readonly Entry[],
   tip: LandingTip,
 ): TipCheck {
-  const workOrder = closing.workOrder.id;
+  const { branch } = tip;
   const commitsRequired = requiresCommits(closing.workOrder, plan, entries);
   const recorded = entries.flatMap((entry) => landedRecordOf(entry) ?? []);
   const unrecordedShas = unrecordedOwnShas(tip.own, tip.ownLastCommitPaths, recorded);
   const { done } = closing;
   const problem =
-    evidenceTipProblem(done, workOrder, tip.sha, tip.commits, commitsRequired, unrecordedShas) ??
-    (tip.standing === "squash" ? squashProblem(workOrder, tip.commits) : null);
+    evidenceTipProblem(done, branch, tip.sha, tip.commits, commitsRequired, unrecordedShas) ??
+    (tip.standing === "squash" ? squashProblem(branch, tip.commits) : null);
   return { problem, unrecordedShas };
 }
 
@@ -889,7 +889,7 @@ function workspaceOf(
     links: depsLinks(entries),
     slug: header.slug,
     worktreeRoot: worktreeRootOf(root, header.worktrees),
-    opened: openedWorkOrders(entries).map((entry) => entry.id),
+    opened: openedBranches(openedWorkOrders(entries), header.slug),
     checkout: root,
     repo: null,
   };
@@ -899,6 +899,10 @@ function workspaceOf(
     perRepo: false,
     scratch: scratchOf(root, header.slug),
   };
+}
+
+function openedBranches(opened: readonly Entry[], slug: string): ReadonlyMap<string, string> {
+  return new Map(opened.map((entry) => [entry.id, branchOfWorkOrder(entry, slug)]));
 }
 
 function perRepoWorkspace(
@@ -914,8 +918,9 @@ function perRepoWorkspace(
   const workspace = workspaceRoot(book);
   const worktreeRoot = worktreeRootOf(workspace, header.worktrees);
   const links = depsLinks(entries);
+  const opened = openedWorkOrders(entries);
   const workOrderRepos = new Map(
-    openedWorkOrders(entries).flatMap((entry) => {
+    opened.flatMap((entry) => {
       const repo = namedProject(entry)?.repo;
       return repo === undefined || repo === null ? [] : [[entry.id, repo] as const];
     }),
@@ -930,8 +935,9 @@ function perRepoWorkspace(
       links: repoLinks(links, repo),
       slug: header.slug,
       worktreeRoot,
-      opened: [...workOrderRepos].flatMap(([workOrder, named]) =>
-        named === repo ? [workOrder] : [],
+      opened: openedBranches(
+        opened.filter((entry) => workOrderRepos.get(entry.id) === repo),
+        header.slug,
       ),
       checkout: branchCheckout(repository, header.branch, deadlineAt) ?? integration,
       repo,
@@ -1060,6 +1066,8 @@ function checkedDraft(run: LandingRun, draft: string, text: string): Refusable<C
   const extended = text + addition;
   const entries = parseBook(extended).entries;
   const added = entries.filter((entry) => numbered.ids.includes(entry.id));
+  const branchProblems = newTaskBranchProblems(extended, added);
+  if (branchProblems.length > 0) return refusedFor(branchProblems);
   const gateProblems = added.flatMap((entry) => planGateProblems(run, entry));
   if (gateProblems.length > 0) return refusedFor(gateProblems);
   return accepted({ addition, ids: numbered.ids, text: extended, entries, added });
@@ -1235,10 +1243,9 @@ function readyLandings(
   return accepted(ready);
 }
 
-function ownerConflict(landing: TestedLanding, workOrder: string): Refused {
-  const { flow } = landing;
+function ownerConflict({ flow, tip }: TestedLanding): Refused {
   const repo = flow.repo === null ? "" : ` · repo ${flow.repo}`;
-  return refusedFor([`conflict → owner: integrate flow/${workOrder} onto ${flow.branch}${repo}`]);
+  return refusedFor([`conflict → owner: integrate ${tip.branch} onto ${flow.branch}${repo}`]);
 }
 
 function landAttempt(run: LandingRun, landing: TestedLanding, workOrder: string): LandAttempt {
@@ -1293,10 +1300,10 @@ function landAndRoute(
     const attempt = landAttempt(run, landing, workOrder);
     if (attempt.kind !== "landed") {
       if (run.target.kind === "closed") {
-        return { addition: "", result: ownerConflict(landing, workOrder) };
+        return { addition: "", result: ownerConflict(landing) };
       }
       const { kind, reason } = attempt;
-      const branch = `flow/${workOrder}`;
+      const { branch } = landing.tip;
       const [routed] = numbered(failureDraft({ workOrder, closedBy, kind, reason, tasks, branch }));
       if (routed === undefined) throw new RangeError(`no work order drafted for ${workOrder}`);
       outcomes.push({ kind, workOrder, reason, routed });

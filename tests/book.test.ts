@@ -18,9 +18,11 @@ import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import {
   bookStatus,
+  branchOfWorkOrder,
   buildMatrix,
   causeOf,
   checkBook,
+  type Entry,
   handoffProblems,
   type LandedRecord,
   landedDecision,
@@ -28,6 +30,7 @@ import {
   loadRoles,
   type Matrix,
   markOf,
+  newTaskBranchProblems,
   nextAction,
   nextIds,
   numberDraft,
@@ -676,7 +679,7 @@ describe("NumberDraftTest", () => {
       "\n## DONE-a · git-manager · Wave open\n" +
       "- Next: WO-a, WO-b\n\n" +
       "## WO-a · git-manager → engineer · Task 1\n" +
-      "- Do: impl · Project /repo/cm-flow-s-WO-a-wt · branch flow/WO-a\n\n" +
+      "- Do: impl · Project /repo/cm-flow-s-WO-a-wt · branch flow/s-WO-a\n\n" +
       "## WO-b · git-manager → engineer · Task 2\n" +
       "- Do: impl like WO-and WO-c after WO-a\n";
 
@@ -688,7 +691,7 @@ describe("NumberDraftTest", () => {
       "## DONE-3 · 2026-10-01 13:00 · git-manager · Wave open\n" +
         "- Next: WO-5, WO-6\n\n" +
         "## WO-5 · 2026-10-01 13:00 · git-manager → engineer · Task 1\n" +
-        "- Do: impl · Project /repo/cm-flow-s-WO-5-wt · branch flow/WO-5\n\n" +
+        "- Do: impl · Project /repo/cm-flow-s-WO-5-wt · branch flow/s-WO-5\n\n" +
         "## WO-6 · 2026-10-01 13:00 · git-manager → engineer · Task 2\n" +
         "- Do: impl like WO-and WO-c after WO-5",
     );
@@ -883,7 +886,7 @@ function handoff(author: string, assignee: string, day: string): string {
 }
 
 const DEFAULT_WORKTREES = "/work/repo/.agent-docs/worktrees";
-const PROJECT_LINE = `Project ${DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt · branch flow/WO-2 · base main`;
+const PROJECT_LINE = `Project ${DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt · branch flow/s-WO-2 · base main`;
 const HEADERLESS = "# Book — export\n\n";
 
 function codeHandoff(
@@ -904,17 +907,20 @@ function headerWithWorktrees(worktrees: string): string {
 }
 
 describe("ProjectPathCapTest", () => {
-  test("line cap does not count the Project path", () => {
+  test("line cap does not count the Project path or branch", () => {
     const longWorktrees = `/${"deep/".repeat(60)}repo/.agent-docs/worktrees`;
-    const project = `Project ${longWorktrees}/cm-flow-s-WO-2-wt · branch flow/WO-2`;
     const cases = [
-      [164, []],
-      [165, ["line 17: WO-2 (git-manager) line has 201 chars, cap 200"]],
+      [173, []],
+      [174, ["line 17: WO-2 (git-manager) line has 201 chars, cap 200"]],
     ] as const;
-    for (const [workChars, problems] of cases) {
-      const text = codeHandoff(`${"x".repeat(workChars)} · ${project}`);
+    for (const slug of ["s", "x".repeat(100)]) {
+      const header = BOOK_HEADER.replaceAll("Slug s ", `Slug ${slug} `);
+      const project = `Project ${longWorktrees}/cm-flow-${slug}-WO-2-wt · branch flow/${slug}-WO-2`;
+      for (const [workChars, problems] of cases) {
+        const text = codeHandoff(`${"x".repeat(workChars)} · ${project}`, { header });
 
-      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, String(workChars));
+        assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, `${workChars} ${slug}`);
+      }
     }
   });
 });
@@ -1155,11 +1161,77 @@ describe("BlockedClosureTest", () => {
 });
 
 const WRONG_PROJECT =
-  "line 15: WO-2 (git-manager) Project must be …/cm-flow-s-WO-2-wt · branch flow/WO-2";
+  "line 15: WO-2 (git-manager) Project must be …/cm-flow-s-WO-2-wt · branch flow/s-WO-2";
 
 describe("ProjectLineTest", () => {
   test("worktree name is owned by the book", () => {
     assert.equal(worktreeName("s", "WO-3"), "cm-flow-s-WO-3-wt");
+  });
+
+  test("project line names the flow's task branch", () => {
+    const cases = [
+      ["slug form", "flow/s-WO-2", []],
+      ["earlier form in a standing book", "flow/WO-2", []],
+      ["foreign slug", "flow/other-WO-2", [WRONG_PROJECT]],
+      ["other id", "flow/s-WO-12", [WRONG_PROJECT]],
+    ] as const;
+    for (const [name, branch, problems] of cases) {
+      const worktree = `${DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt`;
+      const text = codeHandoff(`step 2 · Project ${worktree} · branch ${branch}`);
+
+      assert.deepEqual(checkBook(text, ROLES, MATRIX, null), problems, name);
+    }
+  });
+
+  test("work order branch comes from its entry", () => {
+    const cases = [
+      ["earlier form", "step 2 · Project /w · branch flow/WO-2", "flow/WO-2"],
+      ["slug form", "step 2 · Project /w · branch flow/s-WO-2", "flow/s-WO-2"],
+      [
+        "foreign slug before the cutoff",
+        "step 2 · Project /w · branch flow/other-WO-2",
+        "flow/s-WO-2",
+      ],
+      ["no Project", "step 2", "flow/s-WO-2"],
+    ] as const;
+    for (const [name, doValue, branch] of cases) {
+      const entry = entryOf(codeHandoff(doValue, { day: BEFORE_HANDOFF_CUTOFF }), "WO-2");
+
+      assert.equal(branchOfWorkOrder(entry, "s"), branch, name);
+    }
+  });
+
+  test("new entry needs the slug form", () => {
+    const earlierTask = scriptWorkOrder(1, "engineer", "DEC-4", "flow/WO-1");
+    const unknown = (branch: string): string =>
+      `line 9: WO-3 (git-manager) integrate ${branch}: no task branch of this book`;
+    const cases = [
+      ["slug form", SCRIPT_TASK, integrateWorkOrder(3, "flow/s-WO-1"), []],
+      ["target in the earlier form", earlierTask, integrateWorkOrder(3, "flow/WO-1"), []],
+      [
+        "earlier form",
+        SCRIPT_TASK,
+        integrateWorkOrder(3, "flow/s-WO-1", "flow/WO-3"),
+        ["line 9: WO-3 (git-manager) Project must be …/cm-flow-s-WO-3-wt · branch flow/s-WO-3"],
+      ],
+      [
+        "target named by the wrong form",
+        SCRIPT_TASK,
+        integrateWorkOrder(3, "flow/WO-1"),
+        [unknown("flow/WO-1")],
+      ],
+      [
+        "target no work order names",
+        SCRIPT_TASK,
+        integrateWorkOrder(3, "flow/s-WO-9"),
+        [unknown("flow/s-WO-9")],
+      ],
+    ] as const;
+    for (const [name, standing, added, problems] of cases) {
+      const text = book(standing, added);
+
+      assert.deepEqual(newTaskBranchProblems(text, [entryOf(text, "WO-3")]), problems, name);
+    }
   });
 
   test("project line printed by flow open passes", () => {
@@ -1167,11 +1239,11 @@ describe("ProjectLineTest", () => {
       [BOOK_HEADER, PROJECT_LINE],
       [
         headerWithWorktrees(".eval-wt"),
-        "Project /work/repo/.eval-wt/cm-flow-s-WO-2-wt · branch flow/WO-2 · base main",
+        "Project /work/repo/.eval-wt/cm-flow-s-WO-2-wt · branch flow/s-WO-2 · base main",
       ],
       [
         headerWithWorktrees("/srv/wt"),
-        "Project /srv/wt/cm-flow-s-WO-2-wt · branch flow/WO-2 · base main",
+        "Project /srv/wt/cm-flow-s-WO-2-wt · branch flow/s-WO-2 · base main",
       ],
     ] as const;
     for (const [header, line] of cases) {
@@ -1187,18 +1259,18 @@ describe("ProjectLineTest", () => {
       [
         "other work order",
         BOOK_HEADER,
-        `${DEFAULT_WORKTREES}/cm-flow-s-WO-9-wt · branch flow/WO-9`,
+        `${DEFAULT_WORKTREES}/cm-flow-s-WO-9-wt · branch flow/s-WO-9`,
       ],
       ["other branch", BOOK_HEADER, `${DEFAULT_WORKTREES}/cm-flow-s-WO-2-wt · branch feat/export`],
-      ["repo root", BOOK_HEADER, "/work/repo · branch flow/WO-2"],
-      ["other root", BOOK_HEADER, "/var/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"],
-      ["system temp", BOOK_HEADER, "/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"],
-      ["relative path", relative, ".eval-wt/cm-flow-s-WO-2-wt · branch flow/WO-2"],
-      ["outside Worktrees", relative, "/tmp/cm-flow-s-WO-2-wt · branch flow/WO-2"],
+      ["repo root", BOOK_HEADER, "/work/repo · branch flow/s-WO-2"],
+      ["other root", BOOK_HEADER, "/var/tmp/cm-flow-s-WO-2-wt · branch flow/s-WO-2"],
+      ["system temp", BOOK_HEADER, "/tmp/cm-flow-s-WO-2-wt · branch flow/s-WO-2"],
+      ["relative path", relative, ".eval-wt/cm-flow-s-WO-2-wt · branch flow/s-WO-2"],
+      ["outside Worktrees", relative, "/tmp/cm-flow-s-WO-2-wt · branch flow/s-WO-2"],
       [
         "below absolute Worktrees",
         headerWithWorktrees("/srv/wt"),
-        "/x/srv/wt/cm-flow-s-WO-2-wt · branch flow/WO-2",
+        "/x/srv/wt/cm-flow-s-WO-2-wt · branch flow/s-WO-2",
       ],
       [
         "second foreign line",
@@ -1230,10 +1302,16 @@ describe("ProjectLineTest", () => {
 
       assert.deepEqual(
         checkBook(text, ROLES, MATRIX, null),
-        ["line 4: WO-1 (flow) code WO needs · Project … · branch flow/WO-1"],
+        ["line 4: WO-1 (flow) code WO needs · Project … · branch flow/s-WO-1"],
         assignee,
       );
     }
+
+    const headerless = codeHandoff("step 2", { header: HEADERLESS });
+
+    assert.deepEqual(checkBook(headerless, ROLES, MATRIX, null), [
+      "line 15: WO-2 (git-manager) code WO needs · Project … · branch flow/{slug}-WO-2",
+    ]);
   });
 
   test("reviewer work order without project passes", () => {
@@ -1243,7 +1321,7 @@ describe("ProjectLineTest", () => {
   });
 
   test("rules start at the cutoff and need the header", () => {
-    const wrongLine = "step 2 · Project /tmp/cm-flow-s-WO-9-wt · branch flow/WO-9";
+    const wrongLine = "step 2 · Project /tmp/cm-flow-s-WO-9-wt · branch flow/s-WO-9";
     for (const doValue of [wrongLine, "step 2"]) {
       const text = codeHandoff(doValue, { day: BEFORE_HANDOFF_CUTOFF });
 
@@ -1280,22 +1358,37 @@ function extended(text: string, ...entries: readonly string[]): string {
   return `${text}\n${entries.join("\n\n")}\n`;
 }
 
-function scriptWorkOrder(number: number, assignee: string, read: string): string {
+function entryOf(text: string, id: string): Entry {
+  const found = parseBook(text).entries.find((entry) => entry.id === id);
+  assert.ok(found !== undefined, id);
+  return found;
+}
+
+function scriptWorkOrder(
+  number: number,
+  assignee: string,
+  read: string,
+  branch = `flow/s-WO-${number}`,
+): string {
   const worktree = `${DEFAULT_WORKTREES}/cm-flow-s-WO-${number}-wt`;
   return (
     `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:${twoDigits(number)} · flow → ${assignee} · Step ${number}\n` +
     `- Read: ${read}\n` +
-    `- Do: step ${number} · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Do: step ${number} · Project ${worktree} · branch ${branch}\n` +
     `- Done when: step ${number} done`
   );
 }
 
-function integrateWorkOrder(number: number, integrated: number): string {
+function integrateWorkOrder(
+  number: number,
+  integrated: string,
+  branch = `flow/s-WO-${number}`,
+): string {
   const worktree = `${DEFAULT_WORKTREES}/cm-flow-s-WO-${number}-wt`;
   return (
     `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:${twoDigits(number)} · git-manager → engineer · Integrate\n` +
     "- Read: packets/task-3.md\n" +
-    `- Do: integrate flow/WO-${integrated} · Project ${worktree} · branch flow/WO-${number}\n` +
+    `- Do: integrate ${integrated} · Project ${worktree} · branch ${branch}\n` +
     "- Done when: integrated"
   );
 }
@@ -1561,10 +1654,18 @@ describe("ScriptEntriesTest", () => {
       SCRIPT_TASK,
       waiting,
       SCRIPT_TASK_DONE,
-      integrateWorkOrder(3, 1),
+      integrateWorkOrder(3, "flow/s-WO-1"),
       closure(2, "engineer", 3),
     ];
-    const reintegrated = [...integrated, integrateWorkOrder(4, 3), closure(3, "engineer", 4)];
+    const reintegratedAcrossForms = [
+      scriptWorkOrder(1, "engineer", "packets/task-3.md; DEC-4", "flow/WO-1"),
+      waiting,
+      SCRIPT_TASK_DONE,
+      integrateWorkOrder(3, "flow/WO-1"),
+      closure(2, "engineer", 3),
+      integrateWorkOrder(4, "flow/s-WO-3"),
+      closure(3, "engineer", 4),
+    ];
     const cases = [
       ["worktree work closed, not landed", [SCRIPT_TASK, waiting, SCRIPT_TASK_DONE], "idle"],
       [
@@ -1580,8 +1681,8 @@ describe("ScriptEntriesTest", () => {
         released,
       ],
       [
-        "integrate chain landed",
-        [...reintegrated, landedEntry(1, 4, { why: "DONE-3 closes WO-4" })],
+        "integrate chain across branch forms landed",
+        [...reintegratedAcrossForms, landedEntry(1, 4, { why: "DONE-3 closes WO-4" })],
         released,
       ],
       [

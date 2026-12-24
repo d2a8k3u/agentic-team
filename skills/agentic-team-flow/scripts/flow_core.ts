@@ -8,6 +8,7 @@ import {
   landedRecordOf,
   namedProject,
   resolvers,
+  taskBranch,
   tasksOf,
   WORKTREE_OPENERS,
   worktreeName,
@@ -21,6 +22,8 @@ export const SHARED_BRANCHES: readonly string[] = ["main", "master", "dev", "dev
 export const EXIT_OWNER_ACTION = 1;
 export const GITLINK_MODE = "160000";
 
+const OPEN_REF_PREFIX = "refs/flow/open/";
+const TASK_BRANCH_PREFIX = "flow/";
 const SHORT_COMMIT_ID_CHARS = 7;
 const TRIAL_REASON_CHAR_CAP = 80;
 const WHY_PART_SEPARATOR = " · ";
@@ -72,7 +75,7 @@ export interface Flow {
   readonly links: readonly string[];
   readonly slug: string;
   readonly worktreeRoot: string;
-  readonly opened: readonly string[];
+  readonly opened: ReadonlyMap<string, string>;
   readonly checkout: string;
   readonly repo: string | null;
 }
@@ -100,6 +103,14 @@ export function worktreeOf(flow: Flow, workOrder: string): string {
   return `${flow.worktreeRoot}${PATH_SEPARATOR}${worktreeName(flow.slug, workOrder)}`;
 }
 
+export function branchOf(flow: Flow, workOrder: string): string {
+  return flow.opened.get(workOrder) ?? taskBranch(flow.slug, workOrder);
+}
+
+export function openRef(branch: string): string {
+  return `${OPEN_REF_PREFIX}${branch.slice(TASK_BRANCH_PREFIX.length)}`;
+}
+
 export function flowFor(workspace: Workspace, workOrder: string): Flow {
   const [first] = workspace.flows;
   if (!workspace.perRepo) {
@@ -122,19 +133,18 @@ export function landVerdict(commitCount: number, lastCommitPaths: readonly strin
   return "squash";
 }
 
-export function squashProblem(workOrder: string, commitCount: number): string {
-  return `flow/${workOrder} has ${commitCount} commits; squash (protocol §Rules)`;
+export function squashProblem(branch: string, commitCount: number): string {
+  return `${branch} has ${commitCount} commits; squash (protocol §Rules)`;
 }
 
 export function evidenceTipProblem(
   done: Entry,
-  workOrder: string,
+  branch: string,
   tip: string,
   commits: number,
   commitsRequired: boolean,
   unrecorded: readonly string[],
 ): string | null {
-  const branch = `flow/${workOrder}`;
   if (commits === 0 && unrecorded.length === 0) {
     return commitsRequired ? `${branch} has no commits` : null;
   }

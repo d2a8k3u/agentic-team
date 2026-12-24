@@ -448,7 +448,7 @@ function buildWorkOrder(number: number): string {
   return [
     `## WO-${number} · 2026-10-01 10:00 · git-manager → engineer · Task ${number}`,
     "- Read: packets/task-1.md",
-    `- Do: impl · Project /repo/wt · branch flow/WO-${number}`,
+    `- Do: impl · Project /repo/wt · branch flow/s-WO-${number}`,
     "- Done when: green",
   ].join("\n");
 }
