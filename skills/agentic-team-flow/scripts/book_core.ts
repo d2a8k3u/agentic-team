@@ -125,6 +125,7 @@ export const DRAFT_HEADER_PATTERN =
 export const DRAFT_LABEL_PATTERN = /\b(?:WO|Q|DEC|DONE)-[a-z]\b/u;
 export const FIELD_PATTERN = /^- (?<key>[A-Z][a-z]*(?: [a-z]+)*): (?<value>\S.*)$/su;
 export const ROLE_HEADING_PATTERN = /^## ([a-z-]+)$/u;
+const PROBLEM_LINE_PATTERN = /^line (\d+):/u;
 export const MARK_DIGEST_HEX_CHARS = 16;
 export const MARK_ENTRY_COUNT_MAX_DIGITS = 9;
 export const MARK_PATTERN = new RegExp(
@@ -555,6 +556,15 @@ export function fieldTextOf(entry: Entry, key: string): string {
 function problem(line: number, message: string, entry: Entry | null = null): string {
   const subject = entry === null ? "" : ` ${entry.id} (${entry.author})`;
   return `line ${line}:${subject} ${message}`;
+}
+
+export function problemsAt(
+  problems: readonly string[],
+  shownLine: (line: number) => number,
+): string[] {
+  return problems.map((line) =>
+    line.replace(PROBLEM_LINE_PATTERN, (_, number) => `line ${shownLine(Number(number))}:`),
+  );
 }
 
 function parseHeaderLine(line: string): HeaderParts | null {

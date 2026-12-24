@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
+  fsyncSync,
   openSync,
   readSync,
   renameSync,
@@ -45,12 +47,20 @@ export function readSmallFile(path: string, maxBytes: number): SmallFile {
   }
 }
 
-export function replaceFile(path: string, content: string): void {
+export interface ReplaceOptions {
+  readonly mode?: number;
+  readonly durable?: boolean;
+}
+
+export function replaceFile(path: string, content: string, options: ReplaceOptions = {}): void {
+  const { mode, durable = false } = options;
   const tempPath = `${path}.${randomBytes(TEMP_TOKEN_BYTES).toString("hex")}`;
-  const descriptor = openSync(tempPath, "wx", REPLACED_FILE_MODE);
+  const descriptor = openSync(tempPath, "wx", mode ?? REPLACED_FILE_MODE);
   try {
     try {
+      if (mode !== undefined) fchmodSync(descriptor, mode);
       writeFileSync(descriptor, content);
+      if (durable) fsyncSync(descriptor);
     } finally {
       closeSync(descriptor);
     }

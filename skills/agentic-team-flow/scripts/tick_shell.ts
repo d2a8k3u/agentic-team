@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
 import { readSmallFile, readUpTo, replaceFile } from "./atomic_file.ts";
@@ -18,11 +18,13 @@ import {
   parseBook,
   parseHeader,
   parseMark,
+  problemsAt,
   type Rules,
   renderEntry,
   runProblems,
   UsageError,
 } from "./book_core.ts";
+import { type LoadedBook, loadBook, sealBook } from "./book_files.ts";
 import { withBookLock } from "./book_lock.ts";
 import {
   isParseArgsError,
@@ -31,7 +33,7 @@ import {
   recordRunStop,
   refusalLine,
   standingStopLines,
-  withBookFile,
+  withBook,
 } from "./book_shell.ts";
 import { type CliIo, heredocWord, wantsHelp } from "./cli.ts";
 import { FlowError } from "./flow_core.ts";
@@ -56,7 +58,7 @@ import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
 import { refreshStatusOrWarn } from "./status_shell.ts";
-import { decodeUtf8, utf8OrNull } from "./text.ts";
+import { utf8OrNull } from "./text.ts";
 import {
   type Decision,
   DIAGNOSTIC_TITLE,
@@ -319,16 +321,16 @@ function flowSite(bookArgument: string): FlowSite {
 
 function tick(command: Command, site: FlowSite, io: TickIo, failure: string): readonly string[] {
   const now = io.now();
-  const text = readBook(site.book);
-  const header = parseHeader(text);
+  const book = loadBook(site.book);
+  const header = parseHeader(book.text);
   const usage = usageRead(command.dataDir, secondsOf(now));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const step = { command, site, host: io, failure, now, usage: usage.record, zone };
-  const { verdict, args, applied } = settled(step, text, header);
+  const { verdict, args, applied } = settled(step, book, header);
   return tickLines(verdict, args, usage.line, heredocWord(), zone, header.slug, applied);
 }
 
-function settled(step: Step, text: string, header: BookHeader): Shown {
+function settled(step: Step, { text, shownLine }: LoadedBook, header: BookHeader): Shown {
   const { command, site } = step;
   const stored = storedState(site.statePath);
   if (stored.kind === "refused") {
@@ -349,7 +351,10 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
   if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
   if (queue.kind === "changed") return changedAsk(step, queue.text, []);
   const view = bookView(queue.book.text, queue.book.entries);
-  const problems = [...queue.book.problems, ...packetsProblems(dirname(site.book), rules.roles)];
+  const problems = [
+    ...problemsAt(queue.book.problems, shownLine),
+    ...packetsProblems(dirname(site.book), rules.roles),
+  ];
   const { pausedAt } = queuePosition(view.entries);
   const planUnused = pausedAt !== null || problems.length > 0;
   const plan = planUnused ? NO_PLAN : planRead(view.entries, site.book);
@@ -375,8 +380,14 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
   );
   const final = viewAfterDiagnostic(step, decision, queue.book, view, rules);
   if (final.kind === "changed") return changedAsk(step, final.text, queue.applied);
+  if (launchesIdleFlow(decision, command.run, state)) sealBook(site.book, step.host.err);
   const enactedNow = enacted(step, header, rules, decision, { view: final.view, problems });
   return { ...enactedNow, applied: queue.applied };
+}
+
+function launchesIdleFlow(decision: Decision, run: ReturnedRun, prior: TickState | null): boolean {
+  if (decision.kind !== "launch" || decision.mode !== "fresh") return false;
+  return run.kind === "marked" || prior?.phase !== "launched";
 }
 
 const NO_PLAN: Read<Plan | null> = { kind: "read", value: null };
@@ -469,7 +480,7 @@ function appendToJudged(
   judgedText: string,
   addition: string,
 ): ExtendedBook | ChangedBook {
-  const found = withBookFile(book, (text) => ({
+  const found = withBook(book, (text) => ({
     addition: text === judgedText ? addition : "",
     result: text,
   }));
@@ -665,10 +676,6 @@ function usageRead(dataDir: string | null, nowSeconds: number): UsageRead {
 
 function usageAbsent(reason: string, shimHint: string): UsageRead {
   return { record: null, line: `usage absent (${reason})${shimHint}` };
-}
-
-function readBook(book: string): string {
-  return decodeUtf8(readFileSync(book), "keep");
 }
 
 function secondsOf(date: Date): number {

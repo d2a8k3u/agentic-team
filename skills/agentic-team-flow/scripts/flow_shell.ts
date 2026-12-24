@@ -34,12 +34,14 @@ import {
   numberDraft,
   parseBook,
   parseHeader,
+  problemsAt,
   type Rules,
   referenceTokens,
   reservedAuthorProblems,
   scratchName,
   UsageError,
 } from "./book_core.ts";
+import { BookUnreadable, loadBook, type ShownLine } from "./book_files.ts";
 import {
   BookLockTimeout,
   BookLockUnavailable,
@@ -47,7 +49,13 @@ import {
   LOCK_WAIT_LIMIT_MS,
   withBookLock,
 } from "./book_lock.ts";
-import { appendWithStatus, BookSwapped, loadRules, standingStopLines } from "./book_shell.ts";
+import {
+  appendWithStatus,
+  BookSwapped,
+  type BookWork,
+  loadRules,
+  standingStopLines,
+} from "./book_shell.ts";
 import { type CliIo, processIo, wantsHelp } from "./cli.ts";
 import {
   branchOf,
@@ -854,15 +862,15 @@ function flowRoot(book: string, site: LandSite, cwd: string, deadlineAt: number)
 }
 
 export function loadWorkspace(book: string, site: LandSite, cwd: string): Workspace {
-  return workspaceOf(readExisting(book, "book"), book, site, cwd);
+  return workspaceOf(loadBook(book).text, book, site, cwd);
 }
 
-function readExisting(path: string, what: string): string {
+function readDraft(path: string): string {
   try {
     return decodeUtf8(readFileSync(path), "keep");
   } catch (error) {
     if (isSystemError(error) && error.code === "ENOENT") {
-      throw new UsageError(`${what} not found: ${path}`);
+      throw new UsageError(`draft not found: ${path}`);
     }
     throw error;
   }
@@ -1051,24 +1059,29 @@ function unrun(cause: string): TrialVerdict {
   return { tests: "red", reason: `not run: ${cause}`, skipped: [], log: null };
 }
 
-function checkedBook(run: LandingRun, text: string): Refusable<CheckedBook> {
-  if (run.target.kind === "draft") return checkedDraft(run, run.target.draft, text);
+function checkedBook(run: LandingRun, text: string, shownLine: ShownLine): Refusable<CheckedBook> {
+  if (run.target.kind === "draft") return checkedDraft(run, run.target.draft, text, shownLine);
   const problems = checkBook(text, run.rules.roles, run.rules.matrix, null);
-  if (problems.length > 0) return refusedFor(problems);
+  if (problems.length > 0) return refusedFor(problemsAt(problems, shownLine));
   return accepted({ addition: "", ids: [], text, entries: parseBook(text).entries, added: [] });
 }
 
-function checkedDraft(run: LandingRun, draft: string, text: string): Refusable<CheckedBook> {
+function checkedDraft(
+  run: LandingRun,
+  draft: string,
+  text: string,
+  shownLine: ShownLine,
+): Refusable<CheckedBook> {
   const numbered = numberDraft(draft, parseBook(text).entries, stampOf(run.now));
   const reserved = reservedAuthorProblems(parseBook(numbered.text).entries);
   if (reserved.length > 0) return refusedFor(reserved);
   const { addition, problems } = checkedAddition(text, numbered.text, run.rules);
-  if (problems.length > 0) return refusedFor(problems);
+  if (problems.length > 0) return refusedFor(problemsAt(problems, shownLine));
   const extended = text + addition;
   const entries = parseBook(extended).entries;
   const added = entries.filter((entry) => numbered.ids.includes(entry.id));
   const branchProblems = newTaskBranchProblems(extended, added);
-  if (branchProblems.length > 0) return refusedFor(branchProblems);
+  if (branchProblems.length > 0) return refusedFor(problemsAt(branchProblems, shownLine));
   const gateProblems = added.flatMap((entry) => planGateProblems(run, entry));
   if (gateProblems.length > 0) return refusedFor(gateProblems);
   return accepted({ addition, ids: numbered.ids, text: extended, entries, added });
@@ -1331,11 +1344,12 @@ function settleUnderLock(
   tested: ReadonlyMap<string, TestedLanding>,
   worktrees: WorktreeSite | null,
   text: string,
+  shownLine: ShownLine,
 ): { readonly addition: string; readonly result: Refusable<Settled> } {
   const unwritten = (result: Refused) => ({ addition: "", result });
   const stopLines = standingStopLines(run.book, text);
   if (stopLines.length > 0) return unwritten(refusedFor(stopLines));
-  const checked = checkedBook(run, text);
+  const checked = checkedBook(run, text, shownLine);
   if (checked.kind === "refused") return unwritten(checked);
   const book = checked.value;
   const closings = closingsOf(run, book);
@@ -1350,10 +1364,7 @@ function settleUnderLock(
   return landAndRoute(run, book, plan, ready.value, worktrees);
 }
 
-function underBookLock<Result>(
-  run: LandingRun,
-  work: (text: string) => { readonly addition: string; readonly result: Result },
-): readonly [Result, number] {
+function underBookLock<Result>(run: LandingRun, work: BookWork<Result>): readonly [Result, number] {
   const beforeHold = run.deadlineAt - performance.now() - LOCK_HOLD_RESERVE_MS;
   const waitLimitMs = Math.min(LOCK_WAIT_LIMIT_MS, beforeHold);
   if (waitLimitMs <= 0) throw new FlowError(APPEND_DEADLINE_SPENT);
@@ -1412,13 +1423,14 @@ async function settle(
     rules: loadRules(),
     documents: flowDocuments(book),
   };
-  const checked = checkedBook(run, readExisting(book, "book"));
+  const { text, shownLine } = loadBook(book);
+  const checked = checkedBook(run, text, shownLine);
   if (checked.kind === "refused") return checked;
   const prepared = await preparedLandings(run, checked.value);
   if (prepared.kind === "refused") return prepared;
   const { tested, worktrees } = prepared.value;
-  const [settled, heldMs] = underBookLock(run, (fresh) =>
-    settleUnderLock(run, tested, worktrees, fresh),
+  const [settled, heldMs] = underBookLock(run, (fresh, freshShownLine) =>
+    settleUnderLock(run, tested, worktrees, fresh, freshShownLine),
   );
   if (settled.kind === "refused") return settled;
   const { ids, outcomes } = settled.value;
@@ -1512,7 +1524,8 @@ function isRefusal(error: unknown): error is Error {
     error instanceof BookNotFound ||
     error instanceof BookLockTimeout ||
     error instanceof BookLockUnavailable ||
-    error instanceof BookSwapped
+    error instanceof BookSwapped ||
+    error instanceof BookUnreadable
   );
 }
 
@@ -1527,7 +1540,7 @@ async function run(invocation: Invocation, io: CliIo): Promise<number> {
   if (command === "append") {
     const [code, output] = await appendDraft(
       book,
-      readExisting(target, "draft"),
+      readDraft(target),
       io.now(),
       cwd,
       DEFAULT_LAND_LIMITS,

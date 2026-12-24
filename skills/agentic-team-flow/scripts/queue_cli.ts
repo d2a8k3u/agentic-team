@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readSmallFile, readUpTo } from "./atomic_file.ts";
 import { EXIT_OK, EXIT_USAGE, parseBook, UsageError } from "./book_core.ts";
+import { loadBook } from "./book_files.ts";
 import { withBookLock } from "./book_lock.ts";
 import { refusalLine } from "./book_shell.ts";
 import { type CliIo, heredocWord, wantsHelp } from "./cli.ts";
@@ -24,7 +24,7 @@ import {
 } from "./queue_core.ts";
 import { readQueue, writeQueue } from "./queue_shell.ts";
 import { refreshStatusOrWarn } from "./status_shell.ts";
-import { codePointLength, decodeUtf8, utf8OrNull } from "./text.ts";
+import { codePointLength, utf8OrNull } from "./text.ts";
 import { parseState, TICK_STATE_MAX_BYTES, TICK_STATE_NAME } from "./tick_core.ts";
 
 export interface QueueIo extends CliIo {
@@ -100,7 +100,7 @@ function queueLines(command: Command, text: string, io: QueueIo): readonly strin
   const flowDir = dirname(book);
   const stored = readQueue(flowDir);
   if (stored.kind === "refused") throw new UsageError(stored.line);
-  const bookText = decodeUtf8(readFileSync(book), "keep");
+  const bookText = loadBook(book).text;
   const position = queuePosition(parseBook(bookText).entries);
   const paused = pausedAfter(pendingOf(stored.entries, position), position);
   if (kind !== "steer" && paused === (kind === "pause")) return [WITHOUT_EFFECT[kind]];

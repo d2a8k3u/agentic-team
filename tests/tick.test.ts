@@ -484,6 +484,16 @@ test("unreadable usage file is named by its code", {
   assert.equal(shown(verdict).at(-1), `usage absent (EACCES)${shimHint(data)}`);
 });
 
+test("unreadable book is one line", { skip: process.getuid?.() === ROOT_UID }, () => {
+  const flow = newFlow(step(1));
+  chmodSync(flow.book, NO_ACCESS_MODE);
+
+  const { status, stdout, stderr } = runNode(TICK_SCRIPT, [flow.book]);
+
+  assert.deepEqual([status, stdout, stderr], [2, "", `book unreadable: ${flow.book} (EACCES)\n`]);
+  assert.deepEqual(readdirSync(flow.dir), ["book.md"]);
+});
+
 test("heredoc is new per call and stored nowhere", () => {
   const flow = newFlow(step(1));
 

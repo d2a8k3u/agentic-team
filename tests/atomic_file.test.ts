@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
+import fs, {
   chmodSync,
   lstatSync,
   readdirSync,
@@ -10,8 +10,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import {
   readSmallFile,
   replaceFile,
@@ -26,9 +27,16 @@ const FIFO_READ_LIMIT_MS = 1_000;
 const PERMISSION_BITS = 0o777;
 const OWNER_ONLY = 0o600;
 const NO_ACCESS = 0o000;
+const GROUP_WRITABLE = 0o664;
+const OWNER_ONLY_UMASK = 0o077;
 const CONCURRENT_READS = 1_000;
 const PAYLOAD_FILLER_CHARS = 3_000;
 const RUNS_AS_ROOT = process.getuid?.() === 0;
+
+function restoreFs(): void {
+  mock.restoreAll();
+  syncBuiltinESMExports();
+}
 
 function refused(code: string): SmallFile {
   return { kind: "refused", code };
@@ -162,6 +170,54 @@ describe("replaceFile", () => {
     assert.deepEqual([kept.isSymbolicLink(), kept.isFile()], [false, true]);
     assert.equal(readFileSync(path, "utf8"), "replaced\n");
     assert.equal(readFileSync(outside, "utf8"), "outside\n");
+  });
+
+  test("durable replace syncs before it renames", (t) => {
+    const path = join(tempDir(), "file");
+    const calls: string[] = [];
+    const { fsyncSync, renameSync } = fs;
+    t.after(restoreFs);
+    mock.method(fs, "fsyncSync", (descriptor: number) => {
+      calls.push("fsync");
+      fsyncSync(descriptor);
+    });
+    mock.method(fs, "renameSync", (from: string, to: string) => {
+      calls.push("rename");
+      renameSync(from, to);
+    });
+    syncBuiltinESMExports();
+
+    replaceFile(path, "plain\n");
+    replaceFile(path, "durable\n", { durable: true });
+
+    assert.deepEqual(calls, ["rename", "fsync", "rename"]);
+    assert.equal(readFileSync(path, "utf8"), "durable\n");
+  });
+
+  test("failed sync leaves the target untouched and no temp", (t) => {
+    const dir = tempDir();
+    const path = join(dir, "file");
+    writeFileSync(path, "kept\n");
+    t.after(restoreFs);
+    mock.method(fs, "fsyncSync", () => {
+      throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+    });
+    syncBuiltinESMExports();
+
+    assert.throws(() => replaceFile(path, "lost\n", { durable: true }), { code: "EIO" });
+
+    assert.equal(readFileSync(path, "utf8"), "kept\n");
+    assert.deepEqual(readdirSync(dir), ["file"]);
+  });
+
+  test("mode is kept whatever the umask", (t) => {
+    const path = join(tempDir(), "file");
+    const umask = process.umask(OWNER_ONLY_UMASK);
+    t.after(() => process.umask(umask));
+
+    replaceFile(path, "shared\n", { mode: GROUP_WRITABLE });
+
+    assert.equal(statSync(path).mode & PERMISSION_BITS, GROUP_WRITABLE);
   });
 
   test("readers never see a torn file", async () => {

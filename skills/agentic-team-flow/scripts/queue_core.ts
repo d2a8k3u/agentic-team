@@ -93,6 +93,10 @@ export function queuePosition(entries: readonly Entry[]): QueuePosition {
   return NOTHING_APPLIED;
 }
 
+export function queueDecision(entries: readonly Entry[]): Entry | null {
+  return entries.findLast((entry) => positionAfter(entry) !== null) ?? null;
+}
+
 function positionAfter(entry: Entry): QueuePosition | null {
   if (entry.kind !== "DEC" || entry.author !== FLOW || fieldTextOf(entry, "By") !== FLOW)
     return null;

@@ -41,6 +41,7 @@ import {
   parseBook,
   parseHandoffs,
   parseMark,
+  problemsAt,
   RUN_STOP_NAME,
   RUN_STOP_NOT_KEPT,
   type Rules,
@@ -54,6 +55,13 @@ import {
   UsageError,
   VALID,
 } from "./book_core.ts";
+import {
+  BookUnreadable,
+  bookFrom,
+  type LoadedBook,
+  loadBook,
+  type ShownLine,
+} from "./book_files.ts";
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { deferredGateLines } from "./deferred_shell.ts";
@@ -183,7 +191,7 @@ export function main(argv: readonly string[], io: CliIo): number {
   try {
     const command = parseCommand(argv);
     return withBookLock(command.book, () =>
-      command.name === "add" ? addToBook(command, io) : run(command, readUtf8(command.book), io),
+      command.name === "add" ? addToBook(command, io) : run(command, loadBook(command.book), io),
     );
   } catch (error) {
     const refusal = refusalLine(error);
@@ -204,7 +212,8 @@ function isRefusal(error: unknown): error is Error {
     error instanceof BookNotFound ||
     error instanceof BookLockTimeout ||
     error instanceof BookLockUnavailable ||
-    error instanceof BookSwapped
+    error instanceof BookSwapped ||
+    error instanceof BookUnreadable
   );
 }
 
@@ -299,7 +308,7 @@ function isKind(value: string): value is Kind {
   return KINDS.some((kind) => kind === value);
 }
 
-function run(command: ReadingCommand, text: string, io: CliIo): number {
+function run(command: ReadingCommand, { text, shownLine }: LoadedBook, io: CliIo): number {
   if (command.name === "ids") {
     io.out(nextIds(parseBook(text).entries));
     return EXIT_OK;
@@ -325,7 +334,7 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
     return EXIT_INVALID_BOOK;
   }
   const rules = loadRules();
-  const problems = checkBook(text, rules.roles, rules.matrix, since);
+  const problems = problemsAt(checkBook(text, rules.roles, rules.matrix, since), shownLine);
   if (command.name === "check")
     problems.push(...packetsProblems(dirname(command.book), rules.roles));
   if (problems.length > 0) {
@@ -471,14 +480,26 @@ export function withBookFile<Result>(
   }
 }
 
+export type BookWork<Result> = (
+  text: string,
+  shownLine: ShownLine,
+) => { readonly addition: string; readonly result: Result };
+
+export function withBook<Result>(book: string, work: BookWork<Result>): Result {
+  return withBookFile(book, (live) => {
+    const { text, shownLine } = bookFrom(book, live);
+    return work(text, shownLine);
+  });
+}
+
 export function appendWithStatus<Result>(
   book: string,
   now: Date,
   warn: (line: string) => void,
-  work: (text: string) => { readonly addition: string; readonly result: Result },
+  work: BookWork<Result>,
 ): Result {
-  const { result, written } = withBookFile(book, (text) => {
-    const { addition, result } = work(text);
+  const { result, written } = withBook(book, (text, shownLine) => {
+    const { addition, result } = work(text, shownLine);
     return { addition, result: { result, written: addition === "" ? null : text + addition } };
   });
   if (written !== null) refreshStatusOrWarn(book, written, now, warn);
@@ -510,8 +531,8 @@ function writeWhole(descriptor: number, text: string): void {
 
 function addToBook(command: AddCommand, io: CliIo): number {
   const now = io.now();
-  const { exit, lines } = appendWithStatus(command.book, now, io.err, (text) =>
-    checkedEntry(command, text, stampOf(now)),
+  const { exit, lines } = appendWithStatus(command.book, now, io.err, (text, shownLine) =>
+    checkedEntry(command, text, stampOf(now), shownLine),
   );
   printLines(io, lines);
   return exit;
@@ -521,6 +542,7 @@ function checkedEntry(
   command: AddCommand,
   text: string,
   stamp: string,
+  shownLine: ShownLine,
 ): { readonly addition: string; readonly result: Printed } {
   const stopLines = standingStopLines(command.book, text);
   if (stopLines.length > 0) return refusedAddition(stopLines);
@@ -530,7 +552,7 @@ function checkedEntry(
   const reserved = reservedAuthorProblems(parseBook(entry).entries);
   if (reserved.length > 0) return refusedAddition(reserved);
   const { addition, problems } = checkedAddition(text, entry, loadRules());
-  if (problems.length > 0) return refusedAddition(problems);
+  if (problems.length > 0) return refusedAddition(problemsAt(problems, shownLine));
   return { addition, result: { exit: EXIT_OK, lines: [`${command.kind}-${number}`] } };
 }
 

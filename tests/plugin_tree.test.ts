@@ -15,6 +15,7 @@ import {
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import type { QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
 import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
+import { partName } from "../skills/agentic-team-flow/scripts/sealed_core.ts";
 import { done, nextText, runDriver, STAGE, stageArgs } from "./driver_support.ts";
 import { runNode, tempDir } from "./support.ts";
 
@@ -29,6 +30,7 @@ const DOCUMENTS_MD = join(FLOW_SKILL, "references", "documents.md");
 const BOOK_SCRIPT = join(FLOW_SKILL, "scripts", "book.ts");
 const DRIVER = join(REPO_ROOT, "workflows", "team-flow.js");
 const AGENTS = join(REPO_ROOT, "agents");
+const BOOK_FILES_GLOB = "book*.md";
 const PLUGIN_MANIFEST = join(REPO_ROOT, ".claude-plugin", "plugin.json");
 const SKILL_MD_MAX_BYTES = 12_252;
 const CI_WORKFLOW = join(REPO_ROOT, ".github", "workflows", "ci.yml");
@@ -646,6 +648,20 @@ test("protocol names every result shape the scripts judge", () => {
 
   assert.equal(bullets.length, 1);
   assert.deepEqual(missingFrom(bullets[0] ?? "", shapes), []);
+});
+
+test("agents look an entry up in the live and the sealed book files", () => {
+  const lookups = [sectionOf(PROTOCOL_MD, "Start"), read(join(AGENTS, "flow-reader.md"))];
+  const globbed = new RegExp(`^${BOOK_FILES_GLOB.replace(".", "\\.").replace("*", ".*")}$`, "u");
+
+  assert.deepEqual(
+    lookups.filter((text) => !text.includes(BOOK_FILES_GLOB)).map((text) => text.slice(0, 40)),
+    [],
+  );
+  assert.deepEqual(
+    ["book.md", partName(1), partName(12)].filter((name) => !globbed.test(name)),
+    [],
+  );
 });
 
 test("no runtime script writes a settings file", () => {

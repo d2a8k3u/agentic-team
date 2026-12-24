@@ -7,7 +7,7 @@ Every agent. Read once, fully, before work.
 0. First `node {skill}/scripts/book.ts check {book} --since {mark} --start` (`{mark}` from prompt; none → no `--since`). Line `hold · …` → change nothing, return it. Else not `ok` → change nothing, stop. Prompt says `Fix book` → `check {book} --start` first (only `hold · …` stops you), plain `check {book}` after the fix.
 1. Prompt gives: role, work item (`WO-n` or `Answer Q-n`), book path, project root, branch. `{skill}` = protocol.md path in your prompt minus `/references/protocol.md`; `{plugin}` = `{skill}` minus `/skills/agentic-team-flow`.
 2. Charter: only your section of `roles.md` (`grep -n '^## ' roles.md` → Read offset/limit).
-3. Book: `grep -n -A5 '^## {id} ' {book}` for your item and each id it cites. Never whole book, never all headers.
+3. Book: `grep -n -A5 '^## {id} ' {flow dir}/book*.md` for your item and each id it cites; sealed files (`book-M{k}.md`) are read only. Never whole book, never all headers.
 4. WO `Read:` targets → sections, not files (`grep -n '^#' {doc}` → Read offset/limit). Task packet: read whole = spec; build on its Facts, don't re-derive.
 5. Check input you build on. Missing / contradicts approved doc or DEC → Q, or WO back to sender. Never build on broken input.
 
