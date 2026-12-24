@@ -378,6 +378,73 @@ test("death table", () => {
   }
 });
 
+test("limit death in a fix run follows the death table", () => {
+  const book = bookOf(RUNNABLE);
+  const fixable = [problemBy("engineer")];
+  const unfixable = [problemBy("user")];
+  const passed = "[engineer fix] failed: You've hit your session limit · resets 4am (UTC)";
+  const session = "[engineer fix] failed: You've hit your session limit · resets 5:26am (UTC)";
+  const unknown = "[engineer fix] failed: You've hit your Opus limit";
+  const near = usageOf(used(10, NEAR_RESET), null);
+  const far = usageOf(null, used(10, FAR_RESET));
+  const atReserve = usageOf(used(90, NEAR_RESET), null);
+  const fixRun = { fixRun: true };
+  const cases = [
+    ["known reset", fixable, session, near, fixRun, "launch fix", 1, null, true],
+    ["passed reset", fixable, passed, null, { ...fixRun, deaths: 2 }, "launch fix", 3, null, true],
+    ["third death", fixable, session, near, { ...fixRun, deaths: 2 }, "wait", 3, NEAR_RESET, true],
+    ["first unknown reset", fixable, unknown, null, fixRun, "launch fix", 1, null, true],
+    [
+      "second unknown reset",
+      fixable,
+      unknown,
+      null,
+      { ...fixRun, unknownResets: 1 },
+      "ask",
+      1,
+      null,
+      true,
+    ],
+    [
+      "far reset",
+      fixable,
+      session.replace("session", "weekly"),
+      far,
+      { ...fixRun, deaths: 1 },
+      "wait far",
+      2,
+      FAR_RESET,
+      true,
+    ],
+    ["reserve", fixable, session, atReserve, fixRun, "wait", 1, NEAR_RESET, true],
+    ["run that broke the book", fixable, SESSION_LIMIT, near, {}, "launch fix", 1, null, true],
+    ["no limit text", fixable, "[engineer fix] failed: boom", near, fixRun, "ask", 0, null, true],
+    ["unfixable problems", unfixable, session, near, fixRun, "ask", 0, null, true],
+    ["problems gone", [], session, near, fixRun, "launch fresh", 1, null, false],
+  ] as const;
+
+  for (const [
+    name,
+    problems,
+    failure,
+    usage,
+    counters,
+    verdict,
+    deaths,
+    until,
+    stillFixRun,
+  ] of cases) {
+    const facts = factsOf(book, { problems, usage });
+    const decision = decide(facts, ran("error", failure), launchedOn(book, counters));
+    const { state } = decision;
+    assert.deepEqual(
+      [verdictOf(decision), state.deaths, state.waitUntil, state.fixRun],
+      [verdict, deaths, until, stillFixRun],
+      name,
+    );
+  }
+});
+
 const PASSED_CLOCK = "[engineer WO-1] failed: You've hit your session limit · resets 4am (UTC)";
 const PASSED_WEEKDAY =
   "[engineer WO-1] failed: You've hit your weekly limit · resets Wed 4am (UTC)";
@@ -632,6 +699,7 @@ test("paused table", () => {
       lines: PAUSED_LINES,
       runStop: false,
       paused: true,
+      cause: "user",
       state: { ...state, phase: "asked" },
     };
 
@@ -658,8 +726,48 @@ test("run lines come before paused", () => {
     lines: runLines,
     runStop: true,
     paused: false,
+    cause: "failure",
     state: { ...state, phase: "asked" },
   });
+});
+
+test("ask names its cause", () => {
+  const book = bookOf(RUNNABLE);
+  const accepted = bookOf(
+    workOrder(1, "tech-writer", "user", "Handover", "handover.md §Summary"),
+    decision(1, "approved", 1),
+  );
+  const stalled = launchedOn(book, { stall: STALLED_ON_FIRST });
+  const cases = [
+    ["user lines", bookOf(RUNNABLE, question(1, 1)), {}, NOT_RETURNED, null, "user"],
+    ["second stall", book, {}, ran("idle"), stalled, "stall"],
+    ["run lines", book, { runLines: ["forged"] }, ran("idle"), launchedOn(book), "failure"],
+    ["problems", book, { problems: [problemBy("user")] }, NOT_RETURNED, null, "failure"],
+    [
+      "problems after a fix run",
+      book,
+      { problems: [problemBy("engineer")] },
+      ran("fixed"),
+      launchedOn(book, { fixRun: true }),
+      "failure",
+    ],
+    ["no failure text", book, {}, ran("error"), launchedOn(book), "failure"],
+    ["failure text", book, {}, ran("error", "boom"), launchedOn(book), "failure"],
+    [
+      "second unknown reset",
+      book,
+      {},
+      ran("error", UNPARSED_LIMIT),
+      launchedOn(book, { unknownResets: 1 }),
+      "failure",
+    ],
+    ["state missing", accepted, { statePresent: false }, NOT_RETURNED, null, "failure"],
+  ] as const;
+
+  for (const [name, text, overrides, returned, state, cause] of cases) {
+    const decided = decide(factsOf(text, overrides), returned, state);
+    assert.equal(decided.kind === "ask" ? decided.cause : null, cause, name);
+  }
 });
 
 test("problems added are counted per line text", () => {
@@ -877,6 +985,7 @@ test("tick lines", () => {
     lines,
     runStop: false,
     paused,
+    cause: "user",
     state,
   });
   const many = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);

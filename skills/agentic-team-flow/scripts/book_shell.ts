@@ -65,8 +65,10 @@ import {
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { deferredGateLines } from "./deferred_shell.ts";
+import { metricLines } from "./metrics_core.ts";
 import { isSystemError } from "./paths.ts";
 import { holdLine } from "./queue_shell.ts";
+import { readRestarts } from "./restart_shell.ts";
 import { ROLES_PATH, rosterRoles } from "./roster.ts";
 import { gateKind, nextReport } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
@@ -108,6 +110,7 @@ const COMMAND_SHAPES: ReadonlyMap<string, CommandShape> = new Map([
   ["next", { operands: 1, options: ["mark"], usage: "next BOOK [--mark]" }],
   ["ids", { operands: 1, options: [], usage: "ids BOOK" }],
   ["status", { operands: 1, options: [], usage: "status BOOK" }],
+  ["metrics", { operands: 1, options: [], usage: "metrics BOOK" }],
   ["show", { operands: 2, options: [], usage: "show BOOK ID" }],
   [
     "add",
@@ -157,7 +160,12 @@ type ReadingCommand =
   | { readonly name: "show"; readonly book: string; readonly entryId: string }
   | DirectiveCommand;
 
-type BookCommand = ReadingCommand | AddCommand;
+interface MetricsCommand {
+  readonly name: "metrics";
+  readonly book: string;
+}
+
+type BookCommand = ReadingCommand | AddCommand | MetricsCommand;
 
 interface AddCommand {
   readonly name: "add";
@@ -175,7 +183,7 @@ interface Shown {
 }
 
 interface ShownEntry extends Shown {
-  readonly deferred: readonly string[];
+  readonly handover: readonly string[];
 }
 
 interface Printed {
@@ -190,9 +198,13 @@ export function main(argv: readonly string[], io: CliIo): number {
   }
   try {
     const command = parseCommand(argv);
-    return withBookLock(command.book, () =>
-      command.name === "add" ? addToBook(command, io) : run(command, loadBook(command.book), io),
-    );
+    return withBookLock(command.book, () => {
+      if (command.name === "add") return addToBook(command, io);
+      const loaded = loadBook(command.book);
+      return command.name === "metrics"
+        ? printMetrics(command.book, loaded, io)
+        : run(command, loaded, io);
+    });
   } catch (error) {
     const refusal = refusalLine(error);
     if (refusal === null) throw error;
@@ -239,6 +251,7 @@ function parseCommand(argv: readonly string[]): BookCommand {
       return { name, book, mark: values.mark ?? false };
     case "ids":
     case "status":
+    case "metrics":
       return { name, book };
     case "show":
       return { name, book, entryId: operand(operands, 1) };
@@ -357,6 +370,24 @@ function run(command: ReadingCommand, { text, shownLine }: LoadedBook, io: CliIo
   return EXIT_OK;
 }
 
+function printMetrics(bookPath: string, { text, shownLine }: LoadedBook, io: CliIo): number {
+  const [firstProblem, ...more] = metricsProblems(bookPath, text, shownLine);
+  if (firstProblem !== undefined) {
+    const hidden = more.length === 0 ? "" : ` · +${more.length} more`;
+    io.err(`metrics: ${firstProblem}${hidden}`);
+    return EXIT_USAGE;
+  }
+  printLines(io, metricLines(parseBook(text).entries, readRestarts(dirname(bookPath))));
+  return EXIT_OK;
+}
+
+function metricsProblems(bookPath: string, text: string, shownLine: ShownLine): readonly string[] {
+  const stopLines = linesSinceRunStop(bookPath, text) ?? [];
+  if (stopLines.length > 0) return stopLines;
+  const rules = loadRules();
+  return problemsAt(checkBook(text, rules.roles, rules.matrix, null), shownLine);
+}
+
 function holdOf(bookPath: string, text: string): string | null {
   return holdLine(dirname(bookPath), parseBook(text).entries);
 }
@@ -390,13 +421,15 @@ export function recordRunStop(bookPath: string, mark: Mark): void {
   replaceFile(stopFileOf(bookPath), `${mark.token}${MARK_LINE_END}`);
 }
 
+function linesSinceRunStop(bookPath: string, text: string): string[] | null {
+  const mark = standingStop(stopFileOf(bookPath));
+  return mark === null ? null : runProblems(text, mark);
+}
+
 export function standingStopLines(bookPath: string, text: string): string[] {
-  const stopPath = stopFileOf(bookPath);
-  const mark = standingStop(stopPath);
-  if (mark === null) return [];
-  const lines = runProblems(text, mark);
-  if (lines.length === 0) rmSync(stopPath, { force: true });
-  return lines;
+  const lines = linesSinceRunStop(bookPath, text);
+  if (lines?.length === 0) rmSync(stopFileOf(bookPath), { force: true });
+  return lines ?? [];
 }
 
 function standingStop(stopPath: string): Mark | null {
@@ -582,8 +615,8 @@ function appendDirective(command: DirectiveCommand, bookText: string, io: CliIo)
 }
 
 function show(text: string, entryId: string, flowDir: string, io: CliIo): number {
-  const { shown, problems, deferred } = showEntry(text, entryId, flowDir);
-  printLines(io, [...shown, ...problems, ...deferred]);
+  const { shown, problems, handover } = showEntry(text, entryId, flowDir);
+  printLines(io, [...shown, ...problems, ...handover]);
   return problems.length > 0 ? EXIT_INVALID_BOOK : EXIT_OK;
 }
 
@@ -593,13 +626,17 @@ function showEntry(text: string, entryId: string, flowDir: string): ShownEntry {
   if (entry === undefined) throw new UsageError(`${entryId} not in book`);
   const lines = contentLines(text);
   const shown = entryLines(lines, entries, entry);
-  if (entry.kind !== "WO" || entry.assignee !== USER) return { shown, problems: [], deferred: [] };
+  if (entry.kind !== "WO" || entry.assignee !== USER) return { shown, problems: [], handover: [] };
   const expansion = gateExpansion(lines, entries, entry, flowDir);
   return {
     shown: [...shown, ...expansion.shown],
     problems: expansion.problems,
-    deferred: gateKind(entry) === "handover" ? deferredGateLines(flowDir, entries) : [],
+    handover: gateKind(entry) === "handover" ? handoverLines(flowDir, entries) : [],
   };
+}
+
+function handoverLines(flowDir: string, entries: readonly Entry[]): readonly string[] {
+  return [...metricLines(entries, readRestarts(flowDir)), ...deferredGateLines(flowDir, entries)];
 }
 
 function entryLines(lines: readonly string[], entries: readonly Entry[], entry: Entry): string[] {

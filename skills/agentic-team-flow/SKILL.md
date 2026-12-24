@@ -124,7 +124,7 @@ call without `--since` (tick asks the user).
   alone. `{heredoc}` = the word on the newest `heredoc` line a tick printed;
   none in context → end the command with `</dev/null` instead.
 - A wake line (`agentic-team wake: …`): you hold a result → its call above; a
-  run is live → nothing; else `{t}`.
+  run is live → nothing; else `{t} --woken`.
 
 The Loop replaces the workflow only when the Workflow tool is absent, refused,
 or the call errors before a run starts. A run that started never falls back to

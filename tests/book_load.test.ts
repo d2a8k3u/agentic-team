@@ -262,6 +262,15 @@ test("status with full stores on 1 200 entry book meets p95 budget", (t) => {
   assert.ok(p95Ms(t, ["status", bookPath], line) <= P95_BUDGET_MS);
 });
 
+test("metrics on 1 200 entry book meets p95 budget", (t) => {
+  const lines =
+    "relaunches by hand: unknown (no design gate approved yet)\n" +
+    "critical + moderate gaps: unknown (no audit yet)\n" +
+    "second QA FAILs: unknown (no QA verdict yet)\n";
+
+  assert.ok(p95Ms(t, ["metrics", largeBook()], lines, SEALED_RUNS) <= P95_BUDGET_MS);
+});
+
 test("show handover gate with a full store on 1 200 entry book meets p95 budget", (t) => {
   const bookPath = largeBook();
   appendFileSync(bookPath, `\n${HANDOVER_ENTRIES}\n`);
@@ -472,6 +481,7 @@ const SEALED_ROWS: readonly (readonly [string, (book: string) => readonly string
   ["check", (book) => ["check", book]],
   ["next mark", (book) => ["next", book, "--mark"]],
   ["status", (book) => ["status", book]],
+  ["metrics", (book) => ["metrics", book]],
   ["show of a sealed entry", (book) => ["show", book, SEALED_ENTRY]],
 ];
 

@@ -108,6 +108,14 @@ test("only failure lines count", () => {
   }
 });
 
+test("fix run failure counts", () => {
+  const limit = "You've hit your 5-hour limit · resets 3:45pm";
+  const hit: LimitHit = { window: "five_hour", resetAt: utcSeconds(2026, 12, 23, 8, 45) };
+
+  assert.deepEqual(limitHitOf(`[engineer fix] failed: ${limit}`, NOON_SAIGON, SAIGON), hit);
+  assert.equal(limitHitOf(`[engineer fixes] failed: ${limit}`, NOON_SAIGON, SAIGON), null);
+});
+
 test("several hits keep the latest reset", () => {
   const sessionHit = failure("You've hit your 5-hour limit · resets 3:45pm");
   const weeklyHit = failure("You've hit your weekly limit · resets Dec 16 at 8pm (Asia/Saigon)");

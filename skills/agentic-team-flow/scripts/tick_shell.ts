@@ -24,7 +24,7 @@ import {
   runProblems,
   UsageError,
 } from "./book_core.ts";
-import { type LoadedBook, loadBook, sealBook } from "./book_files.ts";
+import { loadBook, type ShownLine, sealBook } from "./book_files.ts";
 import { withBookLock } from "./book_lock.ts";
 import {
   isParseArgsError,
@@ -54,6 +54,7 @@ import {
   steersOf,
 } from "./queue_core.ts";
 import { readQueue, writeQueue } from "./queue_shell.ts";
+import { recordStep } from "./restart_shell.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
@@ -111,10 +112,11 @@ const OPTIONS = {
   since: { type: "string" },
   returned: { type: "string" },
   "take-over": { type: "string" },
+  woken: { type: "boolean" },
 } as const satisfies ParseArgsOptionsConfig;
 
 const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed", "queue"];
-const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID]`;
+const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID] [--woken]`;
 const SKILL_DIR = dirname(import.meta.dirname);
 const BOOK_NAME = "book.md";
 const MARKER_NAME = "flow-active";
@@ -146,6 +148,7 @@ interface Command {
   readonly dataDir: string | null;
   readonly run: ReturnedRun;
   readonly takeOver: number | null;
+  readonly woken: boolean;
 }
 
 interface FlowSite {
@@ -264,11 +267,16 @@ function parseCommand(argv: readonly string[]): Command {
   const { values, positionals } = parsedArgs(argv);
   const [book, ...surplus] = positionals;
   if (book === undefined || surplus.length > 0) throw new UsageError(USAGE);
+  const { woken = false } = values;
+  if (woken && values.returned !== undefined) {
+    throw new UsageError(`${USAGE}: --woken excludes --returned`);
+  }
   return {
     book,
     dataDir: values.data ?? null,
     run: returnedRun(values.returned, values.since),
     takeOver: takeOverPid(values["take-over"]),
+    woken,
   };
 }
 
@@ -326,13 +334,30 @@ function tick(command: Command, site: FlowSite, io: TickIo, failure: string): re
   const usage = usageRead(command.dataDir, secondsOf(now));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const step = { command, site, host: io, failure, now, usage: usage.record, zone };
-  const { verdict, args, applied } = settled(step, book, header);
+  const asRead = { text: book.text, entries: parseBook(book.text).entries };
+  const stored = storedState(site.statePath);
+  const { verdict, args, applied } = settled(step, stored, asRead, book.shownLine, header);
+  const restartStep = {
+    verdict,
+    priorPhase: stored.kind === "read" ? (stored.value?.phase ?? null) : null,
+    returned: command.run.kind !== "none",
+    woken: command.woken,
+    entries: asRead.entries.length,
+    at: secondsOf(now),
+  };
+  recordStep(dirname(site.book), restartStep, io.err);
   return tickLines(verdict, args, usage.line, heredocWord(), zone, header.slug, applied);
 }
 
-function settled(step: Step, { text, shownLine }: LoadedBook, header: BookHeader): Shown {
+function settled(
+  step: Step,
+  stored: Read<TickState | null>,
+  asRead: ParsedBook,
+  shownLine: ShownLine,
+  header: BookHeader,
+): Shown {
   const { command, site } = step;
-  const stored = storedState(site.statePath);
+  const { text } = asRead;
   if (stored.kind === "refused") {
     return shellAsk(site, askBeforeFacts(step, text) ?? [stored.line], []);
   }
@@ -343,7 +368,6 @@ function settled(step: Step, { text, shownLine }: LoadedBook, header: BookHeader
   if (unsettled !== null) return shellAsk(site, unsettled, []);
   const rules = loadRules();
   const runLines = runLinesOf(command.run, text);
-  const asRead = { text, entries: parseBook(text).entries };
   const queue: QueueStep =
     runLines.length > 0
       ? { kind: "taken", book: judgedBook(asRead, rules), applied: [] }
@@ -518,7 +542,8 @@ function askBeforeFacts(step: Step, text: string): readonly string[] | null {
 
 function shellAsk(site: FlowSite, lines: readonly string[], applied: readonly string[]): Shown {
   rmSync(site.markerPath, { force: true });
-  return { verdict: { kind: "ask", lines, runStop: false, paused: false }, args: null, applied };
+  const verdict = { kind: "ask", lines, runStop: false, paused: false, cause: "failure" } as const;
+  return { verdict, args: null, applied };
 }
 
 function changedAsk(step: Step, text: string, applied: readonly string[]): Shown {

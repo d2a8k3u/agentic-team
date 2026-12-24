@@ -45,11 +45,14 @@ import {
   verdictsOf,
   worktreeName,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import { sealBook } from "../skills/agentic-team-flow/scripts/book_files.ts";
 import { main, withBookFile } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import { recordKey } from "../skills/agentic-team-flow/scripts/deferred_core.ts";
 import { recordDeferred } from "../skills/agentic-team-flow/scripts/deferred_shell.ts";
 import { QUEUE_NAME, type QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
 import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
+import type { RestartLog } from "../skills/agentic-team-flow/scripts/restart_core.ts";
+import { writeRestarts } from "../skills/agentic-team-flow/scripts/restart_shell.ts";
 import { memoryIo, tempDir } from "./support.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1833,6 +1836,11 @@ const HANDOVER_GATE_1 =
   "- Do: approve → none · amend → tech-writer\n" +
   "- Done when: handover accepted or amended";
 
+const UNKNOWN_METRICS =
+  "relaunches by hand: unknown (no design gate approved yet)\n" +
+  "critical + moderate gaps: unknown (no audit yet)\n" +
+  "second QA FAILs: unknown (no QA verdict yet)\n";
+
 const PLANNING_ROUTE = "WO-4 → architect · Plan export\n";
 
 describe("CommandLineTest", () => {
@@ -2013,7 +2021,7 @@ describe("CommandLineTest", () => {
     const flowDir = dirname(bookPath);
     writeFileSync(join(flowDir, "handover.md"), "# Handover\n\n## Summary\n\nDocs done\n");
     writeFileSync(bookPath, book(HANDOVER_GATE_1));
-    const gate = `${HANDOVER_GATE_1}\nhandover.md:\nDocs done\n`;
+    const gate = `${HANDOVER_GATE_1}\nhandover.md:\nDocs done\n${UNKNOWN_METRICS}`;
 
     assert.deepEqual(runCli("show", bookPath, "WO-1"), [0, `${gate}deferred: none\n`, ""]);
 
@@ -2043,7 +2051,7 @@ describe("CommandLineTest", () => {
 
     assert.deepEqual(runCli("show", bookPath, "WO-1"), [
       1,
-      `${HANDOVER_GATE_1}\nhandover.md: missing\ndeferred: none\n`,
+      `${HANDOVER_GATE_1}\nhandover.md: missing\n${UNKNOWN_METRICS}deferred: none\n`,
       "",
     ]);
   });
@@ -3384,6 +3392,151 @@ describe("exit codes", () => {
     for (const [name, args, status] of cases) {
       assert.equal(spawnedBook(...args)[0], status, name);
     }
+  });
+});
+
+function measuredWorkOrder(number: number, parties: string, read: string): string {
+  return (
+    `## WO-${number} · 2026-10-01 10:00 · ${parties} · Step ${number}\n` +
+    `- Read: ${read}\n` +
+    "- Do: step\n" +
+    "- Done when: step done"
+  );
+}
+
+function measuredDone(number: number, author: string, closes: number, result: string): string {
+  return (
+    `## DONE-${number} · 2026-10-01 10:00 · ${author} · Step ${closes} done\n` +
+    `- Closes: WO-${closes}\n` +
+    `- Result: ${result}\n` +
+    "- Evidence: abc1234 · 1/1\n" +
+    "- Next: none"
+  );
+}
+
+const MEASURED_ENTRIES = [
+  measuredWorkOrder(1, "dispatcher → architect", "brief.md"),
+  measuredDone(1, "architect", 1, "design"),
+  measuredWorkOrder(2, "planner → user", "plan-M1.md"),
+  "## DEC-1 · 2026-10-01 10:00 · dispatcher · Plan approved\n" +
+    "- Decision: approved\n" +
+    "- Why: gate read\n" +
+    "- By: user\n" +
+    "- Answers: WO-2",
+  measuredWorkOrder(3, "flow → qa-verifier", "packets/task-1.md"),
+  measuredDone(2, "qa-verifier", 3, "Task 1 FAIL"),
+  measuredWorkOrder(4, "flow → qa-verifier", "packets/task-1.md"),
+  measuredDone(3, "qa-verifier", 4, "Task 1 FAIL · AC-2 red"),
+  measuredWorkOrder(5, "flow → compliance-auditor", "prd-M1.md"),
+  measuredDone(4, "compliance-auditor", 5, "critical G1 · moderate G2,G3 · minor 1"),
+  measuredWorkOrder(6, "git-manager → compliance-auditor", "compliance-audit-M1.md"),
+  measuredDone(5, "compliance-auditor", 6, "critical none · moderate G2 · minor 1"),
+];
+const MEASURED_LINES = "relaunches by hand: 2\ncritical + moderate gaps: 3\nsecond QA FAILs: 1\n";
+const MEASURED_RESTARTS: RestartLog = {
+  firstEntry: 1,
+  pending: "failure",
+  restarts: [
+    { cause: "stall", at: 1_790_000_000, entries: 3 },
+    { cause: "stop", at: 1_790_000_100, entries: 4 },
+    { cause: "wait", at: 1_790_000_200, entries: 9 },
+  ],
+};
+
+function measuredBook(...added: readonly string[]): string {
+  const bookPath = newBookPath();
+  writeFileSync(bookPath, book(...MEASURED_ENTRIES, ...added));
+  writeRestarts(dirname(bookPath), MEASURED_RESTARTS);
+  return bookPath;
+}
+
+function folderBytes(folder: string): readonly (readonly [string, string])[] {
+  return readdirSync(folder)
+    .sort()
+    .map((name) => [name, readFileSync(join(folder, name), "hex")]);
+}
+
+describe("metrics", () => {
+  test("metrics reads only", () => {
+    const bookPath = measuredBook();
+    const flowDir = dirname(bookPath);
+    const passedStop = markLine(runCli("next", bookPath, "--mark")[1]);
+    writeFileSync(join(flowDir, "run-stop"), `${passedStop}\n`);
+    const before = folderBytes(flowDir);
+
+    assert.deepEqual(runCli("metrics", bookPath), [0, MEASURED_LINES, ""]);
+    assert.deepEqual(folderBytes(flowDir), before);
+  });
+
+  test("restart records that cannot be read are named", () => {
+    const bookPath = measuredBook();
+    const records = join(dirname(bookPath), "restarts.json");
+    const firstLine = () => runCli("metrics", bookPath)[1].split("\n", 1)[0];
+
+    writeFileSync(records, "{");
+    const corrupt = firstLine();
+    rmSync(records);
+    const absent = firstLine();
+    symlinkSync(bookPath, records);
+    const linked = firstLine();
+
+    assert.deepEqual(
+      [corrupt, absent, linked],
+      [
+        "relaunches by hand: unknown (restart records unreadable (corrupt))",
+        "relaunches by hand: unknown (no restart records)",
+        "relaunches by hand: unknown (restart records unreadable (ELOOP))",
+      ],
+    );
+  });
+
+  test("metrics refuses a bad book and a standing run stop", () => {
+    const bookPath = newBookPath();
+    writeFileSync(
+      bookPath,
+      book(WO_1, DONE_1.replace("- Evidence: research.md §Facts 12 items\n", "")),
+    );
+    const stopped = runStopFlow();
+    forgeGateApproval(stopped);
+    checkAsMain(stopped);
+
+    assert.deepEqual(runCli("metrics", bookPath), [
+      2,
+      "",
+      "metrics: line 9: DONE-1 (researcher) missing field 'Evidence'\n",
+    ]);
+    assert.deepEqual(runCli("metrics", stopped.bookPath), [
+      2,
+      "",
+      "metrics: DEC-1: dispatcher entry written during an agent run · +1 more\n",
+    ]);
+  });
+
+  test("handover gate shows the numbers", () => {
+    const gate = measuredWorkOrder(7, "tech-writer → user", "handover.md");
+    const bookPath = measuredBook(gate);
+    writeFileSync(join(dirname(bookPath), "handover.md"), "# Handover\n\n## Summary\n\nDocs\n");
+
+    assert.deepEqual(runCli("show", bookPath, "WO-7"), [
+      0,
+      `${gate}\nhandover.md:\nDocs\n${MEASURED_LINES}deferred: none\n`,
+      "",
+    ]);
+  });
+
+  test("sealing changes no number", () => {
+    const bookPath = measuredBook(
+      measuredWorkOrder(7, "git-manager → compliance-auditor", "compliance-audit-M1.md"),
+      measuredDone(6, "compliance-auditor", 7, "critical none · moderate none · minor 1"),
+      measuredWorkOrder(8, "compliance-auditor → architect", "roadmap.md"),
+    );
+    const unsealed = runCli("metrics", bookPath);
+
+    sealBook(bookPath, (warning) => assert.fail(warning));
+
+    assert.ok(existsSync(join(dirname(bookPath), "book-M1.md")));
+    assert.deepEqual(unsealed, [0, MEASURED_LINES, ""]);
+    assert.deepEqual(runCli("metrics", bookPath), unsealed);
   });
 });
 

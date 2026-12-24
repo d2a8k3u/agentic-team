@@ -490,6 +490,12 @@ test("skill md passes the launch mark to tick", () => {
   assert.deepEqual(`${run} ${loop}`.match(UNMARKED_RETURN), null);
 });
 
+test("skill md marks the wake tick", () => {
+  const wake = bulletNaming(skillSection("Run"), "A wake line");
+
+  assert.ok(wake.includes("a run is live → nothing; else `{t} --woken`."), wake);
+});
+
 test("skill md keeps loop verification", () => {
   const loop = unwrapped(read(LOOP_MD));
 

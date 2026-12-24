@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   chmodSync,
   existsSync,
   lstatSync,
@@ -13,9 +13,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { promisify } from "node:util";
 import { processExists } from "../skills/agentic-team-flow/scripts/tick_shell.ts";
 import { gitRepo, runNode, tempDir } from "./support.ts";
@@ -719,7 +720,8 @@ function heldLines(pid: number, sighting: string = HOLDER_SEEN): readonly string
 }
 
 function flowFiles(flow: Flow): readonly unknown[] {
-  const paths = [flow.state, flow.marker, flow.book, flow.runStop, queueOf(flow), briefOf(flow)];
+  const stateFiles = [flow.state, flow.marker, flow.runStop, restartsOf(flow)];
+  const paths = [...stateFiles, flow.book, queueOf(flow), briefOf(flow)];
   return paths.map((path) =>
     existsSync(path) ? [fileIdentity(path), readFileSync(path, "hex")] : null,
   );
@@ -795,6 +797,147 @@ test("second session asks and writes nothing", () => {
     assert.deepEqual(shown(verdict), heldLines(SESSION_A), name);
     assert.deepEqual(flowFiles(flow), filesBefore, name);
   }
+});
+
+function restartsOf(flow: Flow): string {
+  return join(flow.dir, "restarts.json");
+}
+
+function recordedCauses(flow: Flow): readonly string[] {
+  const { restarts } = JSON.parse(readFileSync(restartsOf(flow), "utf8"));
+  return restarts.map(({ cause }: { readonly cause: string }) => cause);
+}
+
+test("restart records survive", () => {
+  const flow = stalledFlow();
+  const launched = tick(flow);
+  const started = readFileSync(restartsOf(flow), "utf8");
+  tick(flow, { since: markOf(launched), returned: "idle" });
+  const asked = readFileSync(restartsOf(flow), "utf8");
+
+  const answered = tick(flow);
+  const recorded = readFileSync(restartsOf(flow), "utf8");
+  rmSync(flow.state);
+  const restarted = tick(flow);
+
+  const restart = { cause: "stall", at: NOW_SECONDS, entries: 8 };
+  assert.equal(started, '{"version":1,"firstEntry":7,"pending":null,"restarts":[]}\n');
+  assert.equal(asked, '{"version":1,"firstEntry":7,"pending":"stall","restarts":[]}\n');
+  assert.deepEqual(
+    [shown(answered)[0], shown(restarted)[0], JSON.parse(recorded)],
+    ["relaunch", "relaunch", { version: 1, firstEntry: 7, pending: null, restarts: [restart] }],
+  );
+  assert.equal(readFileSync(restartsOf(flow), "utf8"), recorded);
+});
+
+test("tick records the relaunches a user message caused", () => {
+  const launchedFlow = () => launchedBy(SESSION_A, newFlow(step(1))).flow;
+  const own = { sessionPid: SESSION_A };
+  const rows: readonly (readonly [
+    string,
+    () => Flow,
+    readonly Partial<Call>[],
+    readonly string[],
+  ])[] = [
+    ["session over a lost run", launchedFlow, [own], ["lost-run"]],
+    [
+      "take-over of a lost run",
+      launchedFlow,
+      [{ sessionPid: SESSION_B, takeOver: SESSION_A }],
+      ["lost-run"],
+    ],
+    [
+      "passed wait without a wake",
+      () => waitingOn(SESSION_A),
+      [{ ...own, now: AFTER_RESET }],
+      ["wait"],
+    ],
+    [
+      "wake after the wait",
+      () => waitingOn(SESSION_A),
+      [{ ...own, now: AFTER_RESET, woken: true }],
+      [],
+    ],
+    [
+      "ask before the state is read",
+      launchedFlow,
+      [{ ...own, returned: "idle" }, own],
+      ["failure"],
+    ],
+  ];
+
+  for (const [name, prepared, calls, causes] of rows) {
+    const flow = prepared();
+
+    const verdicts = calls.map((call) => tick(flow, call));
+
+    assert.equal(shown(verdicts.at(-1)!)[0], "relaunch", name);
+    assert.deepEqual(recordedCauses(flow), causes, name);
+  }
+});
+
+test("unreadable restart records are left alone", () => {
+  const rows: readonly (readonly [string, (path: string) => void, string])[] = [
+    ["corrupt", (path) => writeFileSync(path, "{"), "corrupt"],
+    ["link", (path) => symlinkSync(join(dirname(path), "book.md"), path), "ELOOP"],
+  ];
+
+  for (const [name, plant, code] of rows) {
+    const flow = newFlow(step(1));
+    plant(restartsOf(flow));
+    const planted = fileIdentity(restartsOf(flow));
+
+    const { exit, lines, errLines } = tick(flow);
+
+    const warning = `restart records not kept: ${restartsOf(flow)} (${code})`;
+    assert.deepEqual([exit, lines[0], errLines], [0, "relaunch", [warning]], name);
+    assert.deepEqual(fileIdentity(restartsOf(flow)), planted, name);
+  }
+});
+
+test("failed record write keeps the verdict", (t) => {
+  const flow = newFlow(step(1));
+  const { renameSync } = fs;
+  t.after(() => {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (to === restartsOf(flow)) {
+      throw Object.assign(new Error("ENOSPC: rename"), { code: "ENOSPC", syscall: "rename" });
+    }
+    renameSync(from, to);
+  });
+  syncBuiltinESMExports();
+
+  const { exit, lines, errLines } = tick(flow);
+
+  const warning = `restart records not kept: ${restartsOf(flow)} (ENOSPC)`;
+  assert.deepEqual([exit, lines[0], errLines], [0, "relaunch", [warning]]);
+  assert.equal(storedState(flow).phase, "launched");
+});
+
+test("held flow starts no restart records", () => {
+  const { flow } = launchedBy(SESSION_A);
+  rmSync(restartsOf(flow));
+
+  const held = tick(flow, { sessionPid: SESSION_B, processExists: ALL_LIVE });
+
+  assert.deepEqual(shown(held), heldLines(SESSION_A));
+  assert.equal(existsSync(restartsOf(flow)), false);
+});
+
+test("woken with returned is refused", () => {
+  const flow = newFlow(step(1));
+  const since = markOf(tick(flow));
+  const filesBefore = flowFiles(flow);
+
+  const refused = tick(flow, { since, returned: "idle", woken: true });
+
+  assert.equal(refused.exit, 2);
+  assert.equal(refused.errLines.length, 1);
+  assert.match(refused.errLines[0] ?? "", /: --woken excludes --returned$/u);
+  assert.deepEqual(flowFiles(flow), filesBefore);
 });
 
 test("steering is applied before the relaunch", () => {

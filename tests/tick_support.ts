@@ -36,6 +36,7 @@ export interface Call {
   readonly sessionPid?: number;
   readonly sessionId?: string;
   readonly takeOver?: number;
+  readonly woken?: boolean;
   readonly tickPid?: number;
   readonly processExists?: (pid: number) => boolean;
 }
@@ -108,6 +109,7 @@ export function runTick(flow: Flow, call: Call): Verdict {
     ...option("--since", call.since),
     ...option("--returned", call.returned),
     ...option("--take-over", call.takeOver?.toString()),
+    ...(call.woken === true ? ["--woken"] : []),
   ];
   const input = (): string => {
     if (call.input === undefined) throw new Error("stdin read without a failure text");

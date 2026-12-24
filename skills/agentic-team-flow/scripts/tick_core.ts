@@ -144,10 +144,14 @@ export interface TickFacts {
   readonly pausedAt: string | null;
 }
 
+type LaunchMode = "fresh" | "fix";
+
+type AskCause = "user" | "stall" | "failure";
+
 export type Decision =
   | {
       readonly kind: "launch";
-      readonly mode: "fresh" | "fix";
+      readonly mode: LaunchMode;
       readonly diagnostic: string | null;
       readonly state: TickState;
     }
@@ -162,6 +166,7 @@ export type Decision =
       readonly lines: readonly string[];
       readonly runStop: boolean;
       readonly paused: boolean;
+      readonly cause: AskCause;
       readonly state: TickState;
     }
   | { readonly kind: "done"; readonly lines: readonly string[]; readonly state: TickState };
@@ -253,7 +258,7 @@ function wait(state: TickState, until: number, nowSeconds: number): Decision {
 function launch(
   facts: TickFacts,
   state: TickState,
-  mode: "fresh" | "fix",
+  mode: LaunchMode,
   diagnostic: string | null,
 ): Decision {
   const reserveReset = reserveWait(facts.usage, facts.nowSeconds);
@@ -266,13 +271,20 @@ function launch(
   };
 }
 
-function ask(state: TickState, lines: readonly string[], runStop: boolean): Decision {
-  return { kind: "ask", lines, runStop, paused: false, state: { ...state, phase: "asked" } };
+function ask(state: TickState, lines: readonly string[], cause: AskCause): Decision {
+  const asked = { ...state, phase: "asked" } as const;
+  return { kind: "ask", lines, runStop: false, paused: false, cause, state: asked };
+}
+
+function runStopAsk(state: TickState, lines: readonly string[]): Decision {
+  const asked = { ...state, phase: "asked" } as const;
+  return { kind: "ask", lines, runStop: true, paused: false, cause: "failure", state: asked };
 }
 
 function pausedAsk(state: TickState, pausedAt: string, slug: string): Decision {
   const lines = [`flow paused since ${pausedAt}`, `say "resume team flow ${slug}" to continue`];
-  return { kind: "ask", lines, runStop: false, paused: true, state: { ...state, phase: "asked" } };
+  const asked = { ...state, phase: "asked" } as const;
+  return { kind: "ask", lines, runStop: false, paused: true, cause: "user", state: asked };
 }
 
 function diagnosticIds(entries: readonly Entry[]): ReadonlySet<string> {
@@ -379,7 +391,7 @@ function stallDecision(
   const resolved = resolvers(facts.entries);
   const snapshot = snapshotOf(facts, resolved, diagnostics);
   if (state.stall !== null && sameSnapshot(state.stall, snapshot)) {
-    return ask(state, [`stalled flow: ${stallLists(snapshot, IDS_SHOWN_PER_LIST)}`], false);
+    return ask(state, [`stalled flow: ${stallLists(snapshot, IDS_SHOWN_PER_LIST)}`], "stall");
   }
   const diagnosticOpen = [...diagnostics].some((id) => !resolved.has(id));
   const diagnostic = diagnosticOpen ? null : diagnosticText(snapshot);
@@ -421,7 +433,7 @@ function idleDecision(
   const accepting = acceptedHandover(facts.entries);
   const unfinished = unfinishedWorkIds(facts.entries, resolvers(facts.entries));
   if (accepting !== null && unfinished.size === 0 && facts.unverified.length === 0) {
-    if (!facts.statePresent) return ask(state, [STATE_MISSING], false);
+    if (!facts.statePresent) return ask(state, [STATE_MISSING], "failure");
     return { kind: "done", lines: [accepting.id], state: { ...state, phase: "done" } };
   }
   return stallDecision(facts, state, diagnostics);
@@ -432,7 +444,7 @@ function bookDecision(facts: TickFacts, returnedRun: boolean, state: TickState):
   const next = nextLines(facts.next);
   if (next.length === 1 && next[0] === IDLE) return idleDecision(facts, state, diagnostics);
   const lines = next.filter((line) => !diagnostics.has(lineId(line)));
-  if (lines.length > 0 && lines.every(isUserLine)) return ask(state, lines, false);
+  if (lines.length > 0 && lines.every(isUserLine)) return ask(state, lines, "user");
   if (returnedRun && !progressed(facts, state, diagnostics)) {
     return stallDecision(facts, state, diagnostics);
   }
@@ -539,7 +551,7 @@ function isEpoch(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function isCount(value: unknown): value is number {
+export function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -721,9 +733,23 @@ function finishedFixRun(state: TickState, returned: Returned): boolean {
 }
 
 function problemsDecision(facts: TickFacts, returned: Returned, state: TickState): Decision {
-  if (finishedFixRun(state, returned)) return ask(state, facts.problems, false);
-  if (fixLines(facts.problems, facts.roles) === null) return ask(state, facts.problems, false);
-  return launch(facts, { ...state, fixRun: true }, "fix", null);
+  const fixable = fixLines(facts.problems, facts.roles) !== null;
+  const fixing = { ...state, fixRun: true };
+  const failure = failureOf(returned);
+  const hit = failure === null ? null : failureLimit(facts, failure, state);
+  if (fixable && failure !== null && hit !== null) {
+    return deathDecision(facts, failure, hit, fixing, "fix");
+  }
+  if (!fixable || finishedFixRun(state, returned)) return ask(state, facts.problems, "failure");
+  return launch(facts, fixing, "fix", null);
+}
+
+function failureOf(returned: Returned): string | null {
+  return returned.kind === "run" && returned.stop === "error" ? returned.failure : null;
+}
+
+function failureLimit(facts: TickFacts, failure: string, state: TickState): LimitHit | null {
+  return limitHitOf(failure, earliestDeathSeconds(state, facts.nowSeconds), facts.zone);
 }
 
 function failureLines(failure: string): readonly string[] {
@@ -754,28 +780,29 @@ function deathDecision(
   failure: string,
   hit: LimitHit,
   state: TickState,
+  mode: LaunchMode,
 ): Decision {
   const died = { ...state, deaths: state.deaths + 1 };
-  if (resetPassed(hit, facts.nowSeconds)) return launch(facts, died, "fresh", null);
+  if (resetPassed(hit, facts.nowSeconds)) return launch(facts, died, mode, null);
   const reset = limitReset(hit, facts.usage, facts.nowSeconds);
   if (reset === null) {
     const unknown = { ...died, unknownResets: died.unknownResets + 1 };
-    if (unknown.unknownResets === 1) return launch(facts, unknown, "fresh", null);
-    return ask(unknown, failureLines(failure), false);
+    if (unknown.unknownResets === 1) return launch(facts, unknown, mode, null);
+    return ask(unknown, failureLines(failure), "failure");
   }
   const far = reset - facts.nowSeconds > FAR_RESET_SECONDS;
   const exhausted = died.deaths > DEATHS_RELAUNCHED_PER_STAGE;
   if (exhausted || (far && died.deaths >= DEATHS_RELAUNCHED_PER_STAGE)) {
     return wait(died, reset, facts.nowSeconds);
   }
-  return launch(facts, died, "fresh", null);
+  return launch(facts, died, mode, null);
 }
 
 function failureDecision(facts: TickFacts, failure: string, state: TickState): Decision {
-  if (failure.trim() === "") return ask(state, [FAILURE_NOT_PASSED], false);
-  const hit = limitHitOf(failure, earliestDeathSeconds(state, facts.nowSeconds), facts.zone);
-  if (hit === null) return ask(state, failureLines(failure), false);
-  return deathDecision(facts, failure, hit, state);
+  if (failure.trim() === "") return ask(state, [FAILURE_NOT_PASSED], "failure");
+  const hit = failureLimit(facts, failure, state);
+  if (hit === null) return ask(state, failureLines(failure), "failure");
+  return deathDecision(facts, failure, hit, state, "fresh");
 }
 
 function startState(state: TickState | null, stage: string, returned: Returned): TickState {
@@ -789,16 +816,15 @@ export function decide(facts: TickFacts, returned: Returned, state: TickState | 
   const start = startState(state, facts.stage, returned);
   const returnedRun = returned.kind === "run";
   if (returnedRun && facts.runLines.length > 0) {
-    return ask(start, facts.runLines, true);
+    return runStopAsk(start, facts.runLines);
   }
   if (facts.pausedAt !== null) {
     return pausedAsk(state ?? freshState(facts.stage), facts.pausedAt, facts.slug);
   }
   if (facts.problems.length > 0) return problemsDecision(facts, returned, start);
   const settled = { ...start, fixRun: false };
-  if (returned.kind === "run" && returned.stop === "error") {
-    return failureDecision(facts, returned.failure, settled);
-  }
+  const failure = failureOf(returned);
+  if (failure !== null) return failureDecision(facts, failure, settled);
   if (settled.waitUntil !== null && facts.nowSeconds < settled.waitUntil) {
     return wait(settled, settled.waitUntil, facts.nowSeconds);
   }

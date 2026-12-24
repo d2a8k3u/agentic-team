@@ -34,7 +34,7 @@ interface ResetWhen {
   readonly clock: ClockTime;
 }
 
-export const FAILURE_LINE = /^\[[a-z-]+ (?:WO|Q)-\d+(?:, (?:WO|Q)-\d+)*\] failed: /u;
+export const FAILURE_LINE = /^\[[a-z-]+ (?:fix|(?:WO|Q)-\d+(?:, (?:WO|Q)-\d+)*)\] failed: /u;
 const LIMIT_TEXT = /^You['’]ve hit your (.+?) limit(?: · resets (.+?))?\s*$/u;
 const ZONED_WHEN = /^(.+?)(?: \(([^()\s]+)\))?$/u;
 const WHEN =
