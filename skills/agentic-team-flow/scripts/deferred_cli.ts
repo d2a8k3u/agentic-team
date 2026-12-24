@@ -34,6 +34,7 @@ import {
   runBlock,
   type StoredRecord,
   WORK_ORDER_PATTERN,
+  withBookClaims,
 } from "./deferred_core.ts";
 import {
   claimRecord,
@@ -220,7 +221,7 @@ function isClaimed(stored: readonly StoredRecord[], gate: string, key: string): 
 
 function outcomeRecorded(site: GateSite, key: string, outcome: Outcome): BookStep {
   const gate = site.gate.id;
-  if (!isClaimed(storedRecords(site.flowDir), gate, key)) {
+  if (!isClaimed(withBookClaims(storedRecords(site.flowDir), site.entries), gate, key)) {
     throw new UsageError(`${key} has no claim at gate ${gate}`);
   }
   if (hasOutcome(site.entries, gate, key)) {

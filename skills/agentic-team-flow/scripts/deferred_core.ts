@@ -21,6 +21,11 @@ export type StoredRecord =
 
 type ListedRecord = Exclude<StoredRecord, { readonly kind: "foreign" }>;
 
+interface Claim {
+  readonly gate: string;
+  readonly key: string;
+}
+
 export type Outcome =
   | { readonly kind: "exit"; readonly status: number }
   | { readonly kind: "not-run" }
@@ -36,6 +41,7 @@ export class RecordRefused extends Error {
 const RECORDERS_RACING_PAST_CAP = 4;
 export const RECORD_CAP = 100;
 export const PENDING_READ_CAP = RECORD_CAP + RECORDERS_RACING_PAST_CAP;
+export const CLAIMED_READ_CAP = PENDING_READ_CAP;
 export const CORRUPT_CODE = "corrupt";
 export const APPROVAL_TITLE = "Deferred commands";
 export const CLAIM_TITLE = "Deferred command claim";
@@ -240,6 +246,21 @@ export function withoutSettled(
   );
 }
 
+export function withBookClaims(
+  records: readonly StoredRecord[],
+  entries: readonly Entry[],
+): readonly StoredRecord[] {
+  const stored = new Set(
+    records.flatMap((record) =>
+      record.kind === "claimed" ? [claimOf(record.gate, record.key)] : [],
+    ),
+  );
+  const onlyInBook = [...decidedClaims(entries, CLAIM_PATTERN)]
+    .filter(([claim]) => !stored.has(claim))
+    .map(([, { gate, key }]): StoredRecord => ({ kind: "claimed", key, gate }));
+  return [...records, ...onlyInBook];
+}
+
 export function hasOutcome(entries: readonly Entry[], gate: string, key: string): boolean {
   return decidedClaims(entries, OUTCOME_PATTERN).has(claimOf(gate, key));
 }
@@ -263,15 +284,13 @@ function gateDecisionText(gate: string, key: string, result: string): string {
   return `deferred ${key} · gate ${gate} · ${result}`;
 }
 
-function decidedClaims(entries: readonly Entry[], decision: RegExp): ReadonlySet<string> {
-  return new Set(
+function decidedClaims(entries: readonly Entry[], decision: RegExp): ReadonlyMap<string, Claim> {
+  return new Map(
     entries
       .filter((entry) => isDispatcherDecision(entry, DISPATCHER))
-      .flatMap((entry) => {
-        const groups = decision.exec(fieldOf(entry, "Decision") ?? "")?.groups;
-        return groups?.gate === undefined || groups.key === undefined
-          ? []
-          : [claimOf(groups.gate, groups.key)];
+      .flatMap((entry): readonly (readonly [string, Claim])[] => {
+        const { gate, key } = decision.exec(fieldOf(entry, "Decision") ?? "")?.groups ?? {};
+        return gate === undefined || key === undefined ? [] : [[claimOf(gate, key), { gate, key }]];
       }),
   );
 }

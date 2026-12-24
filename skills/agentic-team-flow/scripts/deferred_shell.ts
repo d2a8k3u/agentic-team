@@ -5,6 +5,7 @@ import { readSmallFile, replaceFile } from "./atomic_file.ts";
 import type { Entry } from "./book_core.ts";
 import {
   CLAIMED_NAME_PATTERN,
+  CLAIMED_READ_CAP,
   CORRUPT_CODE,
   type DeferredRecord,
   deferredLines,
@@ -19,6 +20,7 @@ import {
   type StoredRecord,
   serializedRecord,
   WORK_ORDER_PATTERN,
+  withBookClaims,
   withoutSettled,
 } from "./deferred_core.ts";
 import { isSystemError } from "./paths.ts";
@@ -168,6 +170,7 @@ function claimListing(folder: string): Pick<StoreListing, "claimed" | "foreign">
     const groups = CLAIMED_NAME_PATTERN.exec(name)?.groups;
     if (groups?.key === undefined || groups.gate === undefined) foreign += 1;
     else claimed.push({ kind: "claimed", key: groups.key, gate: groups.gate });
+    if (claimed.length > CLAIMED_READ_CAP) throw new StoreUnreadable(TOO_MANY_CODE);
   }
   return { claimed, foreign };
 }
@@ -246,7 +249,7 @@ function syntaxVerdict({ shell, parseOnlyFlags }: SyntaxCheck, command: string):
 
 export function deferredGateLines(flowDir: string, entries: readonly Entry[]): readonly string[] {
   try {
-    return deferredLines(withoutSettled(readDeferred(flowDir), entries));
+    return deferredLines(withoutSettled(withBookClaims(readDeferred(flowDir), entries), entries));
   } catch (error) {
     if (!(error instanceof StoreUnreadable)) throw error;
     return [`deferred: store unreadable (${error.code}) · nothing runs`];

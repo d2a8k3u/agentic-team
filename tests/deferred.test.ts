@@ -53,6 +53,7 @@ const CHILD_TIMEOUT_MS = 60_000;
 const PARALLEL_RECORDERS = 20;
 const RECORD_CAP = 100;
 const PENDING_READ_CAP = 104;
+const CLAIMED_READ_CAP = 104;
 const RECORD_MAX_BYTES = 64 * 1_024;
 const LINE_CHAR_CAP = 200;
 const PERMISSION_BITS = 0o777;
@@ -324,6 +325,27 @@ describe("DeferredStoreTest", () => {
     ]);
   });
 
+  test("store holding more claimed names than the read cap is unreadable", () => {
+    const flow = newFlow(handoverGate(1));
+    const claims = join(flow.store, "ran");
+    mkdirSync(claims, { recursive: true });
+    const names = Array.from(
+      { length: CLAIMED_READ_CAP + 1 },
+      (_, index) => `WO-1-${index.toString(16).padStart(32, "0")}.json`,
+    );
+    for (const name of names.slice(0, CLAIMED_READ_CAP)) writeFileSync(join(claims, name), "");
+    assert.equal(listing(flow)[0], `deferred: ${CLAIMED_READ_CAP} entries`);
+
+    writeFileSync(join(claims, names[CLAIMED_READ_CAP] ?? ""), "");
+
+    assert.deepEqual(listing(flow), ["deferred: store unreadable (too-many) · nothing runs"]);
+    assert.deepEqual(deferred("approve", flow.book, "WO-1", KEY_A), [
+      2,
+      "",
+      "deferred store unreadable (too-many)\n",
+    ]);
+  });
+
   test("handover gate without a store lists none", () => {
     assert.deepEqual(listing(newFlow(handoverGate(1))), ["deferred: none"]);
   });
@@ -486,6 +508,37 @@ describe("DeferredCommandTest", () => {
           "- Why: run right taken, never rerun\n- By: dispatcher\n- Answers: none\n",
       ),
     );
+  });
+
+  test("claim whose file is moved back or deleted stays started and takes its outcome", () => {
+    const flow = newFlow(handoverGate(1));
+    const movedBack = recorded(flow, "git clean -fd");
+    const deleted = recorded(flow, "rm -rf build");
+    assert.equal(deferred("approve", flow.book, "WO-1", movedBack, deleted)[0], 0);
+    assert.equal(deferred("claim", flow.book, "WO-1", movedBack)[0], 0);
+    assert.equal(deferred("claim", flow.book, "WO-1", deleted)[0], 0);
+    const pendingAgain = pendingLine(movedBack, "git clean -fd", flow.dir);
+    renameSync(
+      join(flow.store, "ran", `WO-1-${movedBack}.json`),
+      join(flow.store, `${movedBack}.json`),
+    );
+    rmSync(join(flow.store, "ran", `WO-1-${deleted}.json`));
+
+    assert.deepEqual(listing(flow), [
+      "deferred: 3 entries",
+      ...[
+        pendingAgain,
+        unknownOutcomeLine(movedBack, "WO-1"),
+        unknownOutcomeLine(deleted, "WO-1"),
+      ].sort(),
+    ]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", movedBack, "0"), [0, "DEC-4\n", ""]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", deleted, "not-run"), [
+      0,
+      "DEC-5\n",
+      "",
+    ]);
+    assert.deepEqual(listing(flow), ["deferred: 1 entries", pendingAgain]);
   });
 
   test("command that would close the run block is not claimable", () => {
