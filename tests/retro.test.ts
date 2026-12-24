@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { bookMark } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import { main as bookMain } from "../skills/agentic-team-flow/scripts/book_shell.ts";
 import { main } from "../skills/agentic-team-flow/scripts/retro_shell.ts";
+import { sealDigest } from "../skills/agentic-team-flow/scripts/sealed_core.ts";
 import { gitRepo, memoryIo, tempDir } from "./support.ts";
 
 const RETRO_SCRIPT = join(
@@ -189,6 +190,33 @@ test("record writes one file and closes the work order", () => {
     assert.ok(status.includes(`\nWritten ${RECORDED_STAMP}\n`), status);
     assert.ok(status.includes(`\n- DONE-2 · retro · ${result}`), status);
   }
+});
+
+test("sealed milestones are evidence and shift no line number", () => {
+  const sealedFlow = (): Flow => {
+    const flow = acceptedFlow();
+    const ended = HANDOVER_GATE.slice(0, 2);
+    const live = [...HANDOVER_GATE.slice(2), gateAnswer("approved"), retroOrder()];
+    const part = `# Book — sealed M1\n\n${ended.join("\n\n")}\n`;
+    const sealedLine = `Sealed book-M1.md · ${ended.length} entries · ${sealDigest(part)}`;
+    writeFileSync(join(flow.dir, "book-M1.md"), part);
+    writeFileSync(flow.book, `${BOOK_HEADER}${sealedLine}\n\n${live.join("\n\n")}\n`);
+    return flow;
+  };
+  const valid = sealedFlow();
+  const misnumbered = sealedFlow();
+  const invalidText = bookText(misnumbered).replace("## DEC-1 ", "## DEC-4 ");
+  writeFileSync(misnumbered.book, invalidText);
+  const shownLine = invalidText.split("\n").findIndex((line) => line.startsWith("## DEC-4 ")) + 1;
+
+  assert.deepEqual(record(valid, CANDIDATES), [0, "DONE-2\n", ""]);
+  assert.deepEqual(bookCheck(valid), [0, ["ok"]]);
+  assert.deepEqual(record(misnumbered, CANDIDATES), [
+    2,
+    "",
+    `book invalid: line ${shownLine}: DEC-4 (dispatcher) expected DEC-1\n`,
+  ]);
+  assert.equal(existsSync(misnumbered.retroDir), false);
 });
 
 test("record refuses", () => {

@@ -12,12 +12,14 @@ import {
   highestNumbers,
   NO_HANDOFF,
   parseBook,
+  problemsAt,
   RETRO_TITLE,
   readTargets,
   renderEntry,
   resolvers,
   UsageError,
 } from "./book_core.ts";
+import type { ShownLine } from "./book_files.ts";
 import { withBookLock } from "./book_lock.ts";
 import { appendWithStatus, loadRules, refusalLine, standingStopLines } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
@@ -80,8 +82,8 @@ export function main(argv: readonly string[], io: RetroIo): number {
     const candidates = io.input();
     const now = io.now();
     const { exit, lines } = withBookLock(call.book, () =>
-      appendWithStatus(call.book, now, io.err, (text) =>
-        recorded(call, candidates, text, stampOf(now)),
+      appendWithStatus(call.book, now, io.err, (text, shownLine) =>
+        recorded(call, candidates, text, stampOf(now), shownLine),
       ),
     );
     io.out(lines.join(LINE_FEED));
@@ -103,11 +105,17 @@ function parseCall(argv: readonly string[]): Call {
   return { book: resolve(book), workOrder };
 }
 
-function recorded(call: Call, candidates: string, text: string, stamp: string): BookStep {
+function recorded(
+  call: Call,
+  candidates: string,
+  text: string,
+  stamp: string,
+  shownLine: ShownLine,
+): BookStep {
   const stopLines = standingStopLines(call.book, text);
   if (stopLines.length > 0) throw new UsageError(`run-stop stands: ${stopLines[0]}`);
   const rules = loadRules();
-  const invalid = checkBook(text, rules.roles, rules.matrix, null);
+  const invalid = problemsAt(checkBook(text, rules.roles, rules.matrix, null), shownLine);
   if (invalid.length > 0) throw new UsageError(`book invalid: ${invalid[0]}`);
   const { entries } = parseBook(text);
   const accepting = acceptingDecisionOf(entries, call.workOrder);
@@ -130,7 +138,8 @@ function recorded(call: Call, candidates: string, text: string, stamp: string): 
     ],
   );
   const { addition, problems: refusals } = checkedAddition(text, result, rules);
-  if (refusals.length > 0) throw new UsageError(`book refuses the result: ${refusals[0]}`);
+  const [refusal] = problemsAt(refusals, shownLine);
+  if (refusal !== undefined) throw new UsageError(`book refuses the result: ${refusal}`);
   writeCandidates(join(dirname(call.book), RETRO_DIR_NAME), fileName, candidates);
   return { addition, result: { exit: EXIT_OK, lines: [`DONE-${number}`] } };
 }
