@@ -8,7 +8,8 @@ import { STATUS_LINE_SHIM, shimRefusal, shimSource, USAGE_MAX_BYTES } from "./us
 
 type NotWrittenReason = string;
 
-const NOT_WRITTEN = "agentic-team: status line shim not written: ";
+const PLUGIN_NAME = "agentic-team";
+const NOT_WRITTEN = `${PLUGIN_NAME}: status line shim not written: `;
 const SHIM_CURRENT_EXIT = 0;
 const NOT_WRITTEN_EXIT = 2;
 const DATA_DIR_ENV = "CLAUDE_PLUGIN_DATA";
