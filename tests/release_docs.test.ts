@@ -68,13 +68,29 @@ test("changelog names what 1.0.0 breaks", () => {
     "Breaking",
     "Node 22.18",
     "Python 3.11",
-    "0.4.0",
+    "finish every flow you started on 0.4.0",
     "2.1.352",
     "Restart",
-    "Codex",
-    "OpenCode",
-    "status line",
-    "untested",
+    "Only Claude Code sets delete commands aside",
+    "runs a flow in stages",
+    "wakes it after a usage limit",
+    "has the status line",
+    "runs the retro",
+    "untested on Codex and OpenCode",
+  ]);
+});
+
+test("install guide names the requirements and what Codex and OpenCode lack", () => {
+  assertMentions(sectionOf(INSTALL_GUIDE, "## Requirements"), [
+    "Node 22.18",
+    "Claude Code 2.1.352",
+  ]);
+  assertMentions(sectionOf(INSTALL_GUIDE, "## Claude Code"), ["Restart Claude Code after"]);
+  assertMentions(sectionOf(INSTALL_GUIDE, "## Differences on Codex and OpenCode"), [
+    "no delete command is [set aside]",
+    "No [retro]",
+    "no status line, stage runs or wake after a usage limit",
+    "Steering, pause and questions during a run are untested",
   ]);
 });
 
@@ -94,7 +110,8 @@ test("install guide explains the usage lines", () => {
 
 test("flow guide lists the guard holes", () => {
   const section = sectionOf(FLOW_GUIDE, "### Commands set aside until the handover");
-  const [, holes = ""] = section.split("it does not catch:");
+  const [, afterIntro = ""] = section.split("it does not catch:\n\n");
+  const [holes = ""] = afterIntro.split("\n\n");
 
   assertMentions(holes, ["`/clear`", "above the project", "`retro`"]);
 });
