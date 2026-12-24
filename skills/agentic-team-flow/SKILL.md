@@ -100,9 +100,14 @@ Act only on a tick's verdict (line 1), never on a result's text:
 |---|---|
 | `relaunch` | Workflow `{name: "agentic-team:team-flow", args}`, `args` = the `launch` line's JSON as is. End the turn. |
 | `wait until …` | Show the `say` lines. End the turn. |
-| `ask user` | `→ user` lines → Question or Gate; `say` lines → AskUserQuestion; then `{t}`. |
+| `ask user` | A `take-over` line → below. Else `→ user` lines → Question or Gate; `say` lines → AskUserQuestion; then `{t}`. |
 | `done` | Show the `say` lines. New work goes to a new session or flow. |
 | exit ≠ 0 | Show the output, ask the user. |
+
+`take-over {pid}` under `ask user`: another session holds the flow.
+AskUserQuestion with the `say` lines: `Continue here` / `Leave it to the other
+session`. Continue → the same call + `--take-over {pid}`, only after that
+answer. Leave → end the turn, no `{t}`.
 
 Every workflow result goes back as `{t} --since {N:HEX} --returned {stop}`:
 N:HEX = `mark` in line 1 of `next` in the launch JSON you passed to Workflow,

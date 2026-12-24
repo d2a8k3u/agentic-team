@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -16,6 +16,8 @@ import {
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { processExists } from "../skills/agentic-team-flow/scripts/tick_shell.ts";
 import { gitRepo, runNode, tempDir } from "./support.ts";
 import {
   appendEntries,
@@ -30,11 +32,13 @@ import {
   markOf,
   runnableLines,
   runTick,
+  SESSION_PID_ENV,
   SKILL_DIR,
   shown,
   storedState,
   TICK_SCRIPT,
   type Verdict,
+  withoutSessionPid,
 } from "./tick_support.ts";
 
 const BOOK_SCRIPT = join(SKILL_DIR, "scripts", "book.ts");
@@ -66,6 +70,13 @@ const DISPATCHER_RUN_LINE = "say DEC-1: dispatcher entry written during an agent
 const MISSING_EVIDENCE = "line 14: DONE-1 (engineer) missing field 'Evidence'";
 const EVIDENCE_FIELD = "- Evidence: abc1234 · 1/1\n";
 const RESULT_FIELD = "- Result: step\n";
+const SESSION_A = 5_001;
+const SESSION_B = 5_002;
+const SESSION_C = 5_003;
+const HOLDER_SEEN = "in another session runs or waits for this flow";
+const HOLDER_UNSEEN = "started this flow; this session cannot see whether it still runs";
+const CHILD_TICK_TIMEOUT_MS = 60_000;
+const execFileAsync = promisify(execFile);
 
 function step(number: number, ...extraFields: readonly string[]): string {
   return entry(
@@ -593,6 +604,252 @@ test("failure text over 1 MiB asks without reading it", () => {
   assert.equal(shown(read)[1], "say run error · failure text:");
 });
 
+function live(...pids: readonly number[]): (pid: number) => boolean {
+  return (pid) => pids.includes(pid);
+}
+
+const ALL_LIVE = live(SESSION_A, SESSION_B, SESSION_C);
+
+function heldLines(pid: number, sighting: string = HOLDER_SEEN): readonly string[] {
+  return [
+    "ask user",
+    `say process ${pid} ${sighting}`,
+    "say continue here only after you close that session",
+    `take-over ${pid}`,
+    NO_DATA_DIR,
+  ];
+}
+
+function flowFiles(flow: Flow): readonly unknown[] {
+  return [flow.state, flow.marker, flow.book, flow.runStop].map((path) =>
+    existsSync(path) ? [fileIdentity(path), readFileSync(path, "hex")] : null,
+  );
+}
+
+function launchedBy(
+  sessionPid: number,
+  flow: Flow = newFlow(step(1), step(2)),
+): { flow: Flow; mark: string } {
+  return { flow, mark: markOf(tick(flow, { sessionPid })) };
+}
+
+function standingRunStop(sessionPid: number): Flow {
+  const { flow, mark } = launchedBy(sessionPid, newFlow(step(1)));
+  appendEntries(flow, DISPATCHER_NOTE);
+  writeFileSync(flow.runStop, `${mark}\n`);
+  return flow;
+}
+
+function launchedWithDiagnosticDue(sessionPid: number): Flow {
+  const flow = stalledFlow();
+  const bookBeforeDiagnostic = readFileSync(flow.book);
+  launchedBy(sessionPid, flow);
+  writeFileSync(flow.book, bookBeforeDiagnostic);
+  return flow;
+}
+
+function waitingOn(sessionPid: number): Flow {
+  const { flow, mark } = launchedBy(sessionPid, newFlow(step(1)));
+  const waited = tick(flow, {
+    data: dataDirWith(usageFile(90)),
+    sessionPid,
+    since: mark,
+    returned: "error",
+    input: FIVE_HOUR_DEATH,
+  });
+  assert.match(shown(waited)[0] ?? "", WAIT_LINE);
+  return flow;
+}
+
+test("second session asks and writes nothing", () => {
+  const rows: readonly (readonly [string, () => { flow: Flow; call: Partial<Call> }])[] = [
+    ["plain", () => ({ flow: launchedBy(SESSION_A).flow, call: {} })],
+    [
+      "returned run with its mark",
+      () => {
+        const { flow, mark } = launchedBy(SESSION_A);
+        return { flow, call: { since: mark, returned: "stage" } };
+      },
+    ],
+    [
+      "returned run without a mark",
+      () => ({ flow: launchedBy(SESSION_A).flow, call: { returned: "idle" } }),
+    ],
+    ["standing run stop", () => ({ flow: standingRunStop(SESSION_A), call: {} })],
+    ["diagnostic due", () => ({ flow: launchedWithDiagnosticDue(SESSION_A), call: {} })],
+  ];
+
+  for (const [name, prepared] of rows) {
+    const { flow, call } = prepared();
+    const filesBefore = flowFiles(flow);
+
+    const verdict = tick(flow, { ...call, sessionPid: SESSION_B, processExists: ALL_LIVE });
+
+    assert.deepEqual(shown(verdict), heldLines(SESSION_A), name);
+    assert.deepEqual(flowFiles(flow), filesBefore, name);
+  }
+});
+
+test("ended or same session relaunches", () => {
+  const ended = launchedBy(SESSION_A).flow;
+  const cleared = launchedBy(SESSION_A).flow;
+
+  const afterEnd = tick(ended, { sessionPid: SESSION_B, processExists: live(SESSION_B) });
+  const sameSession = tick(cleared, { sessionPid: SESSION_A });
+
+  assert.equal(shown(afterEnd)[0], "relaunch");
+  assert.equal(storedState(ended).session, SESSION_B);
+  assert.equal(shown(sameSession)[0], "relaunch");
+});
+
+test("after a wait one session relaunches", () => {
+  const holderFirst = waitingOn(SESSION_A);
+  const otherFirst = waitingOn(SESSION_A);
+  const afterReset = { now: AFTER_RESET, processExists: ALL_LIVE };
+
+  const resumed = tick(holderFirst, { ...afterReset, sessionPid: SESSION_A });
+  const late = tick(holderFirst, { ...afterReset, sessionPid: SESSION_B });
+  const filesBefore = flowFiles(otherFirst);
+  const early = tick(otherFirst, { ...afterReset, sessionPid: SESSION_B });
+
+  assert.equal(shown(resumed)[0], "relaunch");
+  assert.deepEqual(shown(late), heldLines(SESSION_A));
+  assert.deepEqual(shown(early), heldLines(SESSION_A));
+  assert.deepEqual(flowFiles(otherFirst), filesBefore);
+});
+
+test("take-over moves the flow", () => {
+  const moved = launchedBy(SESSION_A).flow;
+  const heldByThird = launchedBy(SESSION_C).flow;
+  const unstarted = newFlow(step(1));
+
+  const takenOver = tick(moved, { sessionPid: SESSION_B, takeOver: SESSION_A });
+  const formerHolder = tick(moved, { sessionPid: SESSION_A, processExists: ALL_LIVE });
+  const filesBefore = flowFiles(heldByThird);
+  const wrongHolder = tick(heldByThird, {
+    sessionPid: SESSION_B,
+    takeOver: SESSION_A,
+    processExists: ALL_LIVE,
+  });
+  const filesAfter = flowFiles(heldByThird);
+  const fresh = tick(unstarted, { sessionPid: SESSION_B, takeOver: SESSION_A });
+
+  assert.equal(shown(takenOver)[0], "relaunch");
+  assert.equal(storedState(moved).session, SESSION_B);
+  assert.deepEqual(shown(formerHolder), heldLines(SESSION_B));
+  assert.deepEqual(shown(wrongHolder), heldLines(SESSION_C));
+  assert.deepEqual(filesAfter, filesBefore);
+  assert.equal(shown(fresh)[0], "relaunch");
+});
+
+test("take-over holds through a shell ask", () => {
+  const flow = standingRunStop(SESSION_A);
+  const stateBefore = storedState(flow);
+
+  const takenOver = tick(flow, { sessionPid: SESSION_B, takeOver: SESSION_A });
+  const stateAfterTakeOver = storedState(flow);
+  rmSync(flow.runStop);
+  const decided = tick(flow, { sessionPid: SESSION_B });
+  const formerHolder = tick(flow, { sessionPid: SESSION_A, processExists: ALL_LIVE });
+
+  assert.deepEqual(shown(takenOver), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR]);
+  assert.deepEqual(stateAfterTakeOver, { ...stateBefore, session: SESSION_B });
+  assert.equal(shown(decided)[0], "relaunch");
+  assert.deepEqual(shown(formerHolder), heldLines(SESSION_B));
+});
+
+test("hidden processes ask once", () => {
+  const flow = launchedBy(SESSION_A).flow;
+  const fromRestartedSession = { sessionPid: SESSION_B, processExists: live() };
+
+  const asked = tick(flow, fromRestartedSession);
+  const takenOver = tick(flow, { ...fromRestartedSession, takeOver: SESSION_A });
+  const next = tick(flow, fromRestartedSession);
+
+  assert.deepEqual(shown(asked), heldLines(SESSION_A, HOLDER_UNSEEN));
+  assert.equal(shown(takenOver)[0], "relaunch");
+  assert.equal(shown(next)[0], "relaunch");
+});
+
+test("low pid in a sandbox namespace never reads as gone", () => {
+  const namespaceSession = 1;
+  const holder = 40;
+  const flow = launchedBy(holder).flow;
+  const tickWithPid = (tickPid: number): Verdict =>
+    tick(flow, { sessionPid: namespaceSession, tickPid, processExists: live(namespaceSession) });
+
+  const lowPid = tickWithPid(5);
+  const underFloor = tickWithPid(299);
+  const atFloor = tickWithPid(300);
+
+  assert.deepEqual(shown(lowPid), heldLines(holder, HOLDER_UNSEEN));
+  assert.deepEqual(shown(underFloor), heldLines(holder, HOLDER_UNSEEN));
+  assert.equal(shown(atFloor)[0], "relaunch");
+});
+
+test("tick state of an earlier build is readable", () => {
+  const flow = launchedBy(SESSION_A).flow;
+  const earlierBuild = Object.fromEntries(
+    Object.entries(storedState(flow)).filter(([key]) => key !== "session"),
+  );
+  writeFileSync(flow.state, `${JSON.stringify(earlierBuild)}\n`);
+
+  const verdict = tick(flow, { sessionPid: SESSION_B });
+
+  assert.equal(shown(verdict)[0], "relaunch");
+  assert.equal(storedState(flow).session, SESSION_B);
+});
+
+test("two ticks at once launch once", async () => {
+  const flow = newFlow(step(1));
+  const tickFrom = (sessionPid: number) =>
+    execFileAsync(process.execPath, [TICK_SCRIPT, flow.book], {
+      env: { ...process.env, [SESSION_PID_ENV]: String(sessionPid) },
+      timeout: CHILD_TICK_TIMEOUT_MS,
+    });
+
+  const ticks = await Promise.all([tickFrom(process.pid), tickFrom(process.ppid)]);
+
+  const verdicts = ticks.map(({ stdout }) => stdout.split("\n", 1)[0]).sort();
+  assert.deepEqual(verdicts, ["ask user", "relaunch"]);
+});
+
+function systemError(code: string): Error {
+  return Object.assign(new Error(`kill ${code}`), { code, syscall: "kill" });
+}
+
+test("process lookup", () => {
+  const signals: unknown[] = [];
+  const realKill = (pid: number, signal: 0): void => {
+    signals.push(signal);
+    process.kill(pid, signal);
+  };
+  const killFailing =
+    (code: string) =>
+    (_pid: number, signal: 0): never => {
+      signals.push(signal);
+      throw systemError(code);
+    };
+  const exitedPid = spawnSync(process.execPath, ["--eval", ""]).pid;
+
+  assert.equal(processExists(process.pid, realKill), true);
+  assert.equal(processExists(exitedPid, realKill), false);
+  assert.equal(processExists(SESSION_A, killFailing("EPERM")), true);
+  assert.throws(() => processExists(SESSION_A, killFailing("EINVAL")), { code: "EINVAL" });
+  assert.deepEqual(signals, [0, 0, 0, 0]);
+  for (const processGroup of [0, -1, -SESSION_A]) {
+    assert.throws(() => processExists(processGroup, realKill), RangeError);
+  }
+  assert.equal(signals.length, 4);
+});
+
+function runTickScript(
+  args: readonly string[],
+  input?: string,
+): { status: number | null; stdout: string; stderr: string } {
+  return runNode(TICK_SCRIPT, args, { env: withoutSessionPid(process.env), input });
+}
+
 test("refusals exit 2", () => {
   const flow = newFlow(step(1));
   const outside = join(flow.root, "book.md");
@@ -606,11 +863,13 @@ test("refusals exit 2", () => {
     ["unknown run stop", [flow.book, "--since", mark, "--returned", "nope"]],
     ["mark without a returned run", [flow.book, "--since", mark]],
     ["bad mark", [flow.book, "--since", "12:xyz", "--returned", "idle"]],
+    ["take-over of pid 0", [flow.book, "--take-over", "0"]],
+    ["take-over of no pid", [flow.book, "--take-over", "abc"]],
   ] as const;
   const treeBefore = tree(flow.root);
 
   for (const [name, args] of rows) {
-    const { status, stdout, stderr } = runNode(TICK_SCRIPT, args);
+    const { status, stdout, stderr } = runTickScript(args);
 
     assert.deepEqual([status, stdout, stderr.trimEnd().split("\n").length], [2, "", 1], name);
     assert.notEqual(stderr.trim(), "", name);
@@ -622,12 +881,9 @@ test("entry reads the failure text from stdin", () => {
   const flow = newFlow(step(1));
   const mark = markOf(tick(flow));
 
-  const { status, stdout } = runNode(
-    TICK_SCRIPT,
+  const { status, stdout } = runTickScript(
     [flow.book, "--since", mark, "--returned", "error"],
-    {
-      input: "agent crashed\n",
-    },
+    "agent crashed\n",
   );
 
   assert.deepEqual(

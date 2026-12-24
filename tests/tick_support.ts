@@ -7,6 +7,8 @@ import { memoryIo, tempDir } from "./support.ts";
 export const SKILL_DIR = join(import.meta.dirname, "..", "skills", "agentic-team-flow");
 export const TICK_SCRIPT = join(SKILL_DIR, "scripts", "tick.ts");
 export const MARK_PREFIX = "mark ";
+export const SESSION_PID_ENV = "CLAUDE_PID";
+export const HOST_TICK_PID = 4_242;
 
 const HEREDOC_LINE = /^heredoc TICK_EOF_[0-9a-f]{16}$/u;
 const LAUNCH_PREFIX = "launch ";
@@ -28,6 +30,10 @@ export interface Call {
   readonly since?: string;
   readonly returned?: string;
   readonly input?: string;
+  readonly sessionPid?: number;
+  readonly takeOver?: number;
+  readonly tickPid?: number;
+  readonly processExists?: (pid: number) => boolean;
 }
 
 export interface Verdict {
@@ -74,6 +80,14 @@ function option(name: string, value: string | undefined): readonly string[] {
   return value === undefined ? [] : [name, value];
 }
 
+function unexpectedProcessLookup(pid: number): never {
+  throw new Error(`process lookup nobody expected: ${pid}`);
+}
+
+export function withoutSessionPid(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => name !== SESSION_PID_ENV));
+}
+
 export function runTick(flow: Flow, call: Call): Verdict {
   const { io, outLines, errLines } = memoryIo(call.now);
   const argv = [
@@ -81,12 +95,19 @@ export function runTick(flow: Flow, call: Call): Verdict {
     ...option("--data", call.data),
     ...option("--since", call.since),
     ...option("--returned", call.returned),
+    ...option("--take-over", call.takeOver?.toString()),
   ];
   const input = (): string => {
     if (call.input === undefined) throw new Error("stdin read without a failure text");
     return call.input;
   };
-  const exit = main(argv, { ...io, input });
+  const exit = main(argv, {
+    ...io,
+    input,
+    sessionPid: call.sessionPid ?? null,
+    tickPid: call.tickPid ?? HOST_TICK_PID,
+    processExists: call.processExists ?? unexpectedProcessLookup,
+  });
   return { exit, lines: outLines.join("\n").split("\n"), errLines };
 }
 

@@ -30,6 +30,7 @@ export const FAR_RESET_SECONDS = 86_400;
 export const DIAGNOSTIC_TITLE = "Stalled flow";
 export const TICK_STATE_MAX_BYTES = 65_536;
 export const MARKER_MAX_BYTES = 4_096;
+export const HOST_PID_FLOOR = 300;
 
 const STATE_VERSION = 1;
 const NEXT_LINES_START = 2;
@@ -51,7 +52,15 @@ const SAY_LINES_MAX = 20;
 const FIX_LINES_MAX = 20;
 const FAR_STOP = "stop: reset >24 h · worktrees kept";
 const HANDOVER_NAME = "handover.md";
+const HELD_SEEN = "in another session runs or waits for this flow";
+const HELD_UNSEEN = "started this flow; this session cannot see whether it still runs";
+const HELD_ADVICE = "continue here only after you close that session";
+const TAKE_OVER_PREFIX = "take-over ";
+const PID_TEXT = /^[1-9]\d*$/u;
+const PID_MAX = 2_147_483_647;
 const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
+const HELD_PHASES: ReadonlySet<TickState["phase"]> = new Set(["launched", "waiting"]);
+const SESSION_KEY = "session";
 const STATE_KEYS = [
   "version",
   "phase",
@@ -98,6 +107,7 @@ export interface TickState {
   readonly unknownResets: number;
   readonly stall: Snapshot | null;
   readonly fixRun: boolean;
+  readonly session: number | null;
 }
 
 export interface Marker {
@@ -149,7 +159,36 @@ export type Decision =
 
 type WithoutState<Decided> = Decided extends unknown ? Omit<Decided, "state"> : never;
 
-export type Verdict = WithoutState<Decision>;
+export type Verdict =
+  | WithoutState<Decision>
+  | { readonly kind: "held"; readonly pid: number; readonly seen: boolean };
+
+export type Liveness = "alive" | "gone" | "unknown";
+
+function isPid(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= PID_MAX;
+}
+
+export function pidOf(text: string): number | null {
+  if (!PID_TEXT.test(text)) return null;
+  const pid = Number(text);
+  return isPid(pid) ? pid : null;
+}
+
+export function otherSession(
+  state: TickState | null,
+  ownPid: number | null,
+  takeOver: number | null,
+): number | null {
+  if (state === null || state.session === null || !HELD_PHASES.has(state.phase)) return null;
+  if (state.session === ownPid || state.session === takeOver) return null;
+  return state.session;
+}
+
+export function livenessOf(holderExists: boolean, ownExists: boolean, tickPid: number): Liveness {
+  if (holderExists) return "alive";
+  return ownExists && tickPid >= HOST_PID_FLOOR ? "gone" : "unknown";
+}
 
 function reachedReset(window: UsageWindow | null, reservePercent: number): readonly number[] {
   return window !== null && window.usedPercent >= reservePercent ? [window.resetsAt] : [];
@@ -180,6 +219,7 @@ function freshState(stage: string): TickState {
     unknownResets: 0,
     stall: null,
     fixRun: false,
+    session: null,
   };
 }
 
@@ -440,6 +480,14 @@ function verdictLines(
       );
       return ["done", ...sayLines(accepted)];
     }
+    case "held": {
+      const sighting = verdict.seen ? HELD_SEEN : HELD_UNSEEN;
+      return [
+        "ask user",
+        ...sayLines([`process ${verdict.pid} ${sighting}`, HELD_ADVICE]),
+        `${TAKE_OVER_PREFIX}${verdict.pid}`,
+      ];
+    }
   }
 }
 
@@ -477,13 +525,16 @@ function assertState(state: TickState): void {
   if (!isCount(state.deaths) || !isCount(state.unknownResets)) {
     throw new RangeError(`tick state counters ${state.deaths}, ${state.unknownResets}`);
   }
+  if (state.session !== null && !isPid(state.session)) {
+    throw new RangeError(`tick state session ${state.session}`);
+  }
 }
 
 export function renderState(state: TickState): string {
   assertState(state);
   const { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun } = state;
   const fields = { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
-  return `${JSON.stringify(fields)}\n`;
+  return `${JSON.stringify({ ...fields, session: state.session })}\n`;
 }
 
 function idsFrom(value: unknown): readonly string[] | null {
@@ -540,7 +591,10 @@ function launchFrom(value: unknown): TickState["launch"] | undefined {
 
 export function parseState(text: string): TickState | null {
   const fields = fieldsOf(parsedJson(text));
-  if (fields === null || !hasExactKeys(fields, STATE_KEYS)) return null;
+  if (fields === null) return null;
+  const { session = null } = fields;
+  const keys = fields.session === undefined ? STATE_KEYS : [...STATE_KEYS, SESSION_KEY];
+  if (!hasExactKeys(fields, keys) || !(session === null || isPid(session))) return null;
   const { version, waitUntil, stage, deaths, unknownResets, fixRun } = fields;
   const phase = PHASES.find((candidate) => candidate === fields.phase);
   const launch = launchFrom(fields.launch);
@@ -552,7 +606,18 @@ export function parseState(text: string): TickState | null {
   }
   if (typeof stage !== "string" || !STAGE_PATTERN.test(stage)) return null;
   if (!isCount(deaths) || !isCount(unknownResets) || typeof fixRun !== "boolean") return null;
-  return { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
+  return {
+    version,
+    phase,
+    launch,
+    waitUntil,
+    stage,
+    deaths,
+    unknownResets,
+    stall,
+    fixRun,
+    session,
+  };
 }
 
 export function renderMarker(marker: Marker): string {

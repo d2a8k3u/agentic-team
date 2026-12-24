@@ -9,10 +9,13 @@ import {
   fixLines,
   type LaunchArgs,
   launchedState,
+  livenessOf,
   type Marker,
   markerOf,
+  otherSession,
   parseMarker,
   parseState,
+  pidOf,
   type Returned,
   type RunStop,
   renderMarker,
@@ -22,6 +25,7 @@ import {
   type TickFacts,
   type TickState,
   tickLines,
+  type Verdict,
 } from "../skills/agentic-team-flow/scripts/tick_core.ts";
 import type { UsageRecord, UsageWindow } from "../skills/agentic-team-flow/scripts/usage_core.ts";
 
@@ -37,6 +41,9 @@ const ROLES: ReadonlySet<string> = new Set([
   "tech-writer",
 ]);
 const NOT_RETURNED: Returned = { kind: "none" };
+const SESSION_A = 5_001;
+const SESSION_B = 5_002;
+const SESSION_C = 5_003;
 
 function workOrder(
   number: number,
@@ -124,8 +131,13 @@ function launchedOn(text: string, overrides: Partial<TickState> = {}): TickState
     unknownResets: 0,
     stall: null,
     fixRun: false,
+    session: null,
     ...overrides,
   };
+}
+
+function withoutSession(state: TickState): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(state).filter(([key]) => key !== "session"));
 }
 
 function ran(stop: RunStop, failure = ""): Returned {
@@ -583,6 +595,7 @@ test("state + marker round trip", () => {
       fixRun: true,
     },
     { ...plain, phase: "asked", launch: null, stall: STALLED_ON_FIRST },
+    { ...plain, session: SESSION_A },
   ];
   const markers: readonly Marker[] = [
     { slug: "demo", wakeAt: null, since: NOW, root: "/repo" },
@@ -590,7 +603,9 @@ test("state + marker round trip", () => {
   ];
 
   assert.deepEqual(states.map(renderState).map(parseState), states);
+  assert.deepEqual(parseState(JSON.stringify(withoutSession(plain))), plain);
   assert.throws(() => renderState({ ...plain, deaths: -1 }), RangeError);
+  assert.throws(() => renderState({ ...plain, session: 0 }), RangeError);
   assert.deepEqual(markers.map(renderMarker).map(parseMarker), markers);
 
   const corruptStates = [
@@ -604,6 +619,10 @@ test("state + marker round trip", () => {
     ["launch w/o mark", { ...plain, launch: { args: { ...launchArgs, next: "idle" }, at: NOW } }],
     ["args extra key", { ...plain, launch: { args: { ...launchArgs, cache: "x" }, at: NOW } }],
     ["stall id not string", { ...plain, stall: { ...STALLED_ON_FIRST, open: [1] } }],
+    ["session 0", { ...plain, session: 0 }],
+    ["string session", { ...plain, session: "5" }],
+    ["fractional session", { ...plain, session: 1.5 }],
+    ["session over the pid range", { ...plain, session: 2_147_483_648 }],
   ] as const;
   for (const [name, value] of corruptStates) {
     const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -622,6 +641,62 @@ test("state + marker round trip", () => {
   }
 });
 
+test("pid text", () => {
+  const cases = [
+    ["1", 1],
+    ["2147483647", 2_147_483_647],
+    ["0", null],
+    ["-1", null],
+    ["1.5", null],
+    ["2147483648", null],
+    ["007", null],
+    [" 5", null],
+    ["", null],
+  ] as const;
+
+  for (const [text, pid] of cases) {
+    assert.equal(pidOf(text), pid, JSON.stringify(text));
+  }
+});
+
+test("other session", () => {
+  const book = bookOf(RUNNABLE);
+  const startedByA = (phase: TickState["phase"]): TickState =>
+    launchedOn(book, { phase, session: SESSION_A });
+  const launched = startedByA("launched");
+  const cases = [
+    ["launched", launched, SESSION_B, null, SESSION_A],
+    ["waiting", startedByA("waiting"), SESSION_B, null, SESSION_A],
+    ["asked", startedByA("asked"), SESSION_B, null, null],
+    ["stopped", startedByA("stopped"), SESSION_B, null, null],
+    ["done", startedByA("done"), SESSION_B, null, null],
+    ["own pid", launched, SESSION_A, null, null],
+    ["taken over", launched, SESSION_B, SESSION_A, null],
+    ["take-over names a third pid", launched, SESSION_B, SESSION_C, SESSION_A],
+    ["state w/o session", launchedOn(book), SESSION_B, null, null],
+    ["no state", null, SESSION_B, null, null],
+    ["own pid unknown", launched, null, null, SESSION_A],
+  ] as const;
+
+  for (const [name, state, ownPid, takeOver, holder] of cases) {
+    assert.equal(otherSession(state, ownPid, takeOver), holder, name);
+  }
+});
+
+test("liveness", () => {
+  const cases = [
+    ["holder exists", true, true, 300, "alive"],
+    ["holder exists, own hidden, low tick pid", true, false, 5, "alive"],
+    ["holder absent at the pid floor", false, true, 300, "gone"],
+    ["holder absent under the pid floor", false, true, 299, "unknown"],
+    ["both absent", false, false, 300, "unknown"],
+  ] as const;
+
+  for (const [name, holderExists, ownExists, tickPid, liveness] of cases) {
+    assert.equal(livenessOf(holderExists, ownExists, tickPid), liveness, name);
+  }
+});
+
 const USER_QUESTION_LINE = "Q-1 → user · Choice 1 · blocks WO-1";
 
 test("tick lines", () => {
@@ -630,8 +705,12 @@ test("tick lines", () => {
   const state = launchedOn(bookOf(RUNNABLE));
   const heredoc = "TICK_EOF_0123456789abcdef";
   const tail = ["usage present", `heredoc ${heredoc}`];
-  const linesOf = (decided: Decision, launchArgs: LaunchArgs | null = args) =>
+  const linesOf = (decided: Decision | Verdict, launchArgs: LaunchArgs | null = args) =>
     tickLines(decided, launchArgs, "usage present", heredoc, "UTC", "demo");
+  const leaveToHolder = [
+    "say continue here only after you close that session",
+    `take-over ${SESSION_A}`,
+  ];
   const askWith = (lines: readonly string[]): Decision => ({
     kind: "ask",
     lines,
@@ -693,6 +772,24 @@ test("tick lines", () => {
       "control chars never split failure text",
       decide(facts, ran("error", "boom\rlaunch {}"), state),
       ["ask user", "say run error · failure text:", "say boom launch {}"],
+    ],
+    [
+      "held seen",
+      { kind: "held", pid: SESSION_A, seen: true },
+      [
+        "ask user",
+        `say process ${SESSION_A} in another session runs or waits for this flow`,
+        ...leaveToHolder,
+      ],
+    ],
+    [
+      "held unseen",
+      { kind: "held", pid: SESSION_A, seen: false },
+      [
+        "ask user",
+        `say process ${SESSION_A} started this flow; this session cannot see whether it still runs`,
+        ...leaveToHolder,
+      ],
     ],
   ] as const;
 

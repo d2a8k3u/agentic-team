@@ -395,6 +395,22 @@ test("skill md passes failure text through a tick heredoc", () => {
   assert.ok(!read(SKILL_MD).includes("<<'TICK_EOF'"));
 });
 
+test("skill md hands a held flow to the user", () => {
+  const run = unwrapped(skillSection("Run"));
+  const required = [
+    "take-over {pid}",
+    "--take-over {pid}",
+    "Continue here",
+    "Leave it to the other session",
+    "only after that answer",
+  ];
+
+  assert.deepEqual(
+    required.filter((part) => !run.includes(part)),
+    [],
+  );
+});
+
 test("skill md passes the launch mark to tick", () => {
   const run = unwrapped(skillSection("Run"));
   const loop = unwrapped(skillSection("Loop (fallback)"));

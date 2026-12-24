@@ -28,6 +28,7 @@ const DIGEST_HEX_CHARS = 16;
 const SLUG = "2026-12-01-load";
 const WORKTREES = "/work/repo/.agent-docs/worktrees";
 const HEADER = `# Book — load\nSlug ${SLUG} · Branch main · Base abc1234 · Started 2026-12-01\n`;
+const ENV_WITH_BLANK_SESSION_PID = { ...process.env, CLAUDE_PID: "" };
 
 function twoDigits(value: number): string {
   return String(value).padStart(2, "0");
@@ -107,6 +108,7 @@ function p95Of(t: TestContext, preparedRun: () => TimedRun): number {
     const { status, stdout, error } = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
       timeout: TIMEOUT_MS,
+      env: ENV_WITH_BLANK_SESSION_PID,
     });
     durations.push(performance.now() - startedAt);
     if (error) throw error;

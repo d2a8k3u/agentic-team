@@ -1,4 +1,15 @@
 import { runCli } from "./cli.ts";
-import { main, readFailureText } from "./tick_shell.ts";
+import { pidOf } from "./tick_core.ts";
+import { main, processExists, readFailureText } from "./tick_shell.ts";
 
-runCli((argv, io) => main(argv, { ...io, input: readFailureText }));
+const SESSION_PID_ENV = "CLAUDE_PID";
+
+runCli((argv, io) =>
+  main(argv, {
+    ...io,
+    input: readFailureText,
+    sessionPid: pidOf(process.env[SESSION_PID_ENV] ?? ""),
+    tickPid: process.pid,
+    processExists,
+  }),
+);

@@ -36,6 +36,7 @@ import {
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { FlowError } from "./flow_core.ts";
 import { flowDocuments, planOfRecord } from "./flow_shell.ts";
+import { isSystemError } from "./paths.ts";
 import type { Plan } from "./plan_core.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
@@ -47,10 +48,13 @@ import {
   fixLines,
   type LaunchArgs,
   launchedState,
+  livenessOf,
   MARK_LINE_PREFIX,
   type Marker,
   markerOf,
+  otherSession,
   parseState,
+  pidOf,
   type Returned,
   type RunStop,
   renderMarker,
@@ -71,16 +75,24 @@ import {
 
 export interface TickIo extends CliIo {
   input(): string;
+  readonly sessionPid: number | null;
+  readonly tickPid: number;
+  processExists(pid: number): boolean;
 }
+
+type ExistenceProbe = (pid: number, signal: typeof EXISTENCE_SIGNAL) => unknown;
+
+type Host = Pick<TickIo, "sessionPid" | "tickPid" | "processExists">;
 
 const OPTIONS = {
   data: { type: "string" },
   since: { type: "string" },
   returned: { type: "string" },
+  "take-over": { type: "string" },
 } as const satisfies ParseArgsOptionsConfig;
 
 const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed"];
-const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}]`;
+const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID]`;
 const SKILL_DIR = dirname(import.meta.dirname);
 const BOOK_NAME = "book.md";
 const TICK_STATE_NAME = "tick.json";
@@ -99,6 +111,9 @@ const NO_DATA_DIR = "no data dir";
 const NO_USAGE_FILE = "ENOENT";
 const CORRUPT = "corrupt";
 const RESET_PASSED = "reset passed";
+const EXISTENCE_SIGNAL = 0;
+const NO_SUCH_PROCESS = "ESRCH";
+const SIGNAL_NOT_PERMITTED = "EPERM";
 
 type ReturnedRun =
   | { readonly kind: "none" }
@@ -109,6 +124,7 @@ interface Command {
   readonly book: string;
   readonly dataDir: string | null;
   readonly run: ReturnedRun;
+  readonly takeOver: number | null;
 }
 
 interface FlowSite {
@@ -121,6 +137,7 @@ interface FlowSite {
 interface Step {
   readonly command: Command;
   readonly site: FlowSite;
+  readonly host: Host;
   readonly failure: string;
   readonly now: Date;
   readonly usage: UsageRecord | null;
@@ -143,6 +160,8 @@ interface Shown {
   readonly args: LaunchArgs | null;
 }
 
+type HeldVerdict = Extract<Verdict, { readonly kind: "held" }>;
+
 type Read<Value> =
   | { readonly kind: "read"; readonly value: Value }
   | { readonly kind: "refused"; readonly line: string };
@@ -156,7 +175,7 @@ export function main(argv: readonly string[], io: TickIo): number {
     const command = parseCommand(argv);
     const site = flowSite(command.book);
     const failure = readsFailure(command.run) ? io.input() : "";
-    const lines = withBookLock(site.book, () => tick(command, site, failure, io.now()));
+    const lines = withBookLock(site.book, () => tick(command, site, io, failure));
     io.out(lines.join("\n"));
     return EXIT_OK;
   } catch (error) {
@@ -171,11 +190,36 @@ export function readFailureText(): string {
   return readUpTo(STDIN_DESCRIPTOR, FAILURE_TEXT_MAX_BYTES + 1).toString("utf8");
 }
 
+export function processExists(pid: number, kill: ExistenceProbe = process.kill): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new RangeError(`not a process id: ${pid}`);
+  try {
+    kill(pid, EXISTENCE_SIGNAL);
+    return true;
+  } catch (error) {
+    if (!isSystemError(error)) throw error;
+    if (error.code === NO_SUCH_PROCESS) return false;
+    if (error.code === SIGNAL_NOT_PERMITTED) return true;
+    throw error;
+  }
+}
+
 function parseCommand(argv: readonly string[]): Command {
   const { values, positionals } = parsedArgs(argv);
   const [book, ...surplus] = positionals;
   if (book === undefined || surplus.length > 0) throw new UsageError(USAGE);
-  return { book, dataDir: values.data ?? null, run: returnedRun(values.returned, values.since) };
+  return {
+    book,
+    dataDir: values.data ?? null,
+    run: returnedRun(values.returned, values.since),
+    takeOver: takeOverPid(values["take-over"]),
+  };
+}
+
+function takeOverPid(text: string | undefined): number | null {
+  if (text === undefined) return null;
+  const pid = pidOf(text);
+  if (pid === null) throw new UsageError(`${USAGE}: --take-over needs a process id`);
+  return pid;
 }
 
 function parsedArgs(argv: readonly string[]) {
@@ -218,12 +262,13 @@ function flowSite(bookArgument: string): FlowSite {
   };
 }
 
-function tick(command: Command, site: FlowSite, failure: string, now: Date): readonly string[] {
+function tick(command: Command, site: FlowSite, io: TickIo, failure: string): readonly string[] {
+  const now = io.now();
   const text = readBook(site.book);
   const header = parseHeader(text);
   const usage = usageRead(command.dataDir, secondsOf(now));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const step = { command, site, failure, now, usage: usage.record, zone };
+  const step = { command, site, host: io, failure, now, usage: usage.record, zone };
   const { verdict, args } = settled(step, text, header);
   const heredoc = `${HEREDOC_PREFIX}${randomBytes(HEREDOC_TOKEN_BYTES).toString("hex")}`;
   return tickLines(verdict, args, usage.line, heredoc, zone, header.slug);
@@ -231,10 +276,15 @@ function tick(command: Command, site: FlowSite, failure: string, now: Date): rea
 
 function settled(step: Step, text: string, header: BookHeader): Shown {
   const { command, site } = step;
+  const stored = storedState(site.statePath);
+  if (stored.kind === "refused") {
+    return shellAsk(site, askBeforeFacts(step, text) ?? [stored.line]);
+  }
+  const held = heldVerdict(step, stored.value);
+  if (held !== null) return { verdict: held, args: null };
+  const state = takenOver(step, stored.value);
   const unsettled = askBeforeFacts(step, text);
   if (unsettled !== null) return shellAsk(site, unsettled);
-  const stored = storedState(site.statePath);
-  if (stored.kind === "refused") return shellAsk(site, [stored.line]);
   const rules = loadRules();
   const view = bookView(text);
   const problems = [
@@ -255,16 +305,35 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
       nowSeconds: secondsOf(step.now),
       zone: step.zone,
       slug: header.slug,
-      statePresent: stored.value !== null,
+      statePresent: state !== null,
       roles: rules.roles,
     },
     returnedOf(command.run, step.failure),
-    stored.value,
+    state,
   );
   return applied(step, header, rules, decision, { view, problems });
 }
 
 const NO_PLAN: Read<Plan | null> = { kind: "read", value: null };
+
+function heldVerdict(step: Step, state: TickState | null): HeldVerdict | null {
+  const { sessionPid, tickPid, processExists } = step.host;
+  const pid = otherSession(state, sessionPid, step.command.takeOver);
+  if (pid === null) return null;
+  const ownExists = sessionPid !== null && processExists(sessionPid);
+  const liveness = livenessOf(processExists(pid), ownExists, tickPid);
+  return liveness === "gone" ? null : { kind: "held", pid, seen: liveness === "alive" };
+}
+
+function takenOver(step: Step, state: TickState | null): TickState | null {
+  const { sessionPid } = step.host;
+  const { takeOver } = step.command;
+  if (state === null || takeOver === null) return state;
+  if (otherSession(state, sessionPid, null) !== takeOver) return state;
+  const moved = { ...state, session: sessionPid };
+  replaceFile(step.site.statePath, renderState(moved));
+  return moved;
+}
 
 function askBeforeFacts(step: Step, text: string): readonly string[] | null {
   const stopLines = standingStopLines(step.site.book, text);
@@ -309,8 +378,9 @@ function applied(
   if (decision.kind === "ask" && decision.runStop) {
     recordRunStop(site.book, launchMark(command.run));
   }
-  const state =
+  const decided =
     decision.kind === "launch" ? launchedState(decision.state, args, nowSeconds) : decision.state;
+  const state = { ...decided, session: step.host.sessionPid };
   replaceFile(site.statePath, renderState(state));
   placeMarker(site.markerPath, markerOf(state, header.slug, realpathSync(site.root), nowSeconds));
   return { verdict: decision, args };
