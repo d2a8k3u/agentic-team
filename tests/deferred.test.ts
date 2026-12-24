@@ -636,6 +636,25 @@ describe("DeferredCommandTest", () => {
     }
   });
 
+  test("claim that cannot be stored is refused and stays pending", { skip: RUNS_AS_ROOT }, () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, "git clean -fd");
+    assert.equal(deferred("approve", flow.book, "WO-1", key)[0], 0);
+    const claims = join(flow.store, "ran");
+    chmodSync(claims, READ_ONLY_DIR);
+
+    try {
+      assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
+        2,
+        "",
+        "deferred store unreadable (EACCES)\n",
+      ]);
+      assert.deepEqual(recordNames(flow), [`${key}.json`]);
+    } finally {
+      chmodSync(claims, OWNER_ONLY_DIR);
+    }
+  });
+
   test("arguments outside the command shapes are refused with the usage", () => {
     const flow = newFlow(handoverGate(1));
     const approveUsage = "usage: deferred.ts approve BOOK WO-n KEY...|none\n";

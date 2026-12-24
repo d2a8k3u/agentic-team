@@ -144,8 +144,12 @@ function bookStep(call: Call, text: string, stamp: string): BookStep {
 }
 
 function storedRecords(flowDir: string): readonly StoredRecord[] {
+  return refusingUnreadableStore(() => readDeferred(flowDir));
+}
+
+function refusingUnreadableStore<Result>(access: () => Result): Result {
   try {
-    return readDeferred(flowDir);
+    return access();
   } catch (error) {
     if (error instanceof StoreUnreadable) throw new UsageError(error.message);
     throw error;
@@ -179,7 +183,8 @@ function claimed(site: GateSite, key: string): BookStep {
   const removal = directoryExists(pending.record.cwd)
     ? null
     : decisions(site, OUTCOME_TITLE, [outcomeDecision(gate, key, { kind: "directory-removed" })]);
-  if (!claimRecord(site.flowDir, gate, key)) throw alreadyClaimed(gate, key);
+  const isClaimedNow = refusingUnreadableStore(() => claimRecord(site.flowDir, gate, key));
+  if (!isClaimedNow) throw alreadyClaimed(gate, key);
   return removal === null
     ? { addition: "", result: [runBlock(pending.record)] }
     : { addition: removal.addition, result: [DIRECTORY_REMOVED] };
