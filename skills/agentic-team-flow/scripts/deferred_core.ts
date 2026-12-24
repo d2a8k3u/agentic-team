@@ -33,9 +33,12 @@ export class RecordRefused extends Error {
   }
 }
 
+const RECORDERS_RACING_PAST_CAP = 4;
 export const RECORD_CAP = 100;
+export const PENDING_READ_CAP = RECORD_CAP + RECORDERS_RACING_PAST_CAP;
 export const CORRUPT_CODE = "corrupt";
 export const APPROVAL_TITLE = "Deferred commands";
+export const CLAIM_TITLE = "Deferred command claim";
 export const OUTCOME_TITLE = "Deferred command outcome";
 export const DIRECTORY_REMOVED = "not run: directory removed";
 export const NOT_RUN_ARGUMENT = "not-run";
@@ -72,11 +75,13 @@ const APPROVAL_PATTERN = new RegExp(
 const GATE_REASON_PREFIX = "gate ";
 const RAN_ONCE = "ran once by the dispatcher";
 const NOT_RUN = "not run";
+const CLAIMED = "claimed";
+const RUN_RIGHT_TAKEN = "run right taken, never rerun";
 const LARGEST_EXIT_STATUS = 255;
 const EXIT_STATUS_PATTERN = /^(?:0|[1-9]\d{0,2})$/u;
-const OUTCOME_PATTERN = new RegExp(
-  `^deferred (?<key>${KEY}) · gate (?<gate>${WORK_ORDER}) · (?:exit (?:0|[1-9]\\d{0,2})|${NOT_RUN}|${DIRECTORY_REMOVED})$`,
-  "u",
+const CLAIM_PATTERN = gateDecisionPattern(CLAIMED);
+const OUTCOME_PATTERN = gateDecisionPattern(
+  `(?:exit (?:0|[1-9]\\d{0,2})|${NOT_RUN}|${DIRECTORY_REMOVED})`,
 );
 const NO_ENTRIES = "deferred: none";
 const LISTING_RANK: Readonly<Record<ListedRecord["kind"], number>> = {
@@ -104,7 +109,12 @@ export function isRecordable(record: DeferredRecord, roles: ReadonlySet<string>)
 
 function isCommand(command: string): boolean {
   const bytes = Buffer.byteLength(command, "utf8");
-  return bytes >= 1 && bytes <= COMMAND_MAX_BYTES && !LONE_SURROGATE.test(command);
+  return (
+    bytes >= 1 &&
+    bytes <= COMMAND_MAX_BYTES &&
+    !LONE_SURROGATE.test(command) &&
+    !command.includes(DIGEST_FIELD_SEPARATOR)
+  );
 }
 
 function isDirectoryPath(cwd: string): boolean {
@@ -224,26 +234,41 @@ export function withoutSettled(
   records: readonly StoredRecord[],
   entries: readonly Entry[],
 ): readonly StoredRecord[] {
-  const settled = settledClaims(entries);
+  const settled = decidedClaims(entries, OUTCOME_PATTERN);
   return records.filter(
     (record) => record.kind !== "claimed" || !settled.has(claimOf(record.gate, record.key)),
   );
 }
 
 export function hasOutcome(entries: readonly Entry[], gate: string, key: string): boolean {
-  return settledClaims(entries).has(claimOf(gate, key));
+  return decidedClaims(entries, OUTCOME_PATTERN).has(claimOf(gate, key));
+}
+
+export function hasClaim(entries: readonly Entry[], gate: string, key: string): boolean {
+  return decidedClaims(entries, CLAIM_PATTERN).has(claimOf(gate, key));
 }
 
 function claimOf(gate: string, key: string): string {
   return `${gate} ${key}`;
 }
 
-function settledClaims(entries: readonly Entry[]): ReadonlySet<string> {
+function gateDecisionPattern(result: string): RegExp {
+  return new RegExp(
+    `^${gateDecisionText(`(?<gate>${WORK_ORDER})`, `(?<key>${KEY})`, result)}$`,
+    "u",
+  );
+}
+
+function gateDecisionText(gate: string, key: string, result: string): string {
+  return `deferred ${key} · gate ${gate} · ${result}`;
+}
+
+function decidedClaims(entries: readonly Entry[], decision: RegExp): ReadonlySet<string> {
   return new Set(
     entries
       .filter((entry) => isDispatcherDecision(entry, DISPATCHER))
       .flatMap((entry) => {
-        const groups = OUTCOME_PATTERN.exec(fieldOf(entry, "Decision") ?? "")?.groups;
+        const groups = decision.exec(fieldOf(entry, "Decision") ?? "")?.groups;
         return groups?.gate === undefined || groups.key === undefined
           ? []
           : [claimOf(groups.gate, groups.key)];
@@ -299,9 +324,18 @@ export function parseOutcome(argument: string): Outcome | null {
   return status <= LARGEST_EXIT_STATUS ? { kind: "exit", status } : null;
 }
 
+export function claimDecision(gate: string, key: string): readonly string[] {
+  return [
+    `Decision: ${gateDecisionText(gate, key, CLAIMED)}`,
+    `Why: ${RUN_RIGHT_TAKEN}`,
+    `By: ${DISPATCHER}`,
+    `Answers: ${NO_REFERENCE}`,
+  ];
+}
+
 export function outcomeDecision(gate: string, key: string, outcome: Outcome): readonly string[] {
   return [
-    `Decision: deferred ${key} · gate ${gate} · ${resultOf(outcome)}`,
+    `Decision: ${gateDecisionText(gate, key, resultOf(outcome))}`,
     `Why: ${outcome.kind === "exit" ? RAN_ONCE : NOT_RUN}`,
     `By: ${DISPATCHER}`,
     `Answers: ${NO_REFERENCE}`,

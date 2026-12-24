@@ -1,4 +1,5 @@
-import { lstatSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readSmallFile, replaceFile } from "./atomic_file.ts";
 import type { Entry } from "./book_core.ts";
@@ -10,6 +11,7 @@ import {
   isRecordable,
   KEY_PATTERN,
   PENDING_NAME_PATTERN,
+  PENDING_READ_CAP,
   parseRecord,
   RECORD_CAP,
   RecordRefused,
@@ -31,13 +33,17 @@ const RECORD_SUFFIX = ".json";
 const STORE_DIR_MODE = 0o700;
 const RECORD_MAX_BYTES = 64 * 1_024;
 const NOT_DIRECTORY_CODE = "not-directory";
+const TOO_MANY_CODE = "too-many";
 const UNKNOWN_CODE = "unknown";
 const EXISTS_CODE = "EEXIST";
 const ABSENT_CODE = "ENOENT";
 const NOT_RECORDABLE = "not recordable";
 const STORE_FULL = "store full";
+const SYNTAX_CHECK_TIMEOUT_MS = 10_000;
 
 type FolderKind = "absent" | "directory" | "foreign";
+
+export type RunDirectory = "real" | "linked" | "absent";
 
 interface StoreListing {
   readonly pendingKeys: readonly string[];
@@ -135,6 +141,7 @@ function storeListing(store: string): StoreListing | null {
     const key = PENDING_NAME_PATTERN.exec(name)?.groups?.key;
     if (key === undefined) foreign += 1;
     else pendingKeys.push(key);
+    if (pendingKeys.length > PENDING_READ_CAP) throw new StoreUnreadable(TOO_MANY_CODE);
   }
   const claims = claimListing(join(store, CLAIMED_DIR_NAME));
   return { pendingKeys, claimed: claims.claimed, foreign: foreign + claims.foreign };
@@ -196,13 +203,25 @@ function renamedOnce(from: string, to: string): boolean {
   }
 }
 
-export function directoryExists(path: string): boolean {
+export function runDirectory(path: string): RunDirectory {
   try {
-    return statSync(path).isDirectory();
+    if (!statSync(path).isDirectory()) return "absent";
+    return realpathSync(path) === path ? "real" : "linked";
   } catch (error) {
-    if (isSystemError(error)) return false;
+    if (isSystemError(error)) return "absent";
     throw error;
   }
+}
+
+export function parsesAsShell(command: string): boolean {
+  const { error, status } = spawnSync("bash", ["-n"], {
+    input: command,
+    shell: false,
+    stdio: ["pipe", "ignore", "ignore"],
+    timeout: SYNTAX_CHECK_TIMEOUT_MS,
+  });
+  if (error !== undefined) throw error;
+  return status === 0;
 }
 
 export function deferredGateLines(flowDir: string, entries: readonly Entry[]): readonly string[] {

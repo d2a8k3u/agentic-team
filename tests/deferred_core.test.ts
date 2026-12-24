@@ -128,6 +128,7 @@ describe("DeferredRecordTest", () => {
       ["command over cap in bytes", { ...RECORD, command: "é".repeat(COMMAND_MAX_BYTES / 2 + 1) }],
       ["empty command", { ...RECORD, command: "" }],
       ["lone surrogate", { ...RECORD, command: "echo \ud800" }],
+      ["command with NUL", { ...RECORD, command: "echo a\0b" }],
       ["negative time", { ...RECORD, at: -1 }],
       ["fractional time", { ...RECORD, at: 1.5 }],
       ["time no date holds", { ...RECORD, at: Number.MAX_SAFE_INTEGER }],

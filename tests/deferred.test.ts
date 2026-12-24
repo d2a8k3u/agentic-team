@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -51,6 +52,7 @@ const ROLE = "engineer";
 const CHILD_TIMEOUT_MS = 60_000;
 const PARALLEL_RECORDERS = 20;
 const RECORD_CAP = 100;
+const PENDING_READ_CAP = 104;
 const RECORD_MAX_BYTES = 64 * 1_024;
 const LINE_CHAR_CAP = 200;
 const PERMISSION_BITS = 0o777;
@@ -183,10 +185,18 @@ describe("DeferredStoreTest", () => {
   test("record that is not recordable is refused before any write", () => {
     const flow = newFlow(handoverGate(1));
 
-    assert.throws(() => recordDeferred(flow.dir, { ...recordOf("ls", flow.dir), role: "oracle" }), {
-      name: "RecordRefused",
-      message: "deferred command not recorded: not recordable",
-    });
+    const notRecordable: ReadonlyArray<readonly [string, DeferredRecord]> = [
+      ["unknown role", { ...recordOf("ls", flow.dir), role: "oracle" }],
+      ["command with NUL", recordOf("ls\0-la", flow.dir)],
+    ];
+
+    for (const [name, record] of notRecordable) {
+      assert.throws(
+        () => recordDeferred(flow.dir, record),
+        { name: "RecordRefused", message: "deferred command not recorded: not recordable" },
+        name,
+      );
+    }
     assert.equal(existsSync(flow.store), false);
   });
 
@@ -292,6 +302,25 @@ describe("DeferredStoreTest", () => {
       lines.slice(1),
       keys.map((key, index) => pendingLine(key, commands[index] ?? "", flow.dir)).sort(),
     );
+  });
+
+  test("store holding more pending names than the read cap is unreadable", () => {
+    const flow = newFlow(handoverGate(1));
+    const names = Array.from(
+      { length: PENDING_READ_CAP + 1 },
+      (_, index) => `${index.toString(16).padStart(32, "0")}.json`,
+    );
+    for (const name of names.slice(0, PENDING_READ_CAP)) planted(flow, name, "{}");
+    assert.equal(listing(flow)[0], `deferred: ${PENDING_READ_CAP} entries`);
+
+    planted(flow, names[PENDING_READ_CAP] ?? "", "{}");
+
+    assert.deepEqual(listing(flow), ["deferred: store unreadable (too-many) · nothing runs"]);
+    assert.deepEqual(deferred("approve", flow.book, "WO-1", KEY_A), [
+      2,
+      "",
+      "deferred store unreadable (too-many)\n",
+    ]);
   });
 
   test("handover gate without a store lists none", () => {
@@ -437,13 +466,69 @@ describe("DeferredCommandTest", () => {
     ]);
   });
 
-  test("claim is refused once the book holds its outcome", () => {
+  test("claim stays taken in the book when its file is moved back", () => {
     const flow = newFlow(handoverGate(1));
     const key = recorded(flow, "git clean -fd");
     approvedAndClaimed(flow, "WO-1", key);
-    assert.equal(deferred("outcome", flow.book, "WO-1", key, "0")[0], 0);
+    renameSync(join(flow.store, "ran", `WO-1-${key}.json`), join(flow.store, `${key}.json`));
+
+    assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
+      2,
+      "",
+      `${key} is already claimed at gate WO-1\n`,
+    ]);
+    assert.deepEqual(recordNames(flow), [`${key}.json`]);
+    assert.ok(
+      bookText(flow).endsWith(
+        "## DEC-2 · 2026-10-01 13:00 · dispatcher · Deferred command claim\n" +
+          `- Decision: deferred ${key} · gate WO-1 · claimed\n` +
+          "- Why: run right taken, never rerun\n- By: dispatcher\n- Answers: none\n",
+      ),
+    );
+  });
+
+  test("command that would close the run block is not claimable", () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, ": ) ; rm -rf src ; ( :");
+    assert.equal(deferred("approve", flow.book, "WO-1", key)[0], 0);
+    const approvedOnly = bookText(flow);
+
+    assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
+      2,
+      "",
+      `${key} is not a complete shell command\n`,
+    ]);
+    assert.equal(bookText(flow), approvedOnly);
+    assert.deepEqual(recordNames(flow), [`${key}.json`]);
+  });
+
+  test("directory swapped for a link is not claimable", () => {
+    const flow = newFlow(handoverGate(1));
+    const directory = join(flow.dir, "work");
+    mkdirSync(directory);
+    const key = recorded(flow, "git clean -fd", directory);
+    assert.equal(deferred("approve", flow.book, "WO-1", key)[0], 0);
+    const approvedOnly = bookText(flow);
+    rmSync(directory, { recursive: true });
+    symlinkSync(tempDir(), directory);
+
+    assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
+      2,
+      "",
+      `${key} directory is reached through a link\n`,
+    ]);
+    assert.equal(bookText(flow), approvedOnly);
+    assert.deepEqual(recordNames(flow), [`${key}.json`]);
+  });
+
+  test("claim is refused once the book holds its outcome", () => {
+    const flow = newFlow(handoverGate(1));
+    const directory = join(flow.dir, "removed");
+    const key = recorded(flow, "git clean -fd", directory);
+    approvedAndClaimed(flow, "WO-1", key);
     rmSync(join(flow.store, "ran", `WO-1-${key}.json`));
-    recorded(flow, "git clean -fd");
+    mkdirSync(directory);
+    recorded(flow, "git clean -fd", directory);
 
     assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
       2,
@@ -521,19 +606,19 @@ describe("DeferredCommandTest", () => {
     ]);
     assert.equal(bookText(flow), claimedOnly);
 
-    assert.deepEqual(deferred("outcome", flow.book, "WO-1", ran, "3"), [0, "DEC-2\n", ""]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", ran, "3"), [0, "DEC-4\n", ""]);
     assert.deepEqual(deferred("outcome", flow.book, "WO-1", skipped, "not-run"), [
       0,
-      "DEC-3\n",
+      "DEC-5\n",
       "",
     ]);
 
     assert.equal(
       bookText(flow).slice(claimedOnly.length),
-      "\n## DEC-2 · 2026-10-01 13:00 · dispatcher · Deferred command outcome\n" +
+      "\n## DEC-4 · 2026-10-01 13:00 · dispatcher · Deferred command outcome\n" +
         `- Decision: deferred ${ran} · gate WO-1 · exit 3\n` +
         "- Why: ran once by the dispatcher\n- By: dispatcher\n- Answers: none\n" +
-        "\n## DEC-3 · 2026-10-01 13:00 · dispatcher · Deferred command outcome\n" +
+        "\n## DEC-5 · 2026-10-01 13:00 · dispatcher · Deferred command outcome\n" +
         `- Decision: deferred ${skipped} · gate WO-1 · not run\n` +
         "- Why: not run\n- By: dispatcher\n- Answers: none\n",
     );
@@ -553,7 +638,7 @@ describe("DeferredCommandTest", () => {
     const key = recorded(flow, "git clean -fd");
     approvedAndClaimed(flow, "WO-1", key);
     assert.equal(deferred("outcome", flow.book, "WO-1", key, "0")[0], 0);
-    appendEntries(flow, ...amendedIntoSecondGate(3));
+    appendEntries(flow, ...amendedIntoSecondGate(4));
     recorded(flow, "git clean -fd");
 
     assert.equal(deferred("claim", flow.book, "WO-3", key)[0], 2);
@@ -565,7 +650,7 @@ describe("DeferredCommandTest", () => {
     approvedAndClaimed(flow, "WO-3", key);
 
     assert.deepEqual(listing(flow), ["deferred: 1 entries", unknownOutcomeLine(key, "WO-3")]);
-    assert.deepEqual(deferred("outcome", flow.book, "WO-3", key, "0"), [0, "DEC-5\n", ""]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-3", key, "0"), [0, "DEC-7\n", ""]);
     assert.deepEqual(listing(flow), ["deferred: none"]);
   });
 

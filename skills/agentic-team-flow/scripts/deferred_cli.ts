@@ -19,7 +19,10 @@ import {
   APPROVAL_TITLE,
   approvalDecisions,
   approvedKeys,
+  CLAIM_TITLE,
+  claimDecision,
   DIRECTORY_REMOVED,
+  hasClaim,
   hasOutcome,
   KEY_PATTERN,
   NOT_RUN_ARGUMENT,
@@ -32,7 +35,13 @@ import {
   type StoredRecord,
   WORK_ORDER_PATTERN,
 } from "./deferred_core.ts";
-import { claimRecord, directoryExists, readDeferred, StoreUnreadable } from "./deferred_shell.ts";
+import {
+  claimRecord,
+  parsesAsShell,
+  readDeferred,
+  runDirectory,
+  StoreUnreadable,
+} from "./deferred_shell.ts";
 import { stampOf } from "./stamp.ts";
 
 const NO_KEYS_ARGUMENT = "none";
@@ -175,19 +184,28 @@ function claimed(site: GateSite, key: string): BookStep {
     throw new UsageError(`${key} is not approved at gate ${gate}`);
   }
   const stored = storedRecords(site.flowDir);
-  if (hasOutcome(site.entries, gate, key) || isClaimed(stored, gate, key)) {
-    throw alreadyClaimed(gate, key);
-  }
+  const isTaken =
+    hasClaim(site.entries, gate, key) ||
+    hasOutcome(site.entries, gate, key) ||
+    isClaimed(stored, gate, key);
+  if (isTaken) throw alreadyClaimed(gate, key);
   const pending = stored.find((record) => record.kind === "pending" && record.key === key);
   if (pending?.kind !== "pending") throw notPending(key);
-  const removal = directoryExists(pending.record.cwd)
-    ? null
-    : decisions(site, OUTCOME_TITLE, [outcomeDecision(gate, key, { kind: "directory-removed" })]);
+  const directory = runDirectory(pending.record.cwd);
+  if (directory === "linked") throw new UsageError(`${key} directory is reached through a link`);
+  if (directory === "real" && !parsesAsShell(pending.record.command)) {
+    throw new UsageError(`${key} is not a complete shell command`);
+  }
+  const { addition } =
+    directory === "absent"
+      ? decisions(site, OUTCOME_TITLE, [outcomeDecision(gate, key, { kind: "directory-removed" })])
+      : decisions(site, CLAIM_TITLE, [claimDecision(gate, key)]);
   const isClaimedNow = refusingUnreadableStore(() => claimRecord(site.flowDir, gate, key));
   if (!isClaimedNow) throw alreadyClaimed(gate, key);
-  return removal === null
-    ? { addition: "", result: [runBlock(pending.record)] }
-    : { addition: removal.addition, result: [DIRECTORY_REMOVED] };
+  return {
+    addition,
+    result: [directory === "absent" ? DIRECTORY_REMOVED : runBlock(pending.record)],
+  };
 }
 
 function alreadyClaimed(gate: string, key: string): UsageError {
