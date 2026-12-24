@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative } from "node:path";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readWakeFacts } from "../skills/agentic-team-flow/scripts/wake_shell.ts";
+import { tempDir } from "./support.ts";
+
+const REPO = join(import.meta.dirname, "..");
+const WAKE_SCRIPT = join(REPO, "skills", "agentic-team-flow", "scripts", "wake.ts");
+const FIRST_POLL_MS = 5_000;
+const SAIGON = "Asia/Saigon";
+const SAIGON_OFFSET_SECONDS = 25_200;
+const DUE_RESET = Math.floor(Date.now() / 1000) - 300;
+const LAUNCHED = DUE_RESET - 3_600;
+const USAGE = {
+  fiveHour: { usedPercent: 91, resetsAt: DUE_RESET + 7_200 },
+  sevenDay: null,
+  writtenAt: LAUNCHED,
+};
+const NO_ACCESS = 0o000;
+const OWNER_ONLY_DIR = 0o700;
+const RUNS_AS_ROOT = process.getuid?.() === 0;
+
+interface Project {
+  readonly cwd: string;
+  readonly dataDir: string;
+}
+
+function project(): Project {
+  const dataDir = tempDir();
+  writeFileSync(join(dataDir, "usage.json"), `${JSON.stringify(USAGE)}\n`);
+  return { cwd: tempDir(), dataDir };
+}
+
+function flowDir(cwd: string, dir: string): string {
+  const path = join(cwd, ".agent-docs", dir);
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
+function dueMarkerOf(cwd: string, slug: string): Record<string, unknown> {
+  return { slug, wakeAt: DUE_RESET, since: LAUNCHED, root: cwd };
+}
+
+function dueFlow(cwd: string, dir: string, slug: string = dir): void {
+  const marker = join(flowDir(cwd, dir), "flow-active");
+  writeFileSync(marker, `${JSON.stringify(dueMarkerOf(cwd, slug))}\n`);
+}
+
+function wakeLine(slug: string): string {
+  const saigonClock = new Date((DUE_RESET + SAIGON_OFFSET_SECONDS) * 1000).toISOString();
+  const time = saigonClock.slice(11, 16);
+  return `agentic-team wake: usage reset ${time} +07:00 passed · resume team flow ${slug}`;
+}
+
+function unreadableLine(dir: string, code: string): string {
+  return `agentic-team wake: ${dir} marker unreadable (${code})`;
+}
+
+function treeState(root: string): readonly string[] {
+  const below = readdirSync(root, { recursive: true, withFileTypes: true }).map((entry) =>
+    join(entry.parentPath, entry.name),
+  );
+  return [root, ...below].sort().map((path) => {
+    const { mode, size, mtimeNs } = lstatSync(path, { bigint: true });
+    return `${path} ${mode} ${size} ${mtimeNs}`;
+  });
+}
+
+async function firstPollOutput({ cwd, dataDir }: Project, lastLine: string): Promise<string> {
+  const child = spawn(process.execPath, [WAKE_SCRIPT, dataDir], {
+    cwd,
+    env: { ...process.env, TZ: SAIGON },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = once(child, "exit");
+  const deadline = new AbortController();
+  try {
+    let stdout = "";
+    const printed = new Promise<void>((resolve) => {
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+        if (stdout.endsWith(`${lastLine}\n`)) resolve();
+      });
+    });
+    const timedOut = sleep(FIRST_POLL_MS, undefined, { signal: deadline.signal });
+    await Promise.race([printed, exited, timedOut]);
+    return stdout;
+  } finally {
+    deadline.abort();
+    child.kill();
+    await exited;
+  }
+}
+
+test("due marker prints one line and writes nothing", async () => {
+  const flow = project();
+  dueFlow(flow.cwd, "s");
+  const before = [treeState(flow.cwd), treeState(flow.dataDir)];
+
+  assert.equal(await firstPollOutput(flow, wakeLine("s")), `${wakeLine("s")}\n`);
+
+  assert.deepEqual([treeState(flow.cwd), treeState(flow.dataDir)], before);
+});
+
+test("fifo marker does not block the poll", async () => {
+  const flow = project();
+  execFileSync("mkfifo", [join(flowDir(flow.cwd, "a"), "flow-active")]);
+  dueFlow(flow.cwd, "b");
+
+  assert.equal(
+    await firstPollOutput(flow, wakeLine("b")),
+    `${unreadableLine("a", "not-regular")}\n${wakeLine("b")}\n`,
+  );
+});
+
+test("link to /dev/zero is refused, not read", async () => {
+  const flow = project();
+  symlinkSync("/dev/zero", join(flowDir(flow.cwd, "z"), "flow-active"));
+
+  assert.equal(
+    await firstPollOutput(flow, unreadableLine("z", "ELOOP")),
+    `${unreadableLine("z", "ELOOP")}\n`,
+  );
+});
+
+test("dir name with a newline is skipped", async () => {
+  const flow = project();
+  dueFlow(flow.cwd, "x\ny", "hidden");
+  dueFlow(flow.cwd, "b");
+
+  assert.equal(await firstPollOutput(flow, wakeLine("b")), `${wakeLine("b")}\n`);
+});
+
+test("unreadable dir prints its code once", { skip: RUNS_AS_ROOT }, async (t) => {
+  const flow = project();
+  const locked = flowDir(flow.cwd, "x");
+  chmodSync(locked, NO_ACCESS);
+  t.after(() => chmodSync(locked, OWNER_ONLY_DIR));
+
+  assert.equal(
+    await firstPollOutput(flow, unreadableLine("x", "EACCES")),
+    `${unreadableLine("x", "EACCES")}\n`,
+  );
+});
+
+test("usage file is read only from an absolute data dir", () => {
+  const { cwd, dataDir } = project();
+  const rows: readonly { readonly dataArg: string | undefined; readonly usage: unknown }[] = [
+    { dataArg: dataDir, usage: USAGE },
+    { dataArg: relative(process.cwd(), dataDir), usage: null },
+    { dataArg: undefined, usage: null },
+  ];
+  for (const { dataArg, usage } of rows) {
+    assert.deepEqual(readWakeFacts(cwd, dataArg).usage, usage);
+  }
+});
+
+test("docs dir that cannot be listed is one failure, an absent one is none", () => {
+  const { cwd, dataDir } = project();
+  assert.deepEqual(readWakeFacts(cwd, dataDir).failures, []);
+
+  writeFileSync(join(cwd, ".agent-docs"), "");
+
+  assert.deepEqual(readWakeFacts(cwd, dataDir), {
+    flows: [],
+    failures: [{ dir: ".agent-docs", code: "ENOTDIR" }],
+    usage: USAGE,
+  });
+});
+
+test("monitors json matches the design", () => {
+  const monitors = JSON.parse(readFileSync(join(REPO, "monitors", "monitors.json"), "utf8"));
+
+  assert.deepEqual(monitors, [
+    {
+      name: "wake",
+      command: `node "\${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/scripts/wake.ts" "\${CLAUDE_PLUGIN_DATA}"`,
+      description: "Wakes a waiting agentic-team flow after a usage reset",
+      when: "always",
+    },
+  ]);
+});

@@ -150,13 +150,17 @@ function reachedReset(window: UsageWindow | null, reservePercent: number): reado
   return window !== null && window.usedPercent >= reservePercent ? [window.resetsAt] : [];
 }
 
-export function reserveWait(usage: UsageRecord | null, nowSeconds: number): number | null {
+export function reserveResets(usage: UsageRecord | null, nowSeconds: number): readonly number[] {
   const live = liveUsage(usage, nowSeconds);
-  if (live === null) return null;
-  const resets = [
+  if (live === null) return [];
+  return [
     ...reachedReset(live.fiveHour, FIVE_HOUR_RESERVE_PERCENT),
     ...reachedReset(live.sevenDay, SEVEN_DAY_RESERVE_PERCENT),
   ];
+}
+
+export function reserveWait(usage: UsageRecord | null, nowSeconds: number): number | null {
+  const resets = reserveResets(usage, nowSeconds);
   return resets.length === 0 ? null : Math.max(...resets);
 }
 
