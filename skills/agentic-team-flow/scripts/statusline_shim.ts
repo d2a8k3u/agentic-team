@@ -53,7 +53,7 @@ function installShim(
     rmSync(shim, { force: true });
     return refusal;
   }
-  const source = shimSource(pathToFileURL(join(skillDir, STATUS_LINE_SCRIPT)).href);
+  const source = shimSource(pathToFileURL(join(skillDir, STATUS_LINE_SCRIPT)).href, skillDir);
   if (holdsSource(shim, source)) return null;
   mkdirSync(dataDir, { recursive: true, mode: DATA_DIR_MODE });
   replaceFile(shim, source);

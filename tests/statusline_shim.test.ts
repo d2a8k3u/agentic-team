@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -13,13 +12,17 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
-import { STATUS_LINE_SHIM, shimSource } from "../skills/agentic-team-flow/scripts/usage_core.ts";
-import { runNode, tempDir } from "./support.ts";
+import { shimSource } from "../skills/agentic-team-flow/scripts/usage_core.ts";
+import {
+  hookEnv,
+  type Plugin,
+  pluginCopy,
+  pluginInsideProjectEnv,
+  runHook,
+} from "./plugin_copy.ts";
+import { tempDir } from "./support.ts";
 
 const REPO = join(import.meta.dirname, "..");
-const SKILL_PATH = join("skills", "agentic-team-flow");
-const REPO_SCRIPTS = join(REPO, SKILL_PATH, "scripts");
 const NOT_WRITTEN = "agentic-team: status line shim not written: ";
 const UNEXPANDED_DATA_DIR = `\${CLAUDE_PLUGIN_DATA}`;
 const HOOK_COMMAND = `node "\${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/scripts/statusline_shim.ts"`;
@@ -30,57 +33,6 @@ const OWNER_ONLY_DIR = 0o700;
 const READ_ONLY_DIR = 0o500;
 const RUNS_AS_ROOT = process.getuid?.() === 0;
 const SHIM_CURRENT = { status: 0, stdout: "", stderr: "" };
-
-interface Plugin {
-  readonly root: string;
-  readonly plugin: string;
-  readonly skillDir: string;
-  readonly hook: string;
-  readonly projectDir: string;
-  readonly dataDir: string;
-  readonly shim: string;
-  readonly shimSource: string;
-}
-
-function pluginCopy(): Plugin {
-  const root = tempDir();
-  const plugin = join(root, "plugin");
-  const skillDir = join(plugin, SKILL_PATH);
-  const scripts = join(skillDir, "scripts");
-  mkdirSync(scripts, { recursive: true });
-  for (const name of readdirSync(REPO_SCRIPTS)) {
-    if (name.endsWith(".ts") || name === "package.json") {
-      copyFileSync(join(REPO_SCRIPTS, name), join(scripts, name));
-    }
-  }
-  const dataDir = join(tempDir(), "data", "agentic-team-marketplace");
-  return {
-    root,
-    plugin,
-    skillDir,
-    hook: join(scripts, "statusline_shim.ts"),
-    projectDir: tempDir(),
-    dataDir,
-    shim: join(dataDir, STATUS_LINE_SHIM),
-    shimSource: shimSource(pathToFileURL(join(scripts, "statusline.ts")).href),
-  };
-}
-
-function hookEnv(copy: Plugin): { CLAUDE_PLUGIN_DATA: string; CLAUDE_PROJECT_DIR: string } {
-  return { CLAUDE_PLUGIN_DATA: copy.dataDir, CLAUDE_PROJECT_DIR: copy.projectDir };
-}
-
-function pluginInsideProjectEnv(copy: Plugin): Record<string, string> {
-  return { ...hookEnv(copy), CLAUDE_PROJECT_DIR: copy.root };
-}
-
-function runHook(
-  copy: Plugin,
-  env: Record<string, string> = hookEnv(copy),
-  cwd: string = copy.projectDir,
-): { status: number | null; stdout: string; stderr: string } {
-  return runNode(copy.hook, [], { cwd, env: { PATH: process.env.PATH, ...env } });
-}
 
 function refusedWith(reason: string): { status: number; stdout: string; stderr: string } {
   return { status: 2, stdout: "", stderr: `${NOT_WRITTEN}${reason}\n` };
@@ -109,7 +61,7 @@ test("hook writes the shim once", () => {
 test("stale shim is rewritten", () => {
   const copy = pluginCopy();
   mkdirSync(copy.dataDir, { recursive: true });
-  writeFileSync(copy.shim, shimSource("file:///old/version/statusline.ts"));
+  writeFileSync(copy.shim, shimSource("file:///old/version/scripts/statusline.ts", "/old/version"));
 
   assert.deepEqual(runHook(copy), SHIM_CURRENT);
 

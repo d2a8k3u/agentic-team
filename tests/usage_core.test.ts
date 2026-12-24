@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, parse } from "node:path";
 import { test } from "node:test";
 import {
   liveUsage,
   parseUsage,
   renderUsage,
+  STATUS_LINE_SHIM,
   shimRefusal,
   shimSource,
   statusLineText,
@@ -11,12 +14,24 @@ import {
   type UsageWindow,
   usageFromStatusLine,
 } from "../skills/agentic-team-flow/scripts/usage_core.ts";
+import { runNode, tempDir } from "./support.ts";
 
 const NOW = 1_798_000_000;
 const FIVE_HOUR_RESET = NOW + 3_600;
 const SEVEN_DAY_RESET = NOW + 400_000;
 const PROJECT = "/a/proj";
 const CACHED_SKILL = "/home/u/.claude/plugins/cache/agentic-team/1.0.0/skills/agentic-team-flow";
+const IMPORTED_LINE = "imported\n";
+const SESSION_CAN_WRITE_LINE = "usage: off · session can write the plugin\n";
+const IMPORTED_PRINTER =
+  'data:text/javascript,export function runStatusLine() { console.log("imported"); }';
+
+function shimLine(skillDir: string, sessionDir: string): string {
+  const shim = join(tempDir(), STATUS_LINE_SHIM);
+  writeFileSync(shim, shimSource(IMPORTED_PRINTER, skillDir));
+  const input = JSON.stringify({ workspace: { project_dir: sessionDir, added_dirs: [] } });
+  return runNode(shim, [], { input }).stdout;
+}
 
 function stdinWith(rateLimits: unknown): unknown {
   return {
@@ -170,14 +185,32 @@ test("shim refusal", () => {
   }
 });
 
-test("shim source quotes the path", () => {
-  const script = '/plug ins/"quoted"/statusline.ts';
-  assert.equal(
-    shimSource(script),
-    [
-      'import { runStatusLine } from "/plug ins/\\"quoted\\"/statusline.ts";',
-      "await runStatusLine(import.meta.dirname);",
-      "",
-    ].join("\n"),
-  );
+test("shim allows exactly the session dirs the hook allows", () => {
+  const root = tempDir();
+  const skill = join(root, "plugin", "skills", "agentic-team-flow");
+  const sessionDirs: readonly string[] = [
+    skill,
+    join(root, "plugin"),
+    parse(root).root,
+    join(skill, "scripts"),
+    `${skill}-2`,
+    join(root, "project"),
+  ];
+  for (const sessionDir of sessionDirs) mkdirSync(sessionDir, { recursive: true });
+  const verdicts = new Set<string>();
+  for (const sessionDir of sessionDirs) {
+    const hookAllows = shimRefusal(skill, sessionDir, false) === null;
+    const expected = hookAllows ? IMPORTED_LINE : SESSION_CAN_WRITE_LINE;
+
+    assert.equal(shimLine(skill, sessionDir), expected, sessionDir);
+    verdicts.add(expected);
+  }
+  assert.deepEqual([...verdicts].sort(), [IMPORTED_LINE, SESSION_CAN_WRITE_LINE].sort());
+});
+
+test("shim source quotes its paths", () => {
+  const skill = join(tempDir(), 'plug ins "quoted"', "skill");
+  mkdirSync(skill, { recursive: true });
+
+  assert.equal(shimLine(skill, tempDir()), IMPORTED_LINE);
 });

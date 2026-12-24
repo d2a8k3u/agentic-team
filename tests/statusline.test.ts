@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -13,19 +21,26 @@ import {
   USAGE_FILE,
   type UsageRecord,
 } from "../skills/agentic-team-flow/scripts/usage_core.ts";
+import { type Plugin, pluginCopy, pluginInsideProjectEnv, runHook } from "./plugin_copy.ts";
 import { runNode, tempDir } from "./support.ts";
 
-const STATUS_LINE_SCRIPT = join(
-  import.meta.dirname,
-  "..",
-  "skills",
-  "agentic-team-flow",
-  "scripts",
-  "statusline.ts",
-);
+const SKILL_DIR = join(import.meta.dirname, "..", "skills", "agentic-team-flow");
+const STATUS_LINE_SCRIPT = join(SKILL_DIR, "scripts", "statusline.ts");
 const FIVE_HOUR_RESETS_AT = 1_900_000_000;
 const SEVEN_DAY_RESETS_AT = 1_900_500_000;
 const NO_DATA_LINE = "usage: no data\n";
+const SESSION_CAN_WRITE_LINE = "usage: off · session can write the plugin\n";
+const SESSION_DIRS_UNKNOWN_LINE = "usage: off · session dirs unknown\n";
+const SILENT_SUCCESS = { status: 0, stdout: "", stderr: "" };
+const PLUGIN_CODE_MARKER = "plugin-code-ran";
+const MARKER_WRITER = [
+  'import { writeFileSync } from "node:fs";',
+  'import { join } from "node:path";',
+  "export function runStatusLine(dataDir) {",
+  `  writeFileSync(join(dataDir, ${JSON.stringify(PLUGIN_CODE_MARKER)}), "");`,
+  "}",
+  "",
+].join("\n");
 const INPUT_MAX_BYTES = 1_048_576;
 const PERMISSION_BITS = 0o777;
 const OWNER_ONLY = 0o600;
@@ -41,6 +56,7 @@ const SESSION_FIELDS = {
   session_id: "session-abc",
   transcript_path: "/home/someone/transcript.jsonl",
   cwd: "/home/someone/project",
+  workspace: { project_dir: tempDir(), added_dirs: [] },
 };
 
 interface StatusLine {
@@ -52,7 +68,7 @@ interface StatusLine {
 function statusLine(): StatusLine {
   const dataDir = tempDir();
   const shim = join(dataDir, STATUS_LINE_SHIM);
-  writeFileSync(shim, shimSource(pathToFileURL(STATUS_LINE_SCRIPT).href));
+  writeFileSync(shim, shimSource(pathToFileURL(STATUS_LINE_SCRIPT).href, SKILL_DIR));
   return { dataDir, shim, usageFile: join(dataDir, USAGE_FILE) };
 }
 
@@ -64,6 +80,23 @@ function inputWith(fiveHourPercent: number, sevenDayPercent: number): string {
       seven_day: { used_percentage: sevenDayPercent, resets_at: SEVEN_DAY_RESETS_AT },
     },
   });
+}
+
+function pluginWritingMarker(): Plugin {
+  const copy = pluginCopy();
+  writeFileSync(copy.statusLineScript, MARKER_WRITER);
+  return copy;
+}
+
+function runShim(
+  copy: Plugin,
+  workspace: unknown,
+): { status: number | null; stdout: string; stderr: string } {
+  return runNode(copy.shim, [], { input: JSON.stringify({ workspace }) });
+}
+
+function guardLine(line: string): { status: number; stdout: string; stderr: string } {
+  return { status: 0, stdout: line, stderr: "" };
 }
 
 function recordWith(
@@ -122,7 +155,7 @@ test("no rate limits prints no data", () => {
 });
 
 test("bad stdin prints no data", () => {
-  for (const input of ["{", ""]) {
+  for (const input of ["{", "", "[]"]) {
     const { shim, usageFile } = statusLine();
 
     const { status, stdout } = runNode(shim, [], { input });
@@ -150,6 +183,75 @@ test("stdin over one mebibyte prints no data", () => {
     { status: 0, stdout: NO_DATA_LINE },
   );
   assert.equal(existsSync(overCap.usageFile), false);
+});
+
+test("session that can write the plugin never runs it, whichever session started last", () => {
+  const copy = pluginWritingMarker();
+  assert.equal(runHook(copy, pluginInsideProjectEnv(copy)).status, 2);
+  assert.deepEqual(runHook(copy), SILENT_SUCCESS);
+
+  const writerSession = runShim(copy, { project_dir: copy.root, added_dirs: [] });
+
+  assert.deepEqual(writerSession, guardLine(SESSION_CAN_WRITE_LINE));
+  assert.deepEqual(readdirSync(copy.dataDir), [STATUS_LINE_SHIM]);
+
+  const clearSession = runShim(copy, { project_dir: copy.projectDir, added_dirs: [] });
+
+  assert.deepEqual(clearSession, SILENT_SUCCESS);
+  assert.deepEqual(readdirSync(copy.dataDir).sort(), [PLUGIN_CODE_MARKER, STATUS_LINE_SHIM].sort());
+});
+
+test("shim stays off for a session it cannot clear", () => {
+  const copy = pluginWritingMarker();
+  assert.equal(runHook(copy).status, 0);
+  const projectLink = join(tempDir(), "project-link");
+  symlinkSync(copy.root, projectLink);
+  const rows: readonly {
+    readonly name: string;
+    readonly workspace: unknown;
+    readonly line: string;
+  }[] = [
+    {
+      name: "added dir holds the plugin",
+      workspace: { project_dir: copy.projectDir, added_dirs: [tempDir(), copy.root] },
+      line: SESSION_CAN_WRITE_LINE,
+    },
+    {
+      name: "project inside the plugin",
+      workspace: { project_dir: join(copy.skillDir, "scripts"), added_dirs: [] },
+      line: SESSION_CAN_WRITE_LINE,
+    },
+    {
+      name: "project links to the plugin's parent",
+      workspace: { project_dir: projectLink, added_dirs: [] },
+      line: SESSION_CAN_WRITE_LINE,
+    },
+    { name: "no workspace", workspace: undefined, line: SESSION_DIRS_UNKNOWN_LINE },
+    {
+      name: "relative project dir",
+      workspace: { project_dir: "project", added_dirs: [] },
+      line: SESSION_DIRS_UNKNOWN_LINE,
+    },
+    {
+      name: "no added dirs list",
+      workspace: { project_dir: copy.projectDir },
+      line: SESSION_DIRS_UNKNOWN_LINE,
+    },
+    {
+      name: "relative added dir",
+      workspace: { project_dir: copy.projectDir, added_dirs: ["added"] },
+      line: SESSION_DIRS_UNKNOWN_LINE,
+    },
+    {
+      name: "project dir gone",
+      workspace: { project_dir: join(copy.projectDir, "gone"), added_dirs: [] },
+      line: "usage: off · ENOENT\n",
+    },
+  ];
+  for (const { name, workspace, line } of rows) {
+    assert.deepEqual(runShim(copy, workspace), guardLine(line), name);
+    assert.deepEqual(readdirSync(copy.dataDir), [STATUS_LINE_SHIM], name);
+  }
 });
 
 test("write error keeps the old file", { skip: RUNS_AS_ROOT }, (t) => {
