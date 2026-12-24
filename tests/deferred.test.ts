@@ -673,6 +673,16 @@ describe("DeferredCommandTest", () => {
     ]);
   });
 
+  test("claim cut off before its decision stays started and takes its outcome", () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, "git clean -fd");
+    renameSync(join(flow.store, `${key}.json`), join(flow.store, "ran", `WO-1-${key}.json`));
+
+    assert.deepEqual(listing(flow), ["deferred: 1 entries", unknownOutcomeLine(key, "WO-1")]);
+    assert.deepEqual(deferred("outcome", flow.book, "WO-1", key, "not-run"), [0, "DEC-1\n", ""]);
+    assert.deepEqual(listing(flow), ["deferred: none"]);
+  });
+
   test("removed directory is settled without a run", () => {
     const flow = newFlow(handoverGate(1));
     const key = recorded(flow, "git clean -fd", join(flow.dir, "removed"));
