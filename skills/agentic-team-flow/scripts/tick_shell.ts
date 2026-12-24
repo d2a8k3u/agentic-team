@@ -5,6 +5,7 @@ import { readSmallFile, readUpTo, replaceFile } from "./atomic_file.ts";
 import {
   AGENT_DOCS,
   type BookHeader,
+  BRIEF_NAME,
   checkBook,
   checkedAddition,
   type Entry,
@@ -13,6 +14,7 @@ import {
   FLOW,
   highestNumbers,
   type Mark,
+  numberDraft,
   parseBook,
   parseHeader,
   parseMark,
@@ -36,9 +38,20 @@ import { FlowError } from "./flow_core.ts";
 import { flowDocuments, planOfRecord } from "./flow_shell.ts";
 import { isSystemError } from "./paths.ts";
 import type { Plan } from "./plan_core.ts";
+import {
+  applicable,
+  applicationDraft,
+  appliedLines,
+  briefWith,
+  pendingOf,
+  type QueueEntry,
+  type QueuePosition,
+  queuePosition,
+} from "./queue_core.ts";
+import { readQueue, writeQueue } from "./queue_shell.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
-import { stampOf } from "./stamp.ts";
+import { dateOf, stampOf } from "./stamp.ts";
 import { decodeUtf8, utf8OrNull } from "./text.ts";
 import {
   type Decision,
@@ -54,6 +67,7 @@ import {
   otherSession,
   parseState,
   pidOf,
+  problemsAdded,
   type Returned,
   type RunStop,
   renderMarker,
@@ -92,7 +106,7 @@ const OPTIONS = {
   "take-over": { type: "string" },
 } as const satisfies ParseArgsOptionsConfig;
 
-const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed"];
+const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed", "queue"];
 const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID]`;
 const SKILL_DIR = dirname(import.meta.dirname);
 const BOOK_NAME = "book.md";
@@ -100,14 +114,16 @@ const MARKER_NAME = "flow-active";
 const DIAGNOSTIC_ASSIGNEE = "cto";
 const DIAGNOSTIC_DONE_WHEN = "Done when: DONE names the owner's WO or Next none";
 const FAILURE_TEXT_MAX_BYTES = 1_048_576;
+const BRIEF_MAX_BYTES = 1_048_576;
 const STDIN_DESCRIPTOR = 0;
 const MS_PER_SECOND = 1_000;
 const RUN_NOT_VERIFIED = "run not verified · launch mark not passed";
 const FAILURE_TOO_LARGE = "run error · failure text over 1 MiB";
 const USAGE_PRESENT = "usage present";
 const NO_DATA_DIR = "no data dir";
-const NO_USAGE_FILE = "ENOENT";
+const NO_SUCH_FILE = "ENOENT";
 const CORRUPT = "corrupt";
+const NOT_UTF8 = "not-utf8";
 const RESET_PASSED = "reset passed";
 const EXISTENCE_SIGNAL = 0;
 const NO_SUCH_PROCESS = "ESRCH";
@@ -153,9 +169,22 @@ interface UsageRead {
   readonly line: string;
 }
 
-interface Shown {
+interface Enacted {
   readonly verdict: Verdict;
   readonly args: LaunchArgs | null;
+}
+
+interface Shown extends Enacted {
+  readonly applied: readonly string[];
+}
+
+interface ParsedBook {
+  readonly text: string;
+  readonly entries: readonly Entry[];
+}
+
+interface JudgedBook extends ParsedBook {
+  readonly problems: readonly string[];
 }
 
 type HeldVerdict = Extract<Verdict, { readonly kind: "held" }>;
@@ -163,6 +192,10 @@ type HeldVerdict = Extract<Verdict, { readonly kind: "held" }>;
 type Read<Value> =
   | { readonly kind: "read"; readonly value: Value }
   | { readonly kind: "refused"; readonly line: string };
+
+type QueueStep =
+  | { readonly kind: "refused"; readonly line: string }
+  | { readonly kind: "taken"; readonly book: JudgedBook; readonly applied: readonly string[] };
 
 export function main(argv: readonly string[], io: TickIo): number {
   if (wantsHelp(argv)) {
@@ -267,36 +300,40 @@ function tick(command: Command, site: FlowSite, io: TickIo, failure: string): re
   const usage = usageRead(command.dataDir, secondsOf(now));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const step = { command, site, host: io, failure, now, usage: usage.record, zone };
-  const { verdict, args } = settled(step, text, header);
-  return tickLines(verdict, args, usage.line, heredocWord(), zone, header.slug);
+  const { verdict, args, applied } = settled(step, text, header);
+  return tickLines(verdict, args, usage.line, heredocWord(), zone, header.slug, applied);
 }
 
 function settled(step: Step, text: string, header: BookHeader): Shown {
   const { command, site } = step;
   const stored = storedState(site.statePath);
   if (stored.kind === "refused") {
-    return shellAsk(site, askBeforeFacts(step, text) ?? [stored.line]);
+    return shellAsk(site, askBeforeFacts(step, text) ?? [stored.line], []);
   }
   const held = heldVerdict(step, stored.value);
-  if (held !== null) return { verdict: held, args: null };
+  if (held !== null) return { verdict: held, args: null, applied: [] };
   const state = takenOver(step, stored.value);
   const unsettled = askBeforeFacts(step, text);
-  if (unsettled !== null) return shellAsk(site, unsettled);
+  if (unsettled !== null) return shellAsk(site, unsettled, []);
   const rules = loadRules();
-  const view = bookView(text);
-  const problems = [
-    ...checkBook(text, rules.roles, rules.matrix, null),
-    ...packetsProblems(dirname(site.book), rules.roles),
-  ];
+  const runLines = command.run.kind === "marked" ? runProblems(text, command.run.since) : [];
+  const asRead = { text, entries: parseBook(text).entries };
+  const queue: QueueStep =
+    runLines.length > 0
+      ? { kind: "taken", book: judgedBook(asRead, rules), applied: [] }
+      : queueStep(step, asRead, rules);
+  if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
+  const view = bookView(queue.book.text, queue.book.entries);
+  const problems = [...queue.book.problems, ...packetsProblems(dirname(site.book), rules.roles)];
   const plan = problems.length > 0 ? NO_PLAN : planRead(view.entries, site.book);
-  if (plan.kind === "refused") return shellAsk(site, [plan.line]);
+  if (plan.kind === "refused") return shellAsk(site, [plan.line], queue.applied);
   const decision = decide(
     {
       entries: view.entries,
       next: view.next,
       stage: view.stage,
       problems,
-      runLines: command.run.kind === "marked" ? runProblems(text, command.run.since) : [],
+      runLines,
       unverified: unverifiedWorkOrders(plan.value, view.entries),
       usage: step.usage,
       nowSeconds: secondsOf(step.now),
@@ -304,14 +341,77 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
       slug: header.slug,
       statePresent: state !== null,
       roles: rules.roles,
+      pausedAt: queuePosition(view.entries).pausedAt,
     },
     returnedOf(command.run, step.failure),
     state,
   );
-  return applied(step, header, rules, decision, { view, problems });
+  return { ...enacted(step, header, rules, decision, { view, problems }), applied: queue.applied };
 }
 
 const NO_PLAN: Read<Plan | null> = { kind: "read", value: null };
+
+function judgedBook(book: ParsedBook, rules: Rules): JudgedBook {
+  return { ...book, problems: checkBook(book.text, rules.roles, rules.matrix, null) };
+}
+
+function queueStep(step: Step, asRead: ParsedBook, rules: Rules): QueueStep {
+  const flowDir = dirname(step.site.book);
+  const stored = readQueue(flowDir);
+  if (stored.kind === "refused") return stored;
+  const position = queuePosition(asRead.entries);
+  const batch = applicable(pendingOf(stored.entries, position), position);
+  const stale = stored.entries.filter(({ seq }) => seq <= position.appliedThrough);
+  if (batch.some(({ kind }) => kind === "steer")) {
+    const briefPath = join(flowDir, BRIEF_NAME);
+    const brief = briefRead(briefPath);
+    if (brief.kind === "refused") return brief;
+    const steered = briefWith(brief.value, batch, briefDate);
+    if (steered !== brief.value) replaceFile(briefPath, steered);
+  }
+  const book =
+    batch.length > 0 ? withApplication(step, batch, position, rules) : judgedBook(asRead, rules);
+  const taken = [...stale, ...batch];
+  const kept = stored.entries.filter((entry) => !taken.includes(entry));
+  if (taken.length > 0) writeQueue(flowDir, kept);
+  return { kind: "taken", book, applied: appliedLines(taken) };
+}
+
+function briefDate(atSeconds: number): string {
+  return dateOf(new Date(atSeconds * MS_PER_SECOND));
+}
+
+function briefRead(briefPath: string): Read<string> {
+  const file = readSmallFile(briefPath, BRIEF_MAX_BYTES);
+  if (file.kind === "absent") return briefUnreadable(briefPath, NO_SUCH_FILE);
+  if (file.kind === "refused") return briefUnreadable(briefPath, file.code);
+  const brief = utf8OrNull(file.bytes);
+  return brief === null ? briefUnreadable(briefPath, NOT_UTF8) : { kind: "read", value: brief };
+}
+
+function briefUnreadable(briefPath: string, code: string): Read<string> {
+  return { kind: "refused", line: `brief unreadable: ${briefPath} (${code})` };
+}
+
+function withApplication(
+  step: Step,
+  batch: readonly QueueEntry[],
+  position: QueuePosition,
+  rules: Rules,
+): JudgedBook {
+  return withBookFile(step.site.book, (text) => {
+    const { entries } = parseBook(text);
+    const draft = numberDraft(applicationDraft(batch, position), entries, stampOf(step.now));
+    const { addition, problems } = checkedAddition(text, draft.text, rules);
+    const added = problemsAdded(checkBook(text, rules.roles, rules.matrix, null), problems);
+    if (added.length > 0) {
+      throw new RangeError(`queue application rejected: ${added.join("; ")}`);
+    }
+    const extended = text + addition;
+    const result = { text: extended, entries: parseBook(extended).entries, problems };
+    return { addition, result };
+  });
+}
 
 function heldVerdict(step: Step, state: TickState | null): HeldVerdict | null {
   const { sessionPid, tickPid, processExists } = step.host;
@@ -340,9 +440,9 @@ function askBeforeFacts(step: Step, text: string): readonly string[] | null {
   return null;
 }
 
-function shellAsk(site: FlowSite, lines: readonly string[]): Shown {
+function shellAsk(site: FlowSite, lines: readonly string[], applied: readonly string[]): Shown {
   rmSync(site.markerPath, { force: true });
-  return { verdict: { kind: "ask", lines, runStop: false }, args: null };
+  return { verdict: { kind: "ask", lines, runStop: false, paused: false }, args: null, applied };
 }
 
 function returnedOf(run: ReturnedRun, failure: string): Returned {
@@ -357,16 +457,17 @@ function viewAfterDiagnostic(
 ): BookView {
   if (decision.kind !== "launch" || decision.diagnostic === null) return view;
   appendDiagnostic(step.site.book, decision.diagnostic, stampOf(step.now), rules);
-  return bookView(readBook(step.site.book));
+  const diagnosed = readBook(step.site.book);
+  return bookView(diagnosed, parseBook(diagnosed).entries);
 }
 
-function applied(
+function enacted(
   step: Step,
   header: BookHeader,
   rules: Rules,
   decision: Decision,
   decidedOn: { readonly view: BookView; readonly problems: readonly string[] },
-): Shown {
+): Enacted {
   const { command, site } = step;
   const nowSeconds = secondsOf(step.now);
   const view = viewAfterDiagnostic(step, decision, decidedOn.view, rules);
@@ -439,8 +540,7 @@ function appendDiagnostic(book: string, diagnostic: string, stamp: string, rules
   });
 }
 
-function bookView(text: string): BookView {
-  const { entries } = parseBook(text);
+function bookView(text: string, entries: readonly Entry[]): BookView {
   return { entries, next: nextReport(text, entries, null), stage: stageName(stageOf(entries)) };
 }
 
@@ -471,7 +571,7 @@ function usageRead(dataDir: string | null, nowSeconds: number): UsageRead {
   if (dataDir === null || !isAbsolute(dataDir)) return usageAbsent(NO_DATA_DIR, "");
   const shimHint = ` · status line: node "${join(dataDir, STATUS_LINE_SHIM)}"`;
   const file = readSmallFile(join(dataDir, USAGE_FILE), USAGE_MAX_BYTES);
-  if (file.kind === "absent") return usageAbsent(NO_USAGE_FILE, shimHint);
+  if (file.kind === "absent") return usageAbsent(NO_SUCH_FILE, shimHint);
   if (file.kind === "refused") return usageAbsent(file.code, shimHint);
   const text = utf8OrNull(file.bytes);
   const record = text === null ? null : parseUsage(text);

@@ -61,6 +61,7 @@ const LINE_CODE_POINTS_MAX = 200;
 const FAILURE_TEXT_MAX_BYTES = 1_048_576;
 const FIFO_ANSWER_BUDGET_MS = 2_000;
 const READ_ONLY_DIR_MODE = 0o500;
+const READ_ONLY_FILE_MODE = 0o400;
 const OWNER_DIR_MODE = 0o700;
 const NO_ACCESS_MODE = 0o000;
 const ROOT_UID = 0;
@@ -78,7 +79,86 @@ const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 const HOLDER_SEEN = "in another session runs or waits for this flow";
 const HOLDER_UNSEEN = "started this flow; this session cannot see whether it still runs";
 const CHILD_TICK_TIMEOUT_MS = 60_000;
+const QUEUE_MAX_BYTES = 1_048_576;
+const QUEUE_EMPTY = '{"version":1,"entries":[]}\n';
+const BRIEF = "# Brief\n";
+const TICK_DAY = "2026-10-02";
+const TICK_STAMP = `${TICK_DAY} 12:00`;
+const PAUSED_SHOWN = [
+  "ask user",
+  `say flow paused since ${TICK_STAMP}`,
+  `say say "resume team flow ${SLUG}" to continue`,
+  "paused",
+];
+const POSTGRES_APPLIED = "applied queue-1 · steer · use postgres";
 const execFileAsync = promisify(execFile);
+
+interface Queued {
+  readonly seq: number;
+  readonly kind: "steer" | "pause" | "resume";
+  readonly text: string;
+  readonly at: number;
+}
+
+function steer(seq: number, text: string): Queued {
+  return { seq, kind: "steer", text, at: NOW_SECONDS };
+}
+
+function pause(seq: number): Queued {
+  return { seq, kind: "pause", text: "", at: NOW_SECONDS };
+}
+
+function resume(seq: number): Queued {
+  return { seq, kind: "resume", text: "", at: NOW_SECONDS };
+}
+
+function queueOf(flow: Flow): string {
+  return join(flow.dir, "queue.json");
+}
+
+function briefOf(flow: Flow): string {
+  return join(flow.dir, "brief.md");
+}
+
+function queue(flow: Flow, ...entries: readonly Queued[]): void {
+  writeFileSync(queueOf(flow), `${JSON.stringify({ version: 1, entries })}\n`);
+}
+
+function briefed(flow: Flow): Flow {
+  writeFileSync(briefOf(flow), BRIEF);
+  return flow;
+}
+
+function queueDecision(number: number, range: string, steers: number, state: string): string {
+  return entry(
+    `DEC-${number} · ${TICK_STAMP} · flow · Queue applied`,
+    `Decision: queue ${range} · steer ${steers} · ${state}`,
+    "Why: queue.json, steering verbatim in brief.md",
+    "By: flow",
+    "Answers: none",
+  );
+}
+
+function steeringWorkOrder(number: number, first: number, last: number): string {
+  return entry(
+    `WO-${number} · ${TICK_STAMP} · flow → cto · Steering`,
+    `Read: brief.md §User directives queue-${first}..queue-${last}; book.md`,
+    `Do: apply steering queue ${first}-${last}: amend docs, withdraw superseded WOs, reissue`,
+    "Done when: each steering line applied or answered in DONE",
+  );
+}
+
+function queueDecisions(flow: Flow): readonly string[] {
+  const field = "- Decision: queue ";
+  return readFileSync(flow.book, "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith(field))
+    .map((line) => line.slice(field.length));
+}
+
+function contents(...paths: readonly string[]): readonly (string | null)[] {
+  return paths.map((path) => (existsSync(path) ? readFileSync(path, "hex") : null));
+}
 
 function step(number: number, ...extraFields: readonly string[]): string {
   return entry(
@@ -624,7 +704,8 @@ function heldLines(pid: number, sighting: string = HOLDER_SEEN): readonly string
 }
 
 function flowFiles(flow: Flow): readonly unknown[] {
-  return [flow.state, flow.marker, flow.book, flow.runStop].map((path) =>
+  const paths = [flow.state, flow.marker, flow.book, flow.runStop, queueOf(flow), briefOf(flow)];
+  return paths.map((path) =>
     existsSync(path) ? [fileIdentity(path), readFileSync(path, "hex")] : null,
   );
 }
@@ -680,6 +761,14 @@ test("second session asks and writes nothing", () => {
     ],
     ["standing run stop", () => ({ flow: standingRunStop(SESSION_A), call: {} })],
     ["diagnostic due", () => ({ flow: launchedWithDiagnosticDue(SESSION_A), call: {} })],
+    [
+      "held session applies nothing",
+      () => {
+        const flow = briefed(launchedBy(SESSION_A).flow);
+        queue(flow, steer(1, "use postgres"));
+        return { flow, call: {} };
+      },
+    ],
   ];
 
   for (const [name, prepared] of rows) {
@@ -691,6 +780,287 @@ test("second session asks and writes nothing", () => {
     assert.deepEqual(shown(verdict), heldLines(SESSION_A), name);
     assert.deepEqual(flowFiles(flow), filesBefore, name);
   }
+});
+
+test("steering is applied before the relaunch", () => {
+  const flow = briefed(newFlow(step(1), step(2)));
+  const launched = tick(flow);
+  queue(flow, steer(1, "use postgres"), steer(2, "drop the cache\nkeep the index"));
+  const bookAtReturn = readFileSync(flow.book, "utf8");
+
+  const relaunched = tick(flow, { since: markOf(launched), returned: "queue" });
+  const checked = runNode(BOOK_SCRIPT, ["check", flow.book, "--since", markOf(relaunched)]);
+
+  assert.equal(
+    readFileSync(briefOf(flow), "utf8"),
+    `${BRIEF}- ${TICK_DAY} · queue-1 · use postgres\n- ${TICK_DAY} · queue-2 · drop the cache\n  keep the index\n`,
+  );
+  assert.equal(
+    readFileSync(flow.book, "utf8"),
+    `${bookAtReturn}\n${queueDecision(1, "1-2", 2, "running")}\n\n${steeringWorkOrder(3, 1, 2)}\n`,
+  );
+  assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY);
+  assert.deepEqual(runnableLines(relaunched), ["WO-3 → cto · Steering"]);
+  assert.deepEqual(shown(relaunched).slice(2), [
+    POSTGRES_APPLIED,
+    "applied queue-2 · steer · drop the cache\\nkeep the index",
+    NO_DATA_DIR,
+  ]);
+  assert.deepEqual([checked.status, checked.stdout], [0, "ok\n"]);
+});
+
+test("queue is applied in every state", () => {
+  const rows: readonly (readonly [string, () => { flow: Flow; call: Partial<Call> }, RegExp])[] = [
+    ["no run yet", () => ({ flow: newFlow(step(1)), call: {} }), /^relaunch$/u],
+    [
+      "waiting with a future reset",
+      () => ({ flow: waitingOn(SESSION_A), call: { sessionPid: SESSION_A } }),
+      WAIT_LINE,
+    ],
+    [
+      "loop returned idle",
+      () => {
+        const { flow, mark } = launchedBy(SESSION_A, newFlow(step(1)));
+        return { flow, call: { sessionPid: SESSION_A, since: mark, returned: "idle" } };
+      },
+      /^relaunch$/u,
+    ],
+    [
+      "accepted handover",
+      () => {
+        const flow = newFlow(HANDOVER_GATE);
+        tick(flow);
+        appendEntries(flow, HANDOVER_APPROVAL);
+        return { flow, call: {} };
+      },
+      /^relaunch$/u,
+    ],
+  ];
+
+  for (const [name, prepared, verdictLine] of rows) {
+    const { flow, call } = prepared();
+    briefed(flow);
+    queue(flow, steer(1, "use postgres"));
+
+    const lines = shown(tick(flow, call));
+
+    assert.match(lines[0] ?? "", verdictLine, name);
+    assert.deepEqual(lines.slice(-2), [POSTGRES_APPLIED, NO_DATA_DIR], name);
+    assert.deepEqual(queueDecisions(flow), ["1-1 · steer 1 · running"], name);
+    assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY, name);
+  }
+});
+
+test("pause, repeat, resume", () => {
+  const flow = briefed(waitingOn(SESSION_A));
+  const afterReset = { sessionPid: SESSION_B, now: AFTER_RESET };
+  queue(flow, pause(1));
+
+  const paused = tick(flow, { sessionPid: SESSION_A });
+  const markerWhilePaused = existsSync(flow.marker);
+  const repeated = tick(flow, afterReset);
+  queue(flow, steer(2, "use postgres"));
+  const filesWithSteer = contents(queueOf(flow), briefOf(flow), flow.book);
+  const steered = tick(flow, afterReset);
+  const filesAfterSteer = contents(queueOf(flow), briefOf(flow), flow.book);
+  queue(flow, steer(2, "use postgres"), resume(3));
+  const resumed = tick(flow, afterReset);
+
+  assert.deepEqual(shown(paused), [...PAUSED_SHOWN, "applied queue-1 · pause", NO_DATA_DIR]);
+  assert.equal(markerWhilePaused, false);
+  assert.deepEqual(shown(repeated), [...PAUSED_SHOWN, NO_DATA_DIR]);
+  assert.deepEqual(shown(steered), [...PAUSED_SHOWN, NO_DATA_DIR]);
+  assert.deepEqual(filesAfterSteer, filesWithSteer);
+  assert.deepEqual(runnableLines(resumed), ["WO-2 → cto · Steering"]);
+  assert.deepEqual(shown(resumed).slice(2), [
+    "applied queue-2 · steer · use postgres",
+    "applied queue-3 · resume",
+    NO_DATA_DIR,
+  ]);
+  assert.deepEqual(queueDecisions(flow), ["1-1 · steer 0 · paused", "2-3 · steer 1 · running"]);
+
+  const undone = newFlow(step(1));
+  const bookBefore = readFileSync(undone.book, "utf8");
+  queue(undone, pause(1), resume(2));
+
+  const relaunched = shown(tick(undone));
+
+  assert.deepEqual(
+    [relaunched[0], ...relaunched.slice(2)],
+    ["relaunch", "applied queue-1 · pause", "applied queue-2 · resume", NO_DATA_DIR],
+  );
+  assert.equal(
+    readFileSync(undone.book, "utf8"),
+    `${bookBefore}\n${queueDecision(1, "1-2", 0, "running")}\n`,
+  );
+});
+
+test("killed between the writes", () => {
+  const briefAfterWrite = `${BRIEF}- ${TICK_DAY} · queue-1 · use postgres\n- ${TICK_DAY} · queue-2 · drop the cache\n`;
+  const application = `\n${queueDecision(1, "1-2", 2, "running")}\n\n${steeringWorkOrder(2, 1, 2)}\n`;
+  const rows = [
+    ["after the brief", ""],
+    ["after the brief and the book", application],
+  ] as const;
+
+  for (const [name, bookAlreadyHolds] of rows) {
+    const flow = newFlow(step(1));
+    const bookBefore = readFileSync(flow.book, "utf8");
+    writeFileSync(briefOf(flow), briefAfterWrite);
+    writeFileSync(flow.book, bookBefore + bookAlreadyHolds);
+    queue(flow, steer(1, "use postgres"), steer(2, "drop the cache"));
+
+    const verdict = tick(flow);
+
+    assert.equal(readFileSync(briefOf(flow), "utf8"), briefAfterWrite, name);
+    assert.equal(readFileSync(flow.book, "utf8"), bookBefore + application, name);
+    assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY, name);
+    assert.deepEqual(
+      shown(verdict).slice(2),
+      [POSTGRES_APPLIED, "applied queue-2 · steer · drop the cache", NO_DATA_DIR],
+      name,
+    );
+  }
+});
+
+test("book that cannot be written keeps the queue", {
+  skip: process.getuid?.() === ROOT_UID,
+}, () => {
+  const flow = briefed(newFlow(step(1)));
+  queue(flow, steer(1, "use postgres"));
+  const queued = fileIdentity(queueOf(flow));
+  chmodSync(flow.book, READ_ONLY_FILE_MODE);
+
+  assert.throws(() => tick(flow), { code: "EACCES" });
+
+  assert.equal(
+    readFileSync(briefOf(flow), "utf8"),
+    `${BRIEF}- ${TICK_DAY} · queue-1 · use postgres\n`,
+  );
+  assert.deepEqual(fileIdentity(queueOf(flow)), queued);
+});
+
+test("unreadable queue asks", () => {
+  const rows: readonly (readonly [string, (path: string) => void, string])[] = [
+    ["corrupt", (path) => writeFileSync(path, "{"), "corrupt"],
+    ["link", (path) => symlinkSync(join(dirname(path), "book.md"), path), "ELOOP"],
+    ["fifo", (path) => execFileSync("mkfifo", [path]), "not-regular"],
+    [
+      "over the size cap",
+      (path) => writeFileSync(path, " ".repeat(QUEUE_MAX_BYTES + 1)),
+      "too-large",
+    ],
+  ];
+
+  for (const [name, plant, code] of rows) {
+    const flow = briefed(newFlow(step(1)));
+    plant(queueOf(flow));
+    const planted = fileIdentity(queueOf(flow));
+    const writable = contents(briefOf(flow), flow.book, flow.state, flow.marker);
+
+    const verdict = tick(flow);
+
+    const sayLine = `say queue unreadable: ${queueOf(flow)} (${code})`;
+    assert.deepEqual(shown(verdict), ["ask user", sayLine, NO_DATA_DIR], name);
+    assert.deepEqual(fileIdentity(queueOf(flow)), planted, name);
+    assert.deepEqual(contents(briefOf(flow), flow.book, flow.state, flow.marker), writable, name);
+  }
+});
+
+test("unreadable brief asks and keeps the queue", () => {
+  const rows: readonly (readonly [string, (path: string) => void, string])[] = [
+    ["absent", () => {}, "ENOENT"],
+    ["link", (path) => symlinkSync(join(dirname(path), "book.md"), path), "ELOOP"],
+    ["not UTF-8", (path) => writeFileSync(path, Buffer.from([0xff])), "not-utf8"],
+  ];
+
+  for (const [name, plant, code] of rows) {
+    const flow = newFlow(step(1));
+    plant(briefOf(flow));
+    queue(flow, steer(1, "use postgres"));
+    const queued = fileIdentity(queueOf(flow));
+    const bookBefore = readFileSync(flow.book, "utf8");
+
+    const verdict = tick(flow);
+
+    const sayLine = `say brief unreadable: ${briefOf(flow)} (${code})`;
+    assert.deepEqual(shown(verdict), ["ask user", sayLine, NO_DATA_DIR], name);
+    assert.deepEqual(fileIdentity(queueOf(flow)), queued, name);
+    assert.equal(readFileSync(flow.book, "utf8"), bookBefore, name);
+  }
+
+  const unbriefed = newFlow(step(1));
+  queue(unbriefed, pause(1));
+
+  const paused = tick(unbriefed);
+
+  assert.deepEqual(shown(paused), [...PAUSED_SHOWN, "applied queue-1 · pause", NO_DATA_DIR]);
+  assert.equal(existsSync(briefOf(unbriefed)), false);
+});
+
+test("broken book takes the steering, then gets fixed", () => {
+  const broken = briefed(newFlow(step(1), step(2), DONE_WITHOUT_EVIDENCE));
+  const brokenBook = readFileSync(broken.book, "utf8");
+  queue(broken, steer(1, "use postgres"));
+
+  const fixing = tick(broken);
+
+  assert.equal(launchOf(fixing).fix, `engineer: ${MISSING_EVIDENCE}`);
+  assert.equal(
+    readFileSync(broken.book, "utf8"),
+    `${brokenBook}\n${queueDecision(1, "1-1", 1, "running")}\n\n${steeringWorkOrder(3, 1, 1)}\n`,
+  );
+  assert.deepEqual(shown(fixing).slice(2), [POSTGRES_APPLIED, NO_DATA_DIR]);
+
+  const stops: readonly (readonly [string, () => { flow: Flow; call: Partial<Call> }])[] = [
+    ["run stop standing", () => ({ flow: standingRunStop(SESSION_A), call: {} })],
+    [
+      "dispatcher entry in the returned run",
+      () => {
+        const { flow, mark } = launchedBy(SESSION_A, newFlow(step(1)));
+        appendEntries(flow, DISPATCHER_NOTE);
+        return { flow, call: { since: mark, returned: "queue" } };
+      },
+    ],
+  ];
+  for (const [name, prepared] of stops) {
+    const { flow, call } = prepared();
+    briefed(flow);
+    queue(flow, steer(1, "use postgres"));
+    const kept = [fileIdentity(queueOf(flow)), contents(briefOf(flow), flow.book)];
+
+    const stopped = tick(flow, { ...call, sessionPid: SESSION_A });
+
+    assert.deepEqual(shown(stopped), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR], name);
+    assert.deepEqual([fileIdentity(queueOf(flow)), contents(briefOf(flow), flow.book)], kept, name);
+  }
+});
+
+test("refused plan still shows applied lines", () => {
+  const flow = briefed(newFlow(BASELINE));
+  queue(flow, steer(1, "use postgres"));
+
+  const verdict = tick(flow);
+
+  assert.deepEqual(shown(verdict), [
+    "ask user",
+    "say plan of record: plan of record plan.md not found",
+    POSTGRES_APPLIED,
+    NO_DATA_DIR,
+  ]);
+  assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY);
+});
+
+test("applied text stays on one line", () => {
+  const flow = briefed(newFlow(step(1)));
+  queue(flow, steer(1, "first\nsecond\u202Ethird"));
+
+  const lines = shown(tick(flow));
+
+  assert.deepEqual(
+    [lines.length, lines[0], ...lines.slice(2)],
+    [4, "relaunch", "applied queue-1 · steer · first\\nsecond\\u202ethird", NO_DATA_DIR],
+  );
 });
 
 test("ended or same session relaunches", () => {

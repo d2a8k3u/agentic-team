@@ -16,6 +16,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { flowMarkers } from "../skills/agentic-team-flow/scripts/marker_shell.ts";
 import { readWakeFacts } from "../skills/agentic-team-flow/scripts/wake_shell.ts";
 import { tempDir } from "./support.ts";
+import { entry, flowWith, runTick } from "./tick_support.ts";
 
 const REPO = join(import.meta.dirname, "..");
 const WAKE_SCRIPT = join(REPO, "skills", "agentic-team-flow", "scripts", "wake.ts");
@@ -149,6 +150,42 @@ test("corrupt marker is counted, wake stays silent", async () => {
     [["b"], [], 1],
   );
   assert.equal(await firstPollOutput(flow, wakeLine("b")), `${wakeLine("b")}\n`);
+});
+
+test("no wake line while paused", async () => {
+  const header =
+    "# Book — wake\nSlug paused-flow · Branch feat/wake · Base abc1234 · Started 2026-10-01\n";
+  const flow = flowWith(header, [
+    entry(
+      "WO-1 · 2026-10-01 10:00 · planner → engineer · Step 1",
+      "Read: brief.md",
+      "Do: step",
+      "Done when: step done",
+    ),
+  ]);
+  const overReserve = { usedPercent: 90, resetsAt: DUE_RESET };
+  const tickData = tempDir();
+  writeFileSync(
+    join(tickData, "usage.json"),
+    `${JSON.stringify({ fiveHour: overReserve, sevenDay: null, writtenAt: LAUNCHED })}\n`,
+  );
+  const beforeReset = { now: new Date(LAUNCHED * 1000), data: tickData };
+  const pause = { seq: 1, kind: "pause", text: "", at: LAUNCHED };
+
+  runTick(flow, beforeReset);
+  const waitingMarker = JSON.parse(readFileSync(flow.marker, "utf8"));
+  writeFileSync(
+    join(flow.dir, "queue.json"),
+    `${JSON.stringify({ version: 1, entries: [pause] })}\n`,
+  );
+  runTick(flow, beforeReset);
+  dueFlow(flow.root, "b");
+
+  assert.equal(waitingMarker.wakeAt, DUE_RESET);
+  assert.equal(
+    await firstPollOutput({ cwd: flow.root, dataDir: project().dataDir }, wakeLine("b")),
+    `${wakeLine("b")}\n`,
+  );
 });
 
 test("dir name with a newline is skipped", async () => {

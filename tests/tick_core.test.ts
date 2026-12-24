@@ -16,6 +16,7 @@ import {
   parseMarker,
   parseState,
   pidOf,
+  problemsAdded,
   type Returned,
   type RunStop,
   renderMarker,
@@ -106,6 +107,7 @@ function factsOf(text: string, overrides: Partial<TickFacts> = {}): TickFacts {
     slug: "demo",
     statePresent: true,
     roles: ROLES,
+    pausedAt: null,
     ...overrides,
   };
 }
@@ -230,6 +232,7 @@ test("fix once then ask", () => {
   const cases = [
     ["problems", problems, NOT_RETURNED, null, "launch fix", true],
     ["still problems after fix run", problems, ran("fixed"), fixed, "ask", true],
+    ["fix run stopped by the queue fixes again", problems, ran("queue"), fixed, "launch fix", true],
     ["resumed after fix run", problems, NOT_RETURNED, fixed, "launch fix", true],
     ["fixed", [], ran("fixed"), fixed, "launch fresh", false],
   ] as const;
@@ -540,6 +543,106 @@ test("stall twice asks", () => {
   );
 });
 
+const PAUSED_AT = "2026-10-01 12:30";
+const PAUSED_LINES = [`flow paused since ${PAUSED_AT}`, 'say "resume team flow demo" to continue'];
+
+test("paused table", () => {
+  const book = bookOf(RUNNABLE);
+  const gate = workOrder(1, "tech-writer", "user", "Handover", "handover.md §Summary");
+  const accepted = bookOf(gate, decision(1, "approved", 1));
+  const counted = { deaths: 2, unknownResets: 1, stall: STALLED_ON_FIRST, fixRun: true };
+  const waiting = { ...counted, phase: "waiting" } as const;
+  const neverTicked: TickState = {
+    version: 1,
+    phase: "stopped",
+    launch: null,
+    waitUntil: null,
+    stage: "design-1",
+    deaths: 0,
+    unknownResets: 0,
+    stall: null,
+    fixRun: false,
+    session: null,
+  };
+  const cases = [
+    ["returned none", book, {}, NOT_RETURNED, launchedOn(book, counted)],
+    [
+      "limit death in an earlier stage",
+      book,
+      {},
+      ran("error", SESSION_LIMIT),
+      launchedOn(book, { ...counted, stage: "research" }),
+    ],
+    [
+      "problems",
+      book,
+      { problems: [problemBy("engineer")] },
+      ran("idle"),
+      launchedOn(book, counted),
+    ],
+    [
+      "reset ahead",
+      book,
+      {},
+      NOT_RETURNED,
+      launchedOn(book, { ...waiting, waitUntil: NEAR_RESET }),
+    ],
+    ["reset passed", book, {}, NOT_RETURNED, launchedOn(book, { ...waiting, waitUntil: NOW - 1 })],
+    ["accepted handover", accepted, {}, NOT_RETURNED, launchedOn(accepted, counted)],
+  ] as const;
+
+  for (const [name, text, overrides, returned, state] of cases) {
+    const facts = factsOf(text, { ...overrides, pausedAt: PAUSED_AT });
+    const paused = {
+      kind: "ask",
+      lines: PAUSED_LINES,
+      runStop: false,
+      paused: true,
+      state: { ...state, phase: "asked" },
+    };
+
+    const first = decide(facts, returned, state);
+    const repeated = decide(facts, returned, first.state);
+
+    assert.deepEqual(first, paused, name);
+    assert.deepEqual(repeated, paused, `${name}, same state twice`);
+    assert.equal(markerOf(first.state, "demo", "/repo", NOW, SESSION_ID), null, name);
+  }
+  const unticked = decide(factsOf(book, { pausedAt: PAUSED_AT }), NOT_RETURNED, null);
+  assert.deepEqual(unticked.state, { ...neverTicked, phase: "asked" });
+});
+
+test("run lines come before paused", () => {
+  const book = bookOf(RUNNABLE);
+  const runLines = ["WO-2: dispatcher entry written during an agent run"];
+  const state = launchedOn(book);
+
+  const decided = decide(factsOf(book, { runLines, pausedAt: PAUSED_AT }), ran("idle"), state);
+
+  assert.deepEqual(decided, {
+    kind: "ask",
+    lines: runLines,
+    runStop: true,
+    paused: false,
+    state: { ...state, phase: "asked" },
+  });
+});
+
+test("problems added are counted per line text", () => {
+  const first = problemAt(1);
+  const second = problemAt(2);
+  const cases = [
+    ["same problems in another order", [first, second], [second, first], []],
+    ["two more copies of a known line", [first], [first, first, first], [first, first]],
+    ["a new line beside the known ones", [first], [second, first], [second]],
+    ["a problem that went away", [first, second], [second], []],
+  ] as const;
+
+  for (const [name, before, after, added] of cases) {
+    assert.deepEqual(problemsAdded(before, after), added, name);
+  }
+});
+
 test("progress clears stall", () => {
   const launchedBook = bookOf(RUNNABLE);
   const state = launchedOn(launchedBook, { stall: STALLED_ON_FIRST });
@@ -726,19 +829,70 @@ test("tick lines", () => {
   const state = launchedOn(bookOf(RUNNABLE));
   const heredoc = "TICK_EOF_0123456789abcdef";
   const tail = ["usage present", `heredoc ${heredoc}`];
-  const linesOf = (decided: Decision | Verdict, launchArgs: LaunchArgs | null = args) =>
-    tickLines(decided, launchArgs, "usage present", heredoc, "UTC", "demo");
+  const linesOf = (
+    decided: Decision | Verdict,
+    launchArgs: LaunchArgs | null = args,
+    applied: readonly string[] = [],
+  ) => tickLines(decided, launchArgs, "usage present", heredoc, "UTC", "demo", applied);
   const leaveToHolder = [
     "say continue here only after you close that session",
     `take-over ${SESSION_A}`,
   ];
-  const askWith = (lines: readonly string[]): Decision => ({
+  const askWith = (lines: readonly string[], paused = false): Decision => ({
     kind: "ask",
     lines,
     runStop: false,
+    paused,
     state,
   });
   const many = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);
+  const twoApplied = ["applied queue-3 · steer · use postgres", "applied queue-4 · pause"];
+  const manyApplied = many.map((_, index) => `applied queue-${index + 1} · resume`);
+  const relaunch: Decision = { kind: "launch", mode: "fresh", diagnostic: null, state };
+  const appliedCases = [
+    [
+      "paused, then applied",
+      askWith(PAUSED_LINES, true),
+      [
+        "ask user",
+        `say flow paused since ${PAUSED_AT}`,
+        'say say "resume team flow demo" to continue',
+        "paused",
+      ],
+      twoApplied,
+    ],
+    ["applied on relaunch", relaunch, ["relaunch", `launch ${JSON.stringify(args)}`], twoApplied],
+    [
+      "applied on wait",
+      { kind: "wait", until: NEAR_RESET, far: false, state },
+      [
+        "wait until 2026-12-23 05:26 +00:00 (UTC)",
+        "say resume team flow demo after 2026-12-23 05:26 +00:00 (UTC)",
+      ],
+      twoApplied,
+    ],
+    [
+      "applied on a gate ask",
+      askWith([USER_QUESTION_LINE]),
+      ["ask user", USER_QUESTION_LINE],
+      twoApplied,
+    ],
+    [
+      "applied on done",
+      { kind: "done", lines: ["DEC-1"], state },
+      ["done", "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1"],
+      twoApplied,
+    ],
+    [
+      "applied lines beside capped say lines",
+      askWith(many),
+      ["ask user", ...many.slice(0, 19).map((line) => `say ${line}`), "say … +6 lines"],
+      manyApplied,
+    ],
+  ] as const;
+  for (const [name, decided, head, applied] of appliedCases) {
+    assert.deepEqual(linesOf(decided, args, applied), [...head, ...applied, ...tail], name);
+  }
   const cases = [
     [
       "relaunch",

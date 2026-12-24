@@ -57,6 +57,8 @@ const HELD_SEEN = "in another session runs or waits for this flow";
 const HELD_UNSEEN = "started this flow; this session cannot see whether it still runs";
 const HELD_ADVICE = "continue here only after you close that session";
 const TAKE_OVER_PREFIX = "take-over ";
+const PAUSED_KEYWORD = "paused";
+const QUEUE_STOP: RunStop = "queue";
 const PID_TEXT = /^[1-9]\d*$/u;
 const PID_MAX = 2_147_483_647;
 const SESSION_ID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -81,7 +83,7 @@ const SNAPSHOT_KEYS = ["open", "unfinished", "unverified", "landed"];
 const MARKER_KEYS = ["slug", "wakeAt", "since", "root"];
 const SESSION_ID_KEY = "sessionId";
 
-export type RunStop = "error" | "cap" | "stage" | "user" | "idle" | "fixed";
+export type RunStop = "error" | "cap" | "stage" | "user" | "idle" | "fixed" | "queue";
 
 export interface LaunchArgs {
   readonly book: string;
@@ -138,6 +140,7 @@ export interface TickFacts {
   readonly slug: string;
   readonly statePresent: boolean;
   readonly roles: ReadonlySet<string>;
+  readonly pausedAt: string | null;
 }
 
 export type Decision =
@@ -157,6 +160,7 @@ export type Decision =
       readonly kind: "ask";
       readonly lines: readonly string[];
       readonly runStop: boolean;
+      readonly paused: boolean;
       readonly state: TickState;
     }
   | { readonly kind: "done"; readonly lines: readonly string[]; readonly state: TickState };
@@ -262,7 +266,12 @@ function launch(
 }
 
 function ask(state: TickState, lines: readonly string[], runStop: boolean): Decision {
-  return { kind: "ask", lines, runStop, state: { ...state, phase: "asked" } };
+  return { kind: "ask", lines, runStop, paused: false, state: { ...state, phase: "asked" } };
+}
+
+function pausedAsk(state: TickState, pausedAt: string, slug: string): Decision {
+  const lines = [`flow paused since ${pausedAt}`, `say "resume team flow ${slug}" to continue`];
+  return { kind: "ask", lines, runStop: false, paused: true, state: { ...state, phase: "asked" } };
 }
 
 function diagnosticIds(entries: readonly Entry[]): ReadonlySet<string> {
@@ -485,7 +494,7 @@ function verdictLines(
       return [`wait until ${reset}`, ...sayLines(verdict.far ? [...says, FAR_STOP] : says)];
     }
     case "ask":
-      return ["ask user", ...askLines(verdict.lines)];
+      return ["ask user", ...askLines(verdict.lines), ...(verdict.paused ? [PAUSED_KEYWORD] : [])];
     case "done": {
       const flowDir = dirname(requiredArgs(args, verdict.kind).book);
       const accepted = verdict.lines.map(
@@ -511,10 +520,14 @@ export function tickLines(
   heredoc: string,
   zone: string,
   slug: string,
+  applied: readonly string[],
 ): readonly string[] {
-  return [...verdictLines(verdict, args, zone, slug), usageLine, `heredoc ${heredoc}`].map(
-    singleLine,
-  );
+  return [
+    ...verdictLines(verdict, args, zone, slug),
+    ...applied,
+    usageLine,
+    `heredoc ${heredoc}`,
+  ].map(singleLine);
 }
 
 function singleLine(line: string): string {
@@ -661,8 +674,26 @@ export function fixLines(problems: readonly string[], roles: ReadonlySet<string>
   return lines.slice(0, FIX_LINES_MAX).map(cappedLine).join("\n");
 }
 
-function problemsDecision(facts: TickFacts, returnedRun: boolean, state: TickState): Decision {
-  if (state.fixRun && returnedRun) return ask(state, facts.problems, false);
+export function problemsAdded(
+  before: readonly string[],
+  after: readonly string[],
+): readonly string[] {
+  const unmatched = new Map<string, number>();
+  for (const line of before) unmatched.set(line, (unmatched.get(line) ?? 0) + 1);
+  return after.filter((line) => {
+    const left = unmatched.get(line) ?? 0;
+    if (left === 0) return true;
+    unmatched.set(line, left - 1);
+    return false;
+  });
+}
+
+function finishedFixRun(state: TickState, returned: Returned): boolean {
+  return state.fixRun && returned.kind === "run" && returned.stop !== QUEUE_STOP;
+}
+
+function problemsDecision(facts: TickFacts, returned: Returned, state: TickState): Decision {
+  if (finishedFixRun(state, returned)) return ask(state, facts.problems, false);
   if (fixLines(facts.problems, facts.roles) === null) return ask(state, facts.problems, false);
   return launch(facts, { ...state, fixRun: true }, "fix", null);
 }
@@ -732,7 +763,10 @@ export function decide(facts: TickFacts, returned: Returned, state: TickState | 
   if (returnedRun && facts.runLines.length > 0) {
     return ask(start, facts.runLines, true);
   }
-  if (facts.problems.length > 0) return problemsDecision(facts, returnedRun, start);
+  if (facts.pausedAt !== null) {
+    return pausedAsk(state ?? freshState(facts.stage), facts.pausedAt, facts.slug);
+  }
+  if (facts.problems.length > 0) return problemsDecision(facts, returned, start);
   const settled = { ...start, fixRun: false };
   if (returned.kind === "run" && returned.stop === "error") {
     return failureDecision(facts, returned.failure, settled);
