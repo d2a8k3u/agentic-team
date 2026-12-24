@@ -645,8 +645,12 @@ function routeDrafts(plan: Plan | null, ledger: Ledger): readonly Draft[] {
     .map(routeDraft);
 }
 
+function routeContext(plan: Plan, entries: readonly Entry[], ledger: Ledger): RouteContext {
+  return { ledger, baseline: latestBaseline(plan, entries).id };
+}
+
 function planFollowUps(plan: Plan, entries: readonly Entry[], ledger: Ledger): readonly Draft[] {
-  const context: RouteContext = { ledger, baseline: latestBaseline(plan, entries).id };
+  const context = routeContext(plan, entries, ledger);
   const steps = new Map(plan.tasks.map((task) => [task.number, stepOf(task, context)]));
   const taskDrafts = plan.tasks.flatMap((task) => {
     const step = steps.get(task.number) ?? WAIT;
@@ -716,6 +720,22 @@ export function followUps(
   return selected(drafts, ledger.openedKeys, maxOpened)
     .map((draft, index) => renderDraft(draft, DRAFT_LABELS.charAt(index), site))
     .join(DRAFT_SEPARATOR);
+}
+
+export function unverifiedWorkOrders(
+  plan: Plan | null,
+  entries: readonly Entry[],
+): readonly string[] {
+  if (plan === null) return [];
+  const ledger = ledgerOf(plan, entries);
+  const context = routeContext(plan, entries, ledger);
+  return plan.tasks.flatMap((task) => {
+    const { workOrders } = historyOf(ledger, task.number);
+    const latest = workOrders.at(-1);
+    if (latest === undefined) return [];
+    if (workOrders.some(({ id }) => ledger.unfinished.has(id))) return [];
+    return stepOf(task, context).kind === "verified" ? [] : [latest.id];
+  });
 }
 
 function commandOf(task: PlanTask, packets: ReadonlyMap<number, string | null>): string {

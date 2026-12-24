@@ -23,6 +23,7 @@ import {
   landedDraft,
   MAX_FOLLOW_UPS,
   trialCommands,
+  unverifiedWorkOrders,
   type WorktreeSite,
 } from "../skills/agentic-team-flow/scripts/route_core.ts";
 
@@ -606,6 +607,24 @@ test("idempotent by cause", () => {
   suite.finish(suite.routeOne().id, "green");
   assert.equal(suite.routeOne().title, `Full suite ${PLAN}`);
   assert.equal(suite.pending(), "");
+});
+
+test("unverified lists silent waits", () => {
+  const specs = [1, 2, 3, 4].map(() => ({ qa: "spot-check" }));
+  const book = FlowBook.of([...specs, { deps: [4], qa: "spot-check" }]);
+  const [dropped, red, verified, open, ...rest] = book.route();
+  assert.ok(dropped !== undefined && red !== undefined && verified !== undefined);
+  assert.ok(open !== undefined);
+  assert.deepEqual(rest, []);
+  book.decide("dispatcher", `${dropped.id} closed without landing`, dropped.id);
+  book.finish(red.id, "red");
+  const fix = book.routeOne();
+  book.finish(fix.id, "none", "nothing to commit", 0);
+  book.finish(verified.id, "green");
+  assert.equal(book.pending(), "");
+
+  assert.deepEqual(unverifiedWorkOrders(book.plan, book.entries), [dropped.id, fix.id]);
+  assert.deepEqual(unverifiedWorkOrders(null, book.entries), []);
 });
 
 test("cap and draft bound", () => {
