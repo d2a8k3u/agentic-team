@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { stampOf } from "../skills/agentic-team-flow/scripts/book_shell.ts";
+import { stampOf } from "../skills/agentic-team-flow/scripts/stamp.ts";
 import {
   appendEntries,
   type Call,

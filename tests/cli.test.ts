@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { heredocWord } from "../skills/agentic-team-flow/scripts/cli.ts";
 import { memoryIo, runNode, tempDir } from "./support.ts";
 
 const CLI_MODULE_URL = new URL("../skills/agentic-team-flow/scripts/cli.ts", import.meta.url).href;
@@ -74,6 +75,15 @@ test("every tracked CLI answers a help flag with its usage before touching any i
       `${script} ${args.join(" ")} → ${stdout}`,
     );
   }
+});
+
+test("heredoc word is new per call", () => {
+  const first = heredocWord();
+  const second = heredocWord();
+
+  assert.match(first, /^TICK_EOF_[0-9a-f]{16}$/u);
+  assert.match(second, /^TICK_EOF_[0-9a-f]{16}$/u);
+  assert.notEqual(first, second);
 });
 
 test("memoryIo fixes the clock", () => {

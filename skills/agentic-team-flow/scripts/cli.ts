@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 export interface CliIo {
   now(): Date;
   out(line: string): void;
@@ -7,6 +9,8 @@ export interface CliIo {
 export type CliMain = (argv: readonly string[], io: CliIo) => number | Promise<number>;
 
 const HELP_FLAGS: ReadonlySet<string> = new Set(["-h", "--help"]);
+const HEREDOC_PREFIX = "TICK_EOF_";
+const HEREDOC_TOKEN_BYTES = 8;
 
 export const processIo: CliIo = {
   now: () => new Date(),
@@ -20,6 +24,10 @@ export const processIo: CliIo = {
 
 export function wantsHelp(argv: readonly string[]): boolean {
   return argv.some((arg) => HELP_FLAGS.has(arg));
+}
+
+export function heredocWord(): string {
+  return `${HEREDOC_PREFIX}${randomBytes(HEREDOC_TOKEN_BYTES).toString("hex")}`;
 }
 
 export async function runCli(main: CliMain): Promise<void> {

@@ -33,7 +33,6 @@ import {
   ID_PATTERN,
   KINDS,
   type Kind,
-  loadRoles,
   type Mark,
   nextAction,
   nextIds,
@@ -59,10 +58,11 @@ import {
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import { isSystemError } from "./paths.ts";
+import { ROLES_PATH, rosterRoles } from "./roster.ts";
 import { nextReport } from "./stage_core.ts";
+import { dateOf, stampOf } from "./stamp.ts";
 import { decodeUtf8 } from "./text.ts";
 
-export const ROLES_PATH = join(import.meta.dirname, "..", "references", "roles.md");
 export const HANDOFFS_PATH = join(dirname(ROLES_PATH), HANDOFFS_NAME);
 export const BARS_DIR = join(dirname(ROLES_PATH), "bars");
 
@@ -368,7 +368,7 @@ function decodedStopToken(content: Uint8Array): string {
 }
 
 export function loadRules(): Rules {
-  const roles = loadRoles(readUtf8(ROLES_PATH));
+  const roles = rosterRoles();
   const { rows, problems } = parseHandoffs(readUtf8(HANDOFFS_PATH));
   const allProblems = [...problems, ...handoffProblems(rows, roles)];
   if (allProblems.length > 0) {
@@ -552,17 +552,4 @@ function isFile(path: string): boolean {
 
 function isDirectory(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
-}
-
-export function stampOf(date: Date): string {
-  return `${dateOf(date)} ${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`;
-}
-
-export function dateOf(date: Date): string {
-  const year = String(date.getFullYear()).padStart(4, "0");
-  return `${year}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`;
-}
-
-function twoDigits(value: number): string {
-  return String(value).padStart(2, "0");
 }

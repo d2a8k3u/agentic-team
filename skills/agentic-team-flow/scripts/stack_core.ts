@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { printable } from "./printable.ts";
 import { decodeUtf8 } from "./text.ts";
 import {
   MAX_NESTING_DEPTH,
@@ -135,14 +136,6 @@ const NESTING_TOO_DEEP = "nesting too deep";
 const NOT_A_JSON_OBJECT = "not a json object";
 const NO_MODULE_DIRECTIVE = "no module directive";
 const INVALID_UTF8_CODE = "ERR_ENCODING_INVALID_ENCODED_DATA";
-const UNPRINTABLE = /[\p{C}\p{Z}]/u;
-const NAMED_ESCAPES: ReadonlyMap<string, string> = new Map([
-  ["\t", "\\t"],
-  ["\n", "\\n"],
-  ["\r", "\\r"],
-]);
-const LARGEST_TWO_DIGIT_CODE = 0xff;
-const LARGEST_FOUR_DIGIT_CODE = 0xffff;
 const MANIFEST_KINDS: ReadonlyMap<string, ManifestKind> = new Map([
   ["pyproject.toml", { ecosystem: "python", commandsOf: pyprojectCommands }],
   ["setup.cfg", { ecosystem: "python", commandsOf: setupCfgCommands }],
@@ -508,20 +501,4 @@ function firstOfEachCommand(prose: readonly Command[]): readonly Command[] {
     if (!first.has(command.cmd)) first.set(command.cmd, command);
   }
   return Array.from(first.values());
-}
-
-function escaped(char: string): string {
-  const named = NAMED_ESCAPES.get(char);
-  if (named !== undefined) return named;
-  const code = char.codePointAt(0) ?? 0;
-  const hex = code.toString(16);
-  if (code <= LARGEST_TWO_DIGIT_CODE) return `\\x${hex.padStart(2, "0")}`;
-  if (code <= LARGEST_FOUR_DIGIT_CODE) return `\\u${hex.padStart(4, "0")}`;
-  return `\\U${hex.padStart(8, "0")}`;
-}
-
-function printable(line: string): string {
-  return Array.from(line, (char) =>
-    char !== " " && UNPRINTABLE.test(char) ? escaped(char) : char,
-  ).join("");
 }

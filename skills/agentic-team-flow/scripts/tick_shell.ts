@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
@@ -29,17 +28,17 @@ import {
   packetsProblems,
   recordRunStop,
   refusalLine,
-  stampOf,
   standingStopLines,
   withBookFile,
 } from "./book_shell.ts";
-import { type CliIo, wantsHelp } from "./cli.ts";
+import { type CliIo, heredocWord, wantsHelp } from "./cli.ts";
 import { FlowError } from "./flow_core.ts";
 import { flowDocuments, planOfRecord } from "./flow_shell.ts";
 import { isSystemError } from "./paths.ts";
 import type { Plan } from "./plan_core.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
+import { stampOf } from "./stamp.ts";
 import { decodeUtf8 } from "./text.ts";
 import {
   type Decision,
@@ -99,8 +98,6 @@ const TICK_STATE_NAME = "tick.json";
 const MARKER_NAME = "flow-active";
 const DIAGNOSTIC_ASSIGNEE = "cto";
 const DIAGNOSTIC_DONE_WHEN = "Done when: DONE names the owner's WO or Next none";
-const HEREDOC_PREFIX = "TICK_EOF_";
-const HEREDOC_TOKEN_BYTES = 8;
 const FAILURE_TEXT_MAX_BYTES = 1_048_576;
 const STDIN_DESCRIPTOR = 0;
 const MS_PER_SECOND = 1_000;
@@ -270,8 +267,7 @@ function tick(command: Command, site: FlowSite, io: TickIo, failure: string): re
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const step = { command, site, host: io, failure, now, usage: usage.record, zone };
   const { verdict, args } = settled(step, text, header);
-  const heredoc = `${HEREDOC_PREFIX}${randomBytes(HEREDOC_TOKEN_BYTES).toString("hex")}`;
-  return tickLines(verdict, args, usage.line, heredoc, zone, header.slug);
+  return tickLines(verdict, args, usage.line, heredocWord(), zone, header.slug);
 }
 
 function settled(step: Step, text: string, header: BookHeader): Shown {

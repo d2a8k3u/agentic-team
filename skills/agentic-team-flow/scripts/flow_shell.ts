@@ -45,7 +45,7 @@ import {
   LOCK_WAIT_LIMIT_MS,
   withBookLock,
 } from "./book_lock.ts";
-import { BookSwapped, loadRules, stampOf, standingStopLines, withBookFile } from "./book_shell.ts";
+import { BookSwapped, loadRules, standingStopLines, withBookFile } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
   type Closure,
@@ -101,6 +101,7 @@ import {
   trialCommands,
   type WorktreeSite,
 } from "./route_core.ts";
+import { stampOf } from "./stamp.ts";
 import { runTestCommands } from "./test_runner.ts";
 import { decodeUtf8 } from "./text.ts";
 
