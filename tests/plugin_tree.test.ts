@@ -4,7 +4,15 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { parseFrontmatter } from "../ci/check_agents_core.ts";
-import { loadRoles, RENAMED_ROLES } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import {
+  AUDIT_SHAPE,
+  DESIGN_REVIEW_SHAPE,
+  GAP_VERDICT_SHAPE,
+  loadRoles,
+  parseHandoffs,
+  RENAMED_ROLES,
+  VERDICT_SHAPE,
+} from "../skills/agentic-team-flow/scripts/book_core.ts";
 import type { QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
 import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
 import { done, nextText, runDriver, STAGE, stageArgs } from "./driver_support.ts";
@@ -16,6 +24,8 @@ const SKILL_MD = join(FLOW_SKILL, "SKILL.md");
 const LOOP_MD = join(FLOW_SKILL, "references", "loop.md");
 const PROTOCOL_MD = join(FLOW_SKILL, "references", "protocol.md");
 const ROLES_MD = join(FLOW_SKILL, "references", "roles.md");
+const HANDOFFS_MD = join(FLOW_SKILL, "references", "handoffs.md");
+const DOCUMENTS_MD = join(FLOW_SKILL, "references", "documents.md");
 const BOOK_SCRIPT = join(FLOW_SKILL, "scripts", "book.ts");
 const DRIVER = join(REPO_ROOT, "workflows", "team-flow.js");
 const AGENTS = join(REPO_ROOT, "agents");
@@ -580,9 +590,56 @@ test("protocol keeps queue and deferred for the dispatcher", () => {
 
 test("cto charter covers the steering work order", () => {
   const charter = unwrapped(sectionOf(ROLES_MD, "cto"));
-  const required = ["Steering WO", "`queue-n`", "§User directives", "withdrawn, never approved"];
+  const required = [
+    "Steering WO",
+    "`queue-n`",
+    "§User directives",
+    "withdrawn, never approved",
+    "WO → architect",
+  ];
 
   assert.deepEqual(missingFrom(charter, required), []);
+});
+
+test("review charters name the four fact kinds", () => {
+  const factKinds = ["symbol", "signature", "field", "count"];
+  const reviewers = ["designer", "code-reviewer", "security-reviewer", "performance-reviewer"];
+  const template = textBefore(
+    textAfter(read(DOCUMENTS_MD), "\n## td-review.md (review lead)\n"),
+    "\n```\n",
+  );
+  const factCheck = template.split("\n").find((line) => line.startsWith("## Fact check"));
+
+  assert.deepEqual(
+    reviewers.filter((role) => missingFrom(sectionOf(ROLES_MD, role), factKinds).length > 0),
+    [],
+  );
+  assert.deepEqual(missingFrom(factCheck ?? "", factKinds), []);
+});
+
+test("finished design goes to a review, never to the planner", () => {
+  const { rows } = parseHandoffs(read(HANDOFFS_MD));
+  const designDone = rows.filter(
+    (row) => row.sources.includes("architect") && row.outcome === "done",
+  );
+
+  assert.notDeepEqual(designDone, []);
+  assert.deepEqual(
+    designDone.filter((row) => row.targets.includes("planner")),
+    [],
+  );
+});
+
+test("protocol names every result shape the scripts judge", () => {
+  const shapes = [VERDICT_SHAPE, DESIGN_REVIEW_SHAPE, AUDIT_SHAPE, GAP_VERDICT_SHAPE].map((shape) =>
+    shape.replaceAll("'", "`"),
+  );
+  const bullets = sectionOf(PROTOCOL_MD, "Finish")
+    .split("\n")
+    .filter((line) => line.includes("`Result:`"));
+
+  assert.equal(bullets.length, 1);
+  assert.deepEqual(missingFrom(bullets[0] ?? "", shapes), []);
 });
 
 test("no runtime script writes a settings file", () => {

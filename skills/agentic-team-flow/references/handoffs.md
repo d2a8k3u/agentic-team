@@ -19,7 +19,7 @@
 | architect | done | TD trigger: hot path, N+1, cache + invalidation, background jobs, bundle size | WO | performance-reviewer | user |
 | architect | done | TD trigger: schema, migration, index, LLM calls | WO | code-reviewer | user |
 | architect | done | TD trigger: UI | WO | designer | user |
-| architect | done | TD, no trigger | WO | planner | user |
+| architect | done | TD, no trigger | WO | code-reviewer | user |
 | architect | done | TD fixed after review FAIL | WO | designer / code-reviewer / security-reviewer / performance-reviewer | user |
 | planner | done | plan + packets, 0 open Q | gate | user | engineer |
 | designer / code-reviewer / security-reviewer / performance-reviewer | pass | TD review lead | WO | planner | user |

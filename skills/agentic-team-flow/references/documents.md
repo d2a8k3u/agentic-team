@@ -91,6 +91,7 @@ Exactly one ``- Test: `{cmd}` `` line per packet: literal cmd, cwd = repo root, 
 ```markdown
 # TD Review — lenses: {roles}
 ## Summary (verdict PASS | FAIL, counts)
+## Fact check (symbol | signature | field | count · TD § · path:line · ok | wrong)
 ## Items (n. PASS | FAIL · lens · TD §quote · code path:line · why)
 ## Changes (CRITICAL > SIGNIFICANT > MINOR)
 ## Re-check (after revision, only failed items)

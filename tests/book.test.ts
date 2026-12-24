@@ -17,12 +17,15 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import {
+  auditGapsOf,
   bookStatus,
   branchOfWorkOrder,
   buildMatrix,
   causeOf,
   checkBook,
+  designReviewOf,
   type Entry,
+  gapVerdictsOf,
   handoffProblems,
   type LandedRecord,
   landedDecision,
@@ -1290,7 +1293,7 @@ describe("ProjectLineTest", () => {
   test("project line only from git manager", () => {
     const text = codeHandoff(`step 2 · ${PROJECT_LINE}`, {
       author: "engineer",
-      assignee: "planner",
+      assignee: "architect",
     });
 
     assert.deepEqual(checkBook(text, ROLES, MATRIX, null), [
@@ -1622,7 +1625,7 @@ describe("ScriptEntriesTest", () => {
     const handWritten = extended(
       handoff("architect", "code-reviewer", AFTER_HANDOFF_CUTOFF),
       closure(2, "code-reviewer", 2, "ok").replace("Next: none", "Next: WO-3"),
-      workOrder(3, "code-reviewer", "planner", AFTER_HANDOFF_CUTOFF),
+      workOrder(3, "code-reviewer", "architect", AFTER_HANDOFF_CUTOFF),
     );
 
     assert.deepEqual(checkBook(handWritten, ROLES, MATRIX, null), []);
@@ -1782,6 +1785,8 @@ const PARALLEL_WRITERS = 6;
 const BOUNDED_RUN_MS = 5_000;
 const DIGEST_HEX_CHARS = 16;
 const CHILD_TIMEOUT_MS = 60_000;
+const PACKET_LIMIT_BYTES = 1_048_576;
+const PACKET_CHECK_LIMIT_MS = 2_000;
 
 type CliRun = readonly [number | null, string, string];
 
@@ -1908,18 +1913,47 @@ describe("CommandLineTest", () => {
     ]);
   });
 
-  test("check refuses more packets than the cap", () => {
+  test("eighty packets load", () => {
     const bookPath = newBookPath();
     const packets = join(dirname(bookPath), "packets");
     mkdirSync(packets);
-    for (let number = 1; number <= 65; number += 1) {
+    for (let number = 1; number <= 80; number += 1) {
       writeFileSync(join(packets, `task-${number}.md`), "- Owner: engineer\n- Bars: none\n");
     }
     writeFileSync(bookPath, book(...PLANNING));
 
-    assert.deepEqual(runCli("check", bookPath).slice(0, 2), [
+    assert.deepEqual(runCli("check", bookPath), [0, "ok\n", ""]);
+    assert.equal(runCli("next", bookPath, "--mark")[0], 0);
+    assert.equal(runCli("status", bookPath)[0], 0);
+  });
+
+  test("packet that is no plain file is a problem", () => {
+    const bookPath = newBookPath();
+    const packets = join(dirname(bookPath), "packets");
+    const outside = join(dirname(bookPath), "outside.md");
+    mkdirSync(packets);
+    writeFileSync(outside, "- Owner: engineer\n- Bars: none\n");
+    symlinkSync(outside, join(packets, "task-1.md"));
+    execFileSync("mkfifo", [join(packets, "task-2.md")]);
+    writeFileSync(join(packets, "task-3.md"), "x".repeat(PACKET_LIMIT_BYTES + 1));
+    writeFileSync(join(packets, "task-4.md"), "x".repeat(PACKET_LIMIT_BYTES));
+    writeFileSync(join(packets, "task-5.md"), Buffer.from([0xff, 0xfe]));
+    writeFileSync(join(packets, "task-6.md"), "- Owner: nobody\n- Bars: none\n");
+    writeFileSync(bookPath, book(...PLANNING));
+
+    assert.deepEqual(spawned(BOOK_SCRIPT, ["check", bookPath], PACKET_CHECK_LIMIT_MS), [
       1,
-      "packets: too many packets (65 > 64)\n",
+      "packets/task-1.md: unreadable (ELOOP)\n" +
+        "packets/task-2.md: unreadable (not-regular)\n" +
+        "packets/task-3.md: unreadable (too-large)\n" +
+        "packets/task-5.md: unreadable (not-utf8)\n" +
+        "packets/task-6.md: unknown owner nobody\n",
+      "",
+    ]);
+    assert.deepEqual(spawned(BOOK_SCRIPT, ["next", bookPath], PACKET_CHECK_LIMIT_MS), [
+      0,
+      PLANNING_ROUTE,
+      "",
     ]);
   });
 
@@ -2235,6 +2269,322 @@ describe("StallRoutingTest", () => {
         "",
         `handoffs.md: line ${rowLine}: unknown outcome ${outcome}x\n`,
       ]);
+    }
+  });
+});
+
+const DESIGN = "technical-design.md";
+const PASSING_REVIEW = "TD PASS · facts 12, wrong 0";
+const FAILING_REVIEW = "TD FAIL · facts 12, wrong 1 · td-review.md";
+const NO_GAPS = "critical none · moderate none · minor 0";
+const DESIGN_REVIEW_WANTED = "Result: want 'TD PASS|FAIL · facts {n}, wrong {m}[ · …]'";
+const AUDIT_WANTED = "Result: want 'critical {G1,G2|none} · moderate {G3|none} · minor {n}[ · …]'";
+const GAP_QA_WANTED = "Result: want 'Gap Gn PASS|FAIL[, Gap Gm PASS|FAIL][ · …]'";
+
+interface Hop {
+  readonly to: string;
+  readonly by?: string;
+  readonly read?: string;
+  readonly result?: string;
+  readonly staysOpen?: boolean;
+}
+
+function routed(number: number, author: string, assignee: string, read = "brief.md"): string {
+  return workOrder(number, author, assignee, AFTER_HANDOFF_CUTOFF).replace(
+    "- Read: plan.md",
+    `- Read: ${read}`,
+  );
+}
+
+function handed(
+  number: number,
+  author: string,
+  closed: number,
+  next: string,
+  outcome?: string,
+): string {
+  return closure(number, author, closed, outcome).replace("Next: none", `Next: ${next}`);
+}
+
+function gateAnswer(number: number, gate: number, verdict: string): string {
+  return (
+    `## DEC-${number} · ${AFTER_HANDOFF_CUTOFF} 10:${twoDigits(number)} · dispatcher · Gate\n` +
+    `- Decision: ${verdict}\n` +
+    "- Why: gate read\n" +
+    "- By: user\n" +
+    `- Answers: WO-${gate}`
+  );
+}
+
+function hopEntries(hops: readonly Hop[]): readonly string[] {
+  const entries: string[] = [];
+  let results = 0;
+  let answers = 0;
+  for (const [index, hop] of hops.entries()) {
+    const number = index + 1;
+    const author = hop.by ?? hops[index - 1]?.to ?? DISPATCHER_NAME;
+    const next = hops[index + 1];
+    entries.push(routed(number, author, hop.to, hop.read));
+    if (next === undefined || hop.staysOpen) continue;
+    if (hop.to === "user") {
+      answers += 1;
+      entries.push(gateAnswer(answers, number, hop.result ?? "approved"));
+      continue;
+    }
+    results += 1;
+    const handedOn = next.by === undefined ? `WO-${number + 1}` : "none";
+    entries.push(handed(results, hop.to, number, handedOn, hop.result));
+  }
+  return entries;
+}
+
+function problemsOf(entries: readonly string[]): readonly string[] {
+  const [code, out] = checkedBook(...entries);
+  const problems = out === "ok\n" ? [] : out.trimEnd().split("\n");
+  assert.equal(code, problems.length === 0 ? 0 : 1);
+  return problems.map((line) => line.replace(/^line \d+: /u, ""));
+}
+
+function unreviewed(entry: string): string {
+  return `${entry} planner needs a passed TD review`;
+}
+
+const TO_ARCHITECT: Hop = { to: "architect" };
+const TO_PLANNER: Hop = { to: "planner" };
+const REVIEW_PASSED: Hop = { to: "code-reviewer", read: DESIGN, result: PASSING_REVIEW };
+const REVIEW_FAILED: Hop = { ...REVIEW_PASSED, result: FAILING_REVIEW };
+const PLAN_GATE: Hop = { to: "user", read: "plan.md" };
+const STEERED_CTO: Hop = { to: "cto", by: "flow" };
+const PLANNED: readonly Hop[] = [TO_ARCHITECT, REVIEW_PASSED, TO_PLANNER, PLAN_GATE];
+
+describe("DesignReviewTest", () => {
+  test("planner waits for a passed design review", () => {
+    const reReview = { ...REVIEW_PASSED, read: "td-review.md §Changes; technical-design-M2.md" };
+    const cases: readonly (readonly [string, readonly Hop[], readonly string[]])[] = [
+      ["no review", [TO_ARCHITECT, TO_PLANNER], [unreviewed("WO-2 (architect)")]],
+      ["review passed", [TO_ARCHITECT, REVIEW_PASSED, TO_PLANNER], []],
+      [
+        "review failed",
+        [TO_ARCHITECT, REVIEW_FAILED, TO_PLANNER],
+        [unreviewed("WO-3 (code-reviewer)")],
+      ],
+      [
+        "fixed design passes its re-review",
+        [TO_ARCHITECT, REVIEW_FAILED, TO_ARCHITECT, reReview, TO_PLANNER],
+        [],
+      ],
+      [
+        "review withdrawn",
+        [TO_ARCHITECT, { ...REVIEW_PASSED, staysOpen: true }, STEERED_CTO, TO_PLANNER],
+        [unreviewed("WO-4 (cto)")],
+      ],
+      ["simplified flow", [TO_PLANNER], []],
+      [
+        "dispatcher skips the review",
+        [
+          TO_ARCHITECT,
+          { ...REVIEW_PASSED, staysOpen: true },
+          { ...TO_PLANNER, by: DISPATCHER_NAME },
+        ],
+        [unreviewed("WO-3 (dispatcher)")],
+      ],
+      [
+        "next milestone design in one work order",
+        [
+          ...PLANNED,
+          { to: "compliance-auditor", by: "flow", result: NO_GAPS },
+          TO_ARCHITECT,
+          TO_PLANNER,
+        ],
+        [unreviewed("WO-7 (architect)")],
+      ],
+    ];
+    for (const [name, hops, problems] of cases) {
+      assert.deepEqual(problemsOf(hopEntries(hops)), problems, name);
+    }
+  });
+
+  test("design review result names its facts", () => {
+    const cases = [
+      ["no shape", "ok", [`DONE-2 (code-reviewer) ${DESIGN_REVIEW_WANTED}`]],
+      ["fail without facts", "TD FAIL · facts 0, wrong 0", []],
+      [
+        "wrong facts",
+        "TD PASS · facts 12, wrong 2",
+        ["DONE-2 (code-reviewer) Result: TD PASS needs facts above 0 and wrong 0"],
+      ],
+      [
+        "no facts",
+        "TD PASS · facts 0, wrong 0",
+        ["DONE-2 (code-reviewer) Result: TD PASS needs facts above 0 and wrong 0"],
+      ],
+    ] as const;
+    for (const [name, outcome, problems] of cases) {
+      const hops = [TO_ARCHITECT, { ...REVIEW_PASSED, result: outcome }, TO_ARCHITECT];
+
+      assert.deepEqual(problemsOf(hopEntries(hops)), problems, name);
+    }
+  });
+
+  test("a rewritten design needs a new review", () => {
+    const amendedGate = { ...PLAN_GATE, result: "amend: rework the store" };
+    const amended = [
+      ...PLANNED.slice(0, 3),
+      amendedGate,
+      { ...TO_ARCHITECT, by: DISPATCHER_NAME },
+    ] as const;
+    const cases: readonly (readonly [string, readonly Hop[], readonly string[]])[] = [
+      ["gate amended", [...amended, TO_PLANNER], [unreviewed("WO-6 (architect)")]],
+      ["gate amended, reviewed again", [...amended, REVIEW_PASSED, TO_PLANNER], []],
+      [
+        "steering reaches the architect",
+        [...PLANNED, STEERED_CTO, TO_ARCHITECT, TO_PLANNER],
+        [unreviewed("WO-7 (architect)")],
+      ],
+      [
+        "steering reaches the architect through research",
+        [
+          ...PLANNED,
+          STEERED_CTO,
+          { to: "research-lead" },
+          { to: "research-synthesizer" },
+          TO_ARCHITECT,
+          TO_PLANNER,
+        ],
+        [unreviewed("WO-9 (architect)")],
+      ],
+      [
+        "document defect found while building",
+        [...PLANNED, { to: "engineer", by: DISPATCHER_NAME }, TO_ARCHITECT, TO_PLANNER],
+        [],
+      ],
+    ];
+    for (const [name, hops, problems] of cases) {
+      assert.deepEqual(problemsOf(hopEntries(hops)), problems, name);
+    }
+  });
+
+  test("a review opened before the rewrite clears nothing", () => {
+    const rewrittenUnderReview = [
+      routed(1, DISPATCHER_NAME, "architect"),
+      handed(1, "architect", 1, "WO-2"),
+      routed(2, "architect", "code-reviewer", DESIGN),
+      routed(3, DISPATCHER_NAME, "architect"),
+    ];
+    const latePass = [
+      handed(2, "code-reviewer", 2, "WO-4", PASSING_REVIEW),
+      routed(4, "code-reviewer", "planner"),
+    ];
+    const newPass = [
+      handed(2, "architect", 3, "WO-4"),
+      routed(4, "architect", "code-reviewer", DESIGN),
+      handed(3, "code-reviewer", 4, "WO-5", PASSING_REVIEW),
+      routed(5, "code-reviewer", "planner"),
+    ];
+
+    assert.deepEqual(problemsOf([...rewrittenUnderReview, ...latePass]), [
+      unreviewed("WO-4 (code-reviewer)"),
+    ]);
+    assert.deepEqual(problemsOf([...rewrittenUnderReview, ...newPass]), []);
+  });
+
+  test("diff review reading the design keeps the task shape", () => {
+    for (const read of [`plan-M2.md; ${DESIGN}`, `packets/task-3.md; ${DESIGN}`]) {
+      const entries = [
+        routed(1, "flow", "cto"),
+        handed(1, "cto", 1, "WO-2"),
+        routed(2, "cto", "code-reviewer", read),
+        handed(2, "code-reviewer", 2, "WO-3", "Task 3 FAIL"),
+        routed(3, "code-reviewer", "architect"),
+      ];
+
+      assert.deepEqual(problemsOf(entries), [], read);
+    }
+  });
+});
+
+describe("AuditResultTest", () => {
+  test("audit result names its gaps", () => {
+    const wanted = [`DONE-1 (compliance-auditor) ${AUDIT_WANTED}`];
+    const cases = [
+      ["gaps", "critical G1,G4 · moderate G2 · minor 3 · compliance-audit.md", []],
+      ["no gaps", NO_GAPS, []],
+      ["missing part", "critical none · minor 3", wanted],
+      ["same gap twice", "critical G1 · moderate G2,G1 · minor 0", wanted],
+      ["bare none", "none", wanted],
+    ] as const;
+    for (const [name, outcome, problems] of cases) {
+      const entries = [
+        routed(1, DISPATCHER_NAME, "compliance-auditor"),
+        handed(1, "compliance-auditor", 1, "WO-2", outcome),
+        routed(2, "compliance-auditor", "git-manager"),
+      ];
+
+      assert.deepEqual(problemsOf(entries), problems, name);
+    }
+  });
+
+  test("results parse into counts, gaps and verdicts", () => {
+    assert.deepEqual(designReviewOf("TD FAIL · facts 12, wrong 3 · td-review.md"), {
+      verdict: "FAIL",
+      facts: 12,
+      wrong: 3,
+    });
+    assert.deepEqual(auditGapsOf("critical G1,G4 · moderate none · minor 3"), {
+      critical: ["G1", "G4"],
+      moderate: [],
+      minor: 3,
+    });
+    assert.deepEqual(
+      gapVerdictsOf("Gap G1 PASS, Gap G12 FAIL · AC-2 red"),
+      new Map([
+        ["G1", "PASS"],
+        ["G12", "FAIL"],
+      ]),
+    );
+  });
+
+  test("next milestone waits for closed gaps", () => {
+    const cases = [
+      ["moderate gap", "product-analyst", "critical none · moderate G2 · minor 0", "G2"],
+      ["critical and moderate", "architect", "critical G1 · moderate G2,G3 · minor 0", "G1,G2,G3"],
+      ["minor only", "product-analyst", "critical none · moderate none · minor 3", null],
+    ] as const;
+    for (const [name, owner, outcome, open] of cases) {
+      const entries = [
+        routed(1, DISPATCHER_NAME, "compliance-auditor"),
+        handed(1, "compliance-auditor", 1, "WO-2", outcome),
+        routed(2, "compliance-auditor", owner),
+      ];
+      const problems =
+        open === null
+          ? []
+          : [`WO-2 (compliance-auditor) next milestone while gaps are open: ${open}`];
+
+      assert.deepEqual(problemsOf(entries), problems, name);
+    }
+  });
+
+  test("gap QA result names its gaps", () => {
+    const audit = "DEC-4; compliance-audit-M1.md §Gaps";
+    const withPacket = "packets/task-3.md; compliance-audit-M1.md";
+    const wanted = [`DONE-2 (qa-verifier) ${GAP_QA_WANTED}`];
+    const cases = [
+      ["verdict per gap", audit, "Gap G1 PASS, Gap G2 FAIL · AC-2 red", []],
+      ["single audit", "compliance-audit.md", "ok", wanted],
+      ["no verdict", audit, "ok", wanted],
+      ["same gap twice", audit, "Gap G1 PASS, Gap G1 FAIL", wanted],
+      ["task packet", withPacket, "Task 3 PASS", []],
+    ] as const;
+    for (const [name, read, outcome, problems] of cases) {
+      const entries = [
+        routed(1, DISPATCHER_NAME, "git-manager"),
+        handed(1, "git-manager", 1, "WO-2"),
+        scriptWorkOrder(2, "qa-verifier", read).replace("· flow →", "· git-manager →"),
+        closure(2, "qa-verifier", 2, outcome),
+      ];
+
+      assert.deepEqual(problemsOf(entries), problems, name);
     }
   });
 });

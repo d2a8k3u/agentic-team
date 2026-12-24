@@ -36,7 +36,6 @@ import {
   type Mark,
   nextAction,
   nextIds,
-  PACKET_CAP,
   PACKETS_DIR_NAME,
   packetProblems,
   parseBook,
@@ -65,7 +64,7 @@ import { gateKind, nextReport } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
 import { liveSuffix } from "./status_core.ts";
 import { liveCounts, refreshStatusOrWarn } from "./status_shell.ts";
-import { decodeUtf8 } from "./text.ts";
+import { decodeUtf8, utf8OrNull } from "./text.ts";
 
 export const HANDOFFS_PATH = join(dirname(ROLES_PATH), HANDOFFS_NAME);
 export const BARS_DIR = join(dirname(ROLES_PATH), "bars");
@@ -120,6 +119,13 @@ const OPEN_TO_APPEND_WITHOUT_FOLLOWING =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
 const SYMLINK_NOT_FOLLOWED_CODE = "ELOOP";
 const MARK_LINE_END = "\n";
+const PACKET_MAX_BYTES = 1_048_576;
+const VANISHED_CODE = "ENOENT";
+const NOT_UTF8 = "not-utf8";
+
+type Packet =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "unreadable"; readonly code: string };
 
 interface CheckCommand {
   readonly name: "check";
@@ -420,13 +426,23 @@ export function packetsProblems(flowDir: string, roles: ReadonlySet<string>): st
   const folder = join(flowDir, PACKETS_DIR_NAME);
   if (!isDirectory(folder)) return [];
   const names = documentNames(folder).sort();
-  if (names.length > PACKET_CAP) {
-    return [`${PACKETS_DIR_NAME}: too many packets (${names.length} > ${PACKET_CAP})`];
-  }
   const bars = new Set(
     documentNames(BARS_DIR).map((name) => name.slice(0, -DOCUMENT_SUFFIX.length)),
   );
-  return names.flatMap((name) => packetProblems(name, readUtf8(join(folder, name)), roles, bars));
+  return names.flatMap((name) => {
+    const packet = readPacket(join(folder, name));
+    return packet.kind === "text"
+      ? packetProblems(name, packet.text, roles, bars)
+      : [`${PACKETS_DIR_NAME}/${name}: unreadable (${packet.code})`];
+  });
+}
+
+function readPacket(path: string): Packet {
+  const file = readSmallFile(path, PACKET_MAX_BYTES);
+  if (file.kind === "absent") return { kind: "unreadable", code: VANISHED_CODE };
+  if (file.kind === "refused") return { kind: "unreadable", code: file.code };
+  const text = utf8OrNull(file.bytes);
+  return text === null ? { kind: "unreadable", code: NOT_UTF8 } : { kind: "text", text };
 }
 
 function documentNames(folder: string): string[] {

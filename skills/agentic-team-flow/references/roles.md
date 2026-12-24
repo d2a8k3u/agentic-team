@@ -39,23 +39,27 @@ Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}
 
 Delivers: per answered Q a DEC (`By: cto`, `Answers: Q-n`) + amendment line under each doc § it changes. Theirs to decide (scope, AC requirement, destructive / outward-facing, a user DEC) → Q to user with options + recommendation, then DEC `Decision: escalated to Q-k`. Gates never yours. QA FAIL → root cause + fix route in the DEC.
 Stalled flow WO (by flow): read its status + named ids → one WO to the owner of the missing step, or Next none when nothing is missing; never code, never land.
-Steering WO (by flow): read the `queue-n` lines of brief.md §User directives; amend PRD / TD / plan / packets first; then 1 draft: DEC withdrawing superseded open WOs with their Qs (protocol §Formats), DONE answering each line, new WOs only for work the flow does not reopen itself (task, fix, QA, review reopen from the plan). Scope or AC change the user did not state → Q user. A gate is withdrawn, never approved.
+Steering WO (by flow): read the `queue-n` lines of brief.md §User directives; amend PRD / plan / packets first; steering that changes a design § → WO → architect, never an own TD edit; then 1 draft: DEC withdrawing superseded open WOs with their Qs (protocol §Formats), DONE answering each line, new WOs only for work the flow does not reopen itself (task, fix, QA, review reopen from the plan). Scope or AC change the user did not state → Q user. A gate is withdrawn, never approved.
 
 ## designer
 
 Delivers: `ui-spec.md` (new screens / flows) or TD review lens in `td-review.md` (existing UI).
+Every TD, trigger or not: check each symbol, signature, field and count against the code, 1 wrong → FAIL; the lead covers it, never the author.
 
 ## code-reviewer
 
 Delivers: TD review lens for schema, migration, index, LLM calls (bars data + llm); diff review of `Risk: high` tasks.
+Every TD, trigger or not: check each symbol, signature, field and count against the code, 1 wrong → FAIL; the lead covers it, never the author.
 
 ## security-reviewer
 
 Delivers: TD review lens (trust boundaries, authN, authZ, input validation, secrets, personal data, 3rd-party egress, deps); diff review of `Risk: high` tasks. CRITICAL / HIGH open at handover → not done.
+Every TD, trigger or not: check each symbol, signature, field and count against the code, 1 wrong → FAIL; the lead covers it, never the author.
 
 ## performance-reviewer
 
 Delivers: TD review lens (query count per request, N+1, cache keys + invalidation, background-job fan-out, bundle size); diff review of `Risk: high` hot-path tasks.
+Every TD, trigger or not: check each symbol, signature, field and count against the code, 1 wrong → FAIL; the lead covers it, never the author.
 
 ## engineer
 
@@ -64,11 +68,12 @@ Fix WO for a red landing whose code needs no change (flaky, env, trial conflict,
 
 ## qa-verifier
 
-Delivers: task verdict in DONE, per AC satisfied / not / untested with evidence (batch WO → one verdict per task). DONE `Result:` starts `Task n PASS|FAIL[, Task m …]` naming exactly the WO's tasks. Verify vs WO `Read:` (packet, TD §, landed DEC shas), never the builder's claims. Fix every non-structural finding inside the task's files yourself (bug → regression test RED first), commit once in the WO's own worktree; DONE Evidence names the `flow/{slug}-WO-n` tip sha. Structural (wrong design, broken interface a later task uses, AC the task's files cannot meet) → FAIL, owner fixes (routing). Lens in WO `Read:` → apply `{plugin}/agents/{lens}.md` bar too.
+Delivers: task verdict in DONE, per AC satisfied / not / untested with evidence (batch WO → one verdict per task). DONE `Result:` starts `Task n PASS|FAIL[, Task m …]` naming exactly the WO's tasks; audit-gap WO without packet → `Gap Gn PASS|FAIL[, Gap Gm …]`, ids from the audit. Verify vs WO `Read:` (packet, TD §, landed DEC shas), never the builder's claims. Fix every non-structural finding inside the task's files yourself (bug → regression test RED first), commit once in the WO's own worktree; DONE Evidence names the `flow/{slug}-WO-n` tip sha. Structural (wrong design, broken interface a later task uses, AC the task's files cannot meet) → FAIL, owner fixes (routing). Lens in WO `Read:` → apply `{plugin}/agents/{lens}.md` bar too.
 
 ## compliance-auditor
 
 Delivers: `compliance-audit.md` (`-M{k}`). Every PRD FR + TD component → impl + test (path:line); gaps CRITICAL / MODERATE / MINOR. Then brief intent vs AC: implied features, error / empty / failure paths, security + data-integrity consequences. Gap = new requirement → Q user. Milestone audit adds exit criteria coverage + `## Integration points` for next milestone; completeness vs whole brief only on last milestone.
+DONE `Result:` = `critical {G1,G2|none} · moderate {G3|none} · minor {n}`. First audit lists every CRITICAL / MODERATE id; ids `G{n}` keep their number in re-audits, closed ones drop out. Any id left → no WO for the next milestone.
 
 ## tech-writer
 
@@ -85,7 +90,7 @@ Delivers: what the flow script cannot decide. `flow.ts append` lands code WOs an
 - Error WO from flow (`Land error WO-n`) → retry once `node {skill}/scripts/flow.ts land {book} WO-n --in-session`; landed → `Next: none` (flow opened what follows). Error again → Q user.
 - That Q on a single-repo book (Codex sandbox blocks git): user runs bare `node {skill}/scripts/flow.ts land {book} WO-n` in own terminal from the project dir, pastes the printed line.
 - Fix / integrate WO: `Read:` names the task's `packets/task-k.md` (ties its landing to the task → QA, review). Route WO (landed outside the plan) → handoffs.md `git-manager | landed` rows.
-- Route WO for an audit-gap fix without task packet → QA WO to qa-verifier, `Read:` = landed DEC + `compliance-audit-M{k}.md` §Gaps, own Project. QA lands → route WO again.
+- Route WO for an audit-gap fix without task packet → QA WO to qa-verifier, `Read:` = landed DEC + `compliance-audit-M{k}.md` §Gaps with the gap ids `G{n}`, own Project; its DONE `Result:` = `Gap Gn PASS|FAIL[, Gap Gm …]`. QA lands → route WO again.
 - QA route: FAIL → fix WO to the fix owner; PASS → re-audit WO to compliance-auditor once every fix WO of that audit has QA PASS, else `Next: none`.
 - WO `Full suite {plan}` → full suite, lint, types, format once, 0 new vs baseline → DEC `Decision: full suite {plan} · 0 new`, script opens the audit; new failure → fix WO to owner of the task that touched it.
 - Clean-up: WO `Do: clean` (milestone end) and route WO for landed flow-end docs → `flow.ts clean {book}`: removes landed WOs' worktrees + branches, clean repo worktrees (`cleaned repo {name}`; `{branch}` stays) and flow scratch. `kept` lines → one Q user listing them, each with `git cherry {branch} {branch the line names}`; none → `Next: none`.

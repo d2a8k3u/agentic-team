@@ -19,6 +19,7 @@ const CACHES: ReadonlySet<string> = new Set([
   "node_modules",
 ]);
 const M0_ROLES = [
+  "planner",
   "ai-engineer",
   "architect",
   "backend-engineer",
@@ -33,7 +34,6 @@ const M0_ROLES = [
   "implementer",
   "ml-engineer",
   "performance-reviewer",
-  "planner",
   "product-analyst",
   "qa-verifier",
   "researcher",
@@ -41,6 +41,7 @@ const M0_ROLES = [
   "tech-writer",
 ];
 const LEGACY_ROLES = ["analyst", "qa-reviewer", "security-engineer"];
+const CLEAN_AUDIT = "critical none · moderate none · minor 0";
 const OLD_BOOK_HEADER =
   "# Book — legacy\nSlug s · Branch main · Base abc1234 · Started 2026-10-01\n";
 const STALE_NAME =
@@ -83,7 +84,7 @@ function closedWorkOrder(number: number, role: string): string {
     "",
     `## DONE-${number} · 2026-10-01 10:${minute} · ${role} · Legacy done`,
     `- Closes: WO-${number}`,
-    "- Result: task done",
+    `- Result: ${role === "compliance-auditor" ? CLEAN_AUDIT : "task done"}`,
     "- Evidence: legacy.md §1",
     "- Next: none",
   ].join("\n");

@@ -3,11 +3,13 @@ import { test } from "node:test";
 import { type Entry, parseBook } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import {
   acceptedHandover,
+  firstDesignApproval,
   gateKind,
   STAGE_PATTERN,
   type Stage,
   stageName,
   stageOf,
+  stagesOf,
 } from "../skills/agentic-team-flow/scripts/stage_core.ts";
 
 function workOrder(number: number, author: string, assignee: string, read = "brief.md"): string {
@@ -78,6 +80,60 @@ test("stage per boundary", () => {
       workOrder(7, "tech-writer", "architect", "technical-design-M1.md"),
     ),
     "audit-1",
+  );
+});
+
+test("stages per entry", () => {
+  const beforeAnyWorkOrder = decision(3, "dispatcher", "baseline none", 9);
+  const entries = entriesOf(beforeAnyWorkOrder, ...MILESTONE_FLOW.map(([text]) => text));
+  const stages = stagesOf(entries);
+
+  assert.deepEqual(stages.map(stageName), [
+    "design-1",
+    ...MILESTONE_FLOW.map(([, stage]) => stage),
+  ]);
+  assert.deepEqual(stageOf(entries), stages.at(-1));
+});
+
+test("first design approval", () => {
+  const roadmapGate = [
+    workOrder(1, "architect", "user", "roadmap.md"),
+    decision(1, "user", "approved", 1),
+  ];
+  const reGate = [
+    workOrder(9, "engineer", "user", "plan-M1.md §Summary; DEC-3"),
+    decision(3, "user", "approved", 9),
+  ];
+  const flow = MILESTONE_FLOW.map(([text]) => text);
+  const cases = [
+    ["no entries", [], null],
+    ["gate still open", flow.slice(0, 5), null],
+    ["roadmap gate", roadmapGate, null],
+    ["first plan", flow, 5],
+    ["plan gated again", [...flow.slice(0, 6), ...reGate], 5],
+  ] as const;
+
+  for (const [name, texts, index] of cases) {
+    assert.equal(firstDesignApproval(entriesOf(...texts)), index, name);
+  }
+});
+
+test("steering during research keeps the stage", () => {
+  const steering = workOrder(3, "flow", "cto", "brief.md §User directives queue-1..queue-1");
+  const steered = [...MILESTONE_FLOW.slice(0, 2).map(([text]) => text), steering];
+  const applied = [
+    "## DONE-1 · 2026-10-01 10:00 · cto · Steering applied",
+    "- Closes: WO-3",
+    "- Result: brief read",
+    "- Evidence: brief.md queue-1",
+    "- Next: none",
+  ].join("\n");
+
+  assert.equal(stageAfter(...steered), "research");
+  assert.equal(stageAfter(...steered, applied), "research");
+  assert.equal(
+    stageAfter(...steered, applied, workOrder(4, "research-synthesizer", "product-analyst")),
+    "design-1",
   );
 });
 

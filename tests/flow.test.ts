@@ -226,7 +226,7 @@ function finishedTaskDraft(number: number, evidence: string = "abc1234"): string
     "- Result: built\n" +
     `- Evidence: ${evidence}\n` +
     "- Next: WO-a\n\n" +
-    `## WO-a · engineer → planner · Fix plan after task ${number}\n` +
+    `## WO-a · engineer → architect · Fix plan after task ${number}\n` +
     "- Read: DONE-a\n" +
     `- Do: fix plan for flow/${SLUG}-WO-${number}\n` +
     "- Done when: plan fixed\n"
@@ -3168,6 +3168,34 @@ describe("append landing", () => {
 
     assert.deepEqual(result, [1, `flow/${SLUG}-WO-1 has no commits\n`, ""]);
     assert.deepEqual([f.readBook(), f.worktreeCount()], [before, 2]);
+  });
+
+  test("planner work order without a passed design review is refused", async () => {
+    const f = new LandingFixture();
+    const design =
+      "## WO-1 · 2026-10-01 09:00 · dispatcher → architect · Design export\n" +
+      "- Read: prd.md\n- Do: technical-design.md\n- Done when: TD written";
+    const before = `${BOOK_HEADER}\n${design}\n`;
+    f.writeBook(before);
+    const designed = (assignee: string, result: string) =>
+      "## DONE-a · architect · TD written\n" +
+      `- Closes: WO-1\n- Result: ${result}\n- Evidence: TD §1\n- Next: WO-a\n\n` +
+      `## WO-a · architect → ${assignee} · Continue\n` +
+      "- Read: technical-design.md\n- Do: next step\n- Done when: step done\n";
+    const reviewed =
+      "## DONE-a · code-reviewer · TD reviewed\n" +
+      "- Closes: WO-2\n- Result: TD PASS · facts 4, wrong 0\n- Evidence: td-review.md\n" +
+      "- Next: WO-a\n\n" +
+      "## WO-a · code-reviewer → planner · Plan export\n" +
+      "- Read: technical-design.md\n- Do: plan + packets\n- Done when: gate open\n";
+    const refusal = "WO-2 (architect) planner needs a passed TD review";
+
+    const [code, out, err] = await f.append(designed("planner", "TD"));
+
+    assert.deepEqual([code, out.replace(/^line \d+: /u, ""), err], [1, `${refusal}\n`, ""]);
+    assert.equal(f.readBook(), before);
+    assert.deepEqual(await f.append(designed("code-reviewer", "TD")), [0, "DONE-1 WO-2\n", ""]);
+    assert.deepEqual(await f.append(reviewed), [0, "DONE-2 WO-3\n", ""]);
   });
 
   test("planner gate with a coverage gap is refused", async () => {

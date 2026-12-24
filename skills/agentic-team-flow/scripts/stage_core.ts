@@ -1,4 +1,14 @@
-import { type Entry, fieldTextOf, markOf, nextAction, readTargets, USER } from "./book_core.ts";
+import {
+  COMPLIANCE_AUDITOR,
+  CTO,
+  type Entry,
+  fieldTextOf,
+  markOf,
+  nextAction,
+  opensNextDesign,
+  readTargets,
+  USER,
+} from "./book_core.ts";
 import { PLAN_NAME_PATTERN } from "./plan_core.ts";
 
 export type Phase = "research" | "design" | "build" | "audit";
@@ -11,10 +21,8 @@ export interface Stage {
 export type GateKind = "design" | "handover" | "other";
 
 const RESEARCH_LEAD = "research-lead";
-const COMPLIANCE_AUDITOR = "compliance-auditor";
 const HANDOVER_NAME = "handover.md";
 const APPROVAL_PATTERN = /^approved\b/u;
-const NEXT_DESIGN_OWNERS: ReadonlySet<string> = new Set(["product-analyst", "architect"]);
 const RESEARCH: Stage = { phase: "research", milestone: 0 };
 const FIRST_DESIGN: Stage = { phase: "design", milestone: 1 };
 
@@ -42,30 +50,37 @@ function approvedByUser(entry: Entry): string | null {
 function stageAfterWorkOrder(stage: Stage | null, workOrder: Entry): Stage {
   const assignee = workOrder.assignee ?? "";
   if (stage === null) return assignee === RESEARCH_LEAD ? RESEARCH : FIRST_DESIGN;
-  if (stage.phase === "research") return RESEARCH_ROLES.has(assignee) ? stage : FIRST_DESIGN;
+  if (stage.phase === "research") {
+    return RESEARCH_ROLES.has(assignee) || assignee === CTO ? stage : FIRST_DESIGN;
+  }
   if (stage.phase === "build" && assignee === COMPLIANCE_AUDITOR)
     return { phase: "audit", milestone: stage.milestone };
-  if (
-    stage.phase === "audit" &&
-    workOrder.author === COMPLIANCE_AUDITOR &&
-    NEXT_DESIGN_OWNERS.has(assignee)
-  )
+  if (stage.phase === "audit" && opensNextDesign(workOrder))
     return { phase: "design", milestone: stage.milestone + 1 };
   return stage;
 }
 
-export function stageOf(entries: readonly Entry[]): Stage {
+export function stagesOf(entries: readonly Entry[]): readonly Stage[] {
   const designGates = new Set<string>();
   let stage: Stage | null = null;
-  for (const entry of entries) {
+  return entries.map((entry) => {
     if (entry.kind === "WO") {
       stage = stageAfterWorkOrder(stage, entry);
       if (gateKind(entry) === "design") designGates.add(entry.id);
     } else if (stage?.phase === "design" && designGates.has(approvedByUser(entry) ?? "")) {
       stage = { phase: "build", milestone: stage.milestone };
     }
-  }
-  return stage ?? FIRST_DESIGN;
+    return stage ?? FIRST_DESIGN;
+  });
+}
+
+export function stageOf(entries: readonly Entry[]): Stage {
+  return stagesOf(entries).at(-1) ?? FIRST_DESIGN;
+}
+
+export function firstDesignApproval(entries: readonly Entry[]): number | null {
+  const approval = stagesOf(entries).findIndex((stage) => stage.phase === "build");
+  return approval === -1 ? null : approval;
 }
 
 export function stageName(stage: Stage): string {

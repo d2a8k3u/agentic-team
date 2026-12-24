@@ -19,7 +19,12 @@ export const FLOW_RULES_SINCE = "2026-11-19 00:00";
 export const HANDOFF_RULES_SINCE = "2026-12-07 00:00";
 export const GIT_MANAGER = "git-manager";
 export const FLOW = "flow";
-const CTO = "cto";
+export const CTO = "cto";
+const ARCHITECT = "architect";
+const PLANNER = "planner";
+const PRODUCT_ANALYST = "product-analyst";
+const QA_VERIFIER = "qa-verifier";
+export const COMPLIANCE_AUDITOR = "compliance-auditor";
 export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]);
 export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
 export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
@@ -58,7 +63,6 @@ export const HANDOFF_CELLS = 6;
 export const TABLE_EDGE = "|";
 export const CELL_ALTERNATIVE_SEPARATOR = " / ";
 export const PACKETS_DIR_NAME = "packets";
-export const PACKET_CAP = 64;
 export const PACKET_OWNER_PATTERN = /^(?:- )?Owner: (\S+)/u;
 export const PACKET_BARS_PATTERN = /^(?:- )?Bars: (.+)$/su;
 export const NO_BARS = "none";
@@ -168,6 +172,45 @@ export const PACKET_TARGET_PATTERN = new RegExp(
   `^${PACKETS_DIR_NAME}/task-(?<task>\\d+)\\.md$`,
   "u",
 );
+export const DESIGN_REVIEW_SHAPE = "'TD PASS|FAIL · facts {n}, wrong {m}[ · …]'";
+const DESIGN_REVIEW_PATTERN = new RegExp(
+  `^TD (?<verdict>${VERDICTS.join("|")}) · facts (?<facts>\\d+), wrong (?<wrong>\\d+)(?: · .*)?$`,
+  "su",
+);
+const DESIGN_REVIEW_ROLES: ReadonlySet<string> = new Set([
+  "designer",
+  "code-reviewer",
+  "security-reviewer",
+  "performance-reviewer",
+]);
+const DESIGN_TARGET_PATTERN = /^technical-design(?:-M\d+)?\.md$/u;
+const PLAN_TARGET_PATTERN = /^plan.*\.md$/u;
+const AUDIT_TARGET_PATTERN = /^compliance-audit(?:-M\d+)?\.md$/u;
+const NO_GAPS = "none";
+const GAP_ID = "G[1-9]\\d*";
+const GAP_IDS = `${NO_GAPS}|${GAP_ID}(?:${LANDED_LIST_SEPARATOR}${GAP_ID})*`;
+export const AUDIT_SHAPE = "'critical {G1,G2|none} · moderate {G3|none} · minor {n}[ · …]'";
+const AUDIT_PATTERN = new RegExp(
+  `^critical (?<critical>${GAP_IDS}) · moderate (?<moderate>${GAP_IDS})` +
+    " · minor (?<minor>\\d+)(?: · .*)?$",
+  "su",
+);
+export const GAP_VERDICT_SHAPE = "'Gap Gn PASS|FAIL[, Gap Gm PASS|FAIL][ · …]'";
+const GAP_VERDICT = `Gap ${GAP_ID} (?:${VERDICTS.join("|")})`;
+const GAP_VERDICTS_PATTERN = new RegExp(
+  `^(?<verdicts>${GAP_VERDICT}(?:, ${GAP_VERDICT})*)(?: · .*)?$`,
+  "su",
+);
+const GAP_VERDICT_PATTERN = new RegExp(`Gap (${GAP_ID}) (${VERDICTS.join("|")})`, "gu");
+const NEXT_DESIGN_OWNERS: ReadonlySet<string> = new Set([PRODUCT_ANALYST, ARCHITECT]);
+const DESIGN_REWRITERS: ReadonlySet<string> = new Set([
+  DISPATCHER,
+  CTO,
+  PRODUCT_ANALYST,
+  "designer",
+  "researcher",
+  "research-synthesizer",
+]);
 export const RUN_STOP_NAME = "run-stop";
 export const BAD_RUN_STOP = "bad run-stop token";
 export const RUN_STOP_NOT_KEPT = "run-stop not kept";
@@ -235,6 +278,18 @@ export interface Entry {
   readonly fields: readonly Field[];
   readonly bodyLines: number;
   readonly id: string;
+}
+
+export interface DesignReview {
+  readonly verdict: Verdict;
+  readonly facts: number;
+  readonly wrong: number;
+}
+
+export interface AuditGaps {
+  readonly critical: readonly string[];
+  readonly moderate: readonly string[];
+  readonly minor: number;
 }
 
 export interface NamedProject {
@@ -1125,15 +1180,49 @@ function projectProblems(entry: Entry, clock: string, header: BookHeader | null)
   return [];
 }
 
-export function verdictsOf(result: string): ReadonlyMap<number, Verdict> | null {
-  const named = VERDICTS_PATTERN.exec(result)?.groups?.verdicts;
+function verdictsBy<Key>(
+  named: string | undefined,
+  verdictPattern: RegExp,
+  keyOf: (subject: string) => Key,
+): ReadonlyMap<Key, Verdict> | null {
   if (named === undefined) return null;
-  const verdicts = new Map<number, Verdict>();
-  for (const [, task = "", verdict = ""] of named.matchAll(TASK_VERDICT_PATTERN)) {
-    if (verdicts.has(Number(task))) return null;
-    verdicts.set(Number(task), memberOf(VERDICTS, verdict));
+  const verdicts = new Map<Key, Verdict>();
+  for (const [, subject = "", verdict = ""] of named.matchAll(verdictPattern)) {
+    const key = keyOf(subject);
+    if (verdicts.has(key)) return null;
+    verdicts.set(key, memberOf(VERDICTS, verdict));
   }
   return verdicts;
+}
+
+export function verdictsOf(result: string): ReadonlyMap<number, Verdict> | null {
+  const named = VERDICTS_PATTERN.exec(result)?.groups?.verdicts;
+  return verdictsBy(named, TASK_VERDICT_PATTERN, Number);
+}
+
+export function gapVerdictsOf(result: string): ReadonlyMap<string, Verdict> | null {
+  const named = GAP_VERDICTS_PATTERN.exec(result)?.groups?.verdicts;
+  return verdictsBy(named, GAP_VERDICT_PATTERN, (gap) => gap);
+}
+
+export function designReviewOf(result: string): DesignReview | null {
+  const match = DESIGN_REVIEW_PATTERN.exec(result);
+  if (match === null) return null;
+  return {
+    verdict: memberOf(VERDICTS, group(match, "verdict")),
+    facts: Number(group(match, "facts")),
+    wrong: Number(group(match, "wrong")),
+  };
+}
+
+export function auditGapsOf(result: string): AuditGaps | null {
+  const match = AUDIT_PATTERN.exec(result);
+  if (match === null) return null;
+  const critical = listedValues(group(match, "critical"), NO_GAPS);
+  const moderate = listedValues(group(match, "moderate"), NO_GAPS);
+  const named = [...critical, ...moderate];
+  if (new Set(named).size < named.length) return null;
+  return { critical, moderate, minor: Number(group(match, "minor")) };
 }
 
 export function readTargets(entry: Entry): readonly string[] {
@@ -1169,19 +1258,135 @@ function namesExactly(verdicts: ReadonlyMap<number, Verdict>, tasks: readonly nu
   return verdicts.size === expected.size && tasks.every((task) => verdicts.has(task));
 }
 
-function verdictProblems(entry: Entry, byId: ReadonlyMap<string, Entry>): string[] {
+function closedWorkOrders(entry: Entry, byId: ReadonlyMap<string, Entry>): readonly Entry[] {
   if (entry.kind !== "DONE") return [];
-  const result = entry.fields.find((field) => field.key === "Result");
-  const verdicts = verdictsOf(result?.value ?? "");
   return fieldTokens(entry, "Closes").flatMap(([, token]) => {
     const closed = byId.get(token);
-    if (closed === undefined || !awaitsVerdict(closed)) return [];
-    const tasks = tasksOf(closed);
-    if (verdicts !== null && namesExactly(verdicts, tasks)) return [];
-    const named = tasks.map((task) => `Task ${task}`).join(", ");
-    const message = `Result: want ${VERDICT_SHAPE} naming exactly ${named}`;
-    return [problem(result?.line ?? entry.line, message, entry)];
+    return closed?.kind === "WO" ? [closed] : [];
   });
+}
+
+function assignedRole(entry: Entry): string {
+  return currentRole(entry.assignee ?? "");
+}
+
+function isPacketTarget(target: string): boolean {
+  return target.startsWith(`${PACKETS_DIR_NAME}/`);
+}
+
+function isDesignReview(workOrder: Entry): boolean {
+  if (workOrder.author === FLOW || !DESIGN_REVIEW_ROLES.has(assignedRole(workOrder))) return false;
+  const targets = readTargets(workOrder);
+  return (
+    targets.some((target) => DESIGN_TARGET_PATTERN.test(target)) &&
+    !targets.some((target) => PLAN_TARGET_PATTERN.test(target) || isPacketTarget(target))
+  );
+}
+
+function isGapQa(workOrder: Entry): boolean {
+  if (workOrder.author !== GIT_MANAGER || assignedRole(workOrder) !== QA_VERIFIER) return false;
+  const targets = readTargets(workOrder);
+  return (
+    targets.some((target) => AUDIT_TARGET_PATTERN.test(target)) && !targets.some(isPacketTarget)
+  );
+}
+
+function verdictMessage(workOrder: Entry, result: string): string | null {
+  if (!awaitsVerdict(workOrder)) return null;
+  const tasks = tasksOf(workOrder);
+  const verdicts = verdictsOf(result);
+  if (verdicts !== null && namesExactly(verdicts, tasks)) return null;
+  const named = tasks.map((task) => `Task ${task}`).join(", ");
+  return `want ${VERDICT_SHAPE} naming exactly ${named}`;
+}
+
+function designReviewMessage(workOrder: Entry, result: string): string | null {
+  if (!isDesignReview(workOrder)) return null;
+  const review = designReviewOf(result);
+  if (review === null) return `want ${DESIGN_REVIEW_SHAPE}`;
+  const unproven = review.facts === 0 || review.wrong > 0;
+  return review.verdict === "PASS" && unproven ? "TD PASS needs facts above 0 and wrong 0" : null;
+}
+
+function gapQaMessage(workOrder: Entry, result: string): string | null {
+  return isGapQa(workOrder) && gapVerdictsOf(result) === null ? `want ${GAP_VERDICT_SHAPE}` : null;
+}
+
+function auditMessage(entry: Entry, result: string): string | null {
+  if (entry.kind !== "DONE" || currentRole(entry.author) !== COMPLIANCE_AUDITOR) return null;
+  return auditGapsOf(result) === null ? `want ${AUDIT_SHAPE}` : null;
+}
+
+function resultShapeProblems(entry: Entry, byId: ReadonlyMap<string, Entry>): string[] {
+  const result = fieldTextOf(entry, "Result");
+  const messages = [
+    ...closedWorkOrders(entry, byId).flatMap((workOrder) => [
+      verdictMessage(workOrder, result),
+      designReviewMessage(workOrder, result),
+      gapQaMessage(workOrder, result),
+    ]),
+    auditMessage(entry, result),
+  ];
+  return messages
+    .filter((message) => message !== null)
+    .map((message) => problem(fieldLine(entry, "Result"), `Result: ${message}`, entry));
+}
+
+export function opensNextDesign(entry: Entry): boolean {
+  return (
+    entry.kind === "WO" &&
+    entry.author === COMPLIANCE_AUDITOR &&
+    NEXT_DESIGN_OWNERS.has(entry.assignee ?? "")
+  );
+}
+
+function openGapProblems(entries: readonly Entry[]): string[] {
+  const openGaps = new Map<string, readonly string[]>();
+  for (const entry of entries) {
+    if (entry.kind !== "DONE" || currentRole(entry.author) !== COMPLIANCE_AUDITOR) continue;
+    const gaps = auditGapsOf(fieldTextOf(entry, "Result"));
+    if (gaps === null) continue;
+    const open = [...gaps.critical, ...gaps.moderate];
+    if (open.length === 0) continue;
+    for (const [, token] of fieldTokens(entry, "Next")) openGaps.set(token, open);
+  }
+  return entries.filter(opensNextDesign).flatMap((workOrder) => {
+    const open = openGaps.get(workOrder.id);
+    if (open === undefined) return [];
+    const message = `next milestone while gaps are open: ${open.join(LANDED_LIST_SEPARATOR)}`;
+    return [problem(workOrder.line, message, workOrder)];
+  });
+}
+
+function rewritesDesign(workOrder: Entry): boolean {
+  if (opensNextDesign(workOrder)) return true;
+  return (
+    assignedRole(workOrder) === ARCHITECT && DESIGN_REWRITERS.has(currentRole(workOrder.author))
+  );
+}
+
+function plannerProblems(entries: readonly Entry[], byId: ReadonlyMap<string, Entry>): string[] {
+  const problems: string[] = [];
+  let cleared = false;
+  let lastRewriteLine = 0;
+  let designOrdered = false;
+  for (const entry of entries) {
+    for (const review of closedWorkOrders(entry, byId).filter(isDesignReview)) {
+      const verdict = designReviewOf(fieldTextOf(entry, "Result"))?.verdict;
+      if (verdict === "FAIL") cleared = false;
+      if (verdict === "PASS" && review.line > lastRewriteLine) cleared = true;
+    }
+    if (entry.kind !== "WO") continue;
+    if (rewritesDesign(entry)) {
+      cleared = false;
+      lastRewriteLine = entry.line;
+    }
+    if (assignedRole(entry) === ARCHITECT) designOrdered = true;
+    if (assignedRole(entry) !== PLANNER) continue;
+    if (entry.author === DISPATCHER && !designOrdered) cleared = true;
+    if (!cleared) problems.push(problem(entry.line, "planner needs a passed TD review", entry));
+  }
+  return problems;
 }
 
 function memberOf<Member extends string>(members: readonly Member[], value: string): Member {
@@ -1368,7 +1573,7 @@ export function checkBook(
       ...fieldProblems(entry),
       ...referenceProblems(entry, knownIds),
       ...waitingOrderProblems(entry, context.byId),
-      ...verdictProblems(entry, context.byId),
+      ...resultShapeProblems(entry, context.byId),
       ...flowProblems(entry, clocks[index] ?? "", context),
     );
   });
@@ -1379,6 +1584,8 @@ export function checkBook(
     ...withdrawalProblems(entries, context.byId),
     ...blockedClosureProblems(entries, clocks),
     ...landedProblems(entries, context.byId),
+    ...openGapProblems(entries),
+    ...plannerProblems(entries, context.byId),
   );
   if (since !== null) problems.push(...runProblemsOf(text, entries, since));
   return problems;
