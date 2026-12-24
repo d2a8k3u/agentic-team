@@ -57,9 +57,10 @@ import {
 } from "./book_core.ts";
 import { BookLockTimeout, BookLockUnavailable, BookNotFound, withBookLock } from "./book_lock.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
+import { deferredGateLines } from "./deferred_shell.ts";
 import { isSystemError } from "./paths.ts";
 import { ROLES_PATH, rosterRoles } from "./roster.ts";
-import { nextReport } from "./stage_core.ts";
+import { gateKind, nextReport } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
 import { decodeUtf8 } from "./text.ts";
 
@@ -144,6 +145,10 @@ interface AddCommand {
 interface Shown {
   readonly shown: readonly string[];
   readonly problems: readonly string[];
+}
+
+interface ShownEntry extends Shown {
+  readonly deferred: readonly string[];
 }
 
 interface Printed {
@@ -486,20 +491,24 @@ function appendDirective(bookPath: string, source: string, answer: string, io: C
 }
 
 function show(text: string, entryId: string, flowDir: string, io: CliIo): number {
-  const { shown, problems } = showEntry(text, entryId, flowDir);
-  printLines(io, [...shown, ...problems]);
+  const { shown, problems, deferred } = showEntry(text, entryId, flowDir);
+  printLines(io, [...shown, ...problems, ...deferred]);
   return problems.length > 0 ? EXIT_INVALID_BOOK : EXIT_OK;
 }
 
-function showEntry(text: string, entryId: string, flowDir: string): Shown {
+function showEntry(text: string, entryId: string, flowDir: string): ShownEntry {
   const { entries } = parseBook(text);
   const entry = entries.find((candidate) => candidate.id === entryId);
   if (entry === undefined) throw new UsageError(`${entryId} not in book`);
   const lines = contentLines(text);
   const shown = entryLines(lines, entries, entry);
-  if (entry.kind !== "WO" || entry.assignee !== USER) return { shown, problems: [] };
+  if (entry.kind !== "WO" || entry.assignee !== USER) return { shown, problems: [], deferred: [] };
   const expansion = gateExpansion(lines, entries, entry, flowDir);
-  return { shown: [...shown, ...expansion.shown], problems: expansion.problems };
+  return {
+    shown: [...shown, ...expansion.shown],
+    problems: expansion.problems,
+    deferred: gateKind(entry) === "handover" ? deferredGateLines(flowDir, entries) : [],
+  };
 }
 
 function entryLines(lines: readonly string[], entries: readonly Entry[], entry: Entry): string[] {

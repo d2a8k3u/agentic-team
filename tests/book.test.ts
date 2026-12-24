@@ -40,6 +40,8 @@ import {
   worktreeName,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import { main, withBookFile } from "../skills/agentic-team-flow/scripts/book_shell.ts";
+import { recordKey } from "../skills/agentic-team-flow/scripts/deferred_core.ts";
+import { recordDeferred } from "../skills/agentic-team-flow/scripts/deferred_shell.ts";
 import { memoryIo, tempDir } from "./support.ts";
 
 const execFileAsync = promisify(execFile);
@@ -1717,6 +1719,12 @@ const GATE_5 =
   "- Do: approve → planner · amend → architect\n" +
   "- Done when: DEC answers WO-5";
 
+const HANDOVER_GATE_1 =
+  "## WO-1 · 2026-10-01 10:00 · tech-writer → user · Accept handover\n" +
+  "- Read: handover.md\n" +
+  "- Do: approve → none · amend → tech-writer\n" +
+  "- Done when: handover accepted or amended";
+
 const PLANNING_ROUTE = "WO-4 → architect · Plan export\n";
 
 describe("CommandLineTest", () => {
@@ -1861,6 +1869,46 @@ describe("CommandLineTest", () => {
 
     const problems = "plan.md: no ## Summary\ntd.md: missing\nDEC-9: not in book\n";
     assert.deepEqual(runCli("show", bookPath, "WO-5").slice(0, 2), [1, `${gate}\n${problems}`]);
+  });
+
+  test("show lists deferred commands last on a handover gate", () => {
+    const bookPath = newBookPath();
+    const flowDir = dirname(bookPath);
+    writeFileSync(join(flowDir, "handover.md"), "# Handover\n\n## Summary\n\nDocs done\n");
+    writeFileSync(bookPath, book(HANDOVER_GATE_1));
+    const gate = `${HANDOVER_GATE_1}\nhandover.md:\nDocs done\n`;
+
+    assert.deepEqual(runCli("show", bookPath, "WO-1"), [0, `${gate}deferred: none\n`, ""]);
+
+    const at = Math.floor(FIXED_NOW.getTime() / 1_000);
+    const commands = ["git clean -fd", "rm -rf build"];
+    for (const command of commands) {
+      recordDeferred(flowDir, { command, cwd: flowDir, role: "engineer", workOrder: "WO-7", at });
+    }
+    const entries = commands
+      .map(
+        (command) =>
+          `deferred ${recordKey(command, flowDir)} · ${JSON.stringify(command)}` +
+          ` · in ${JSON.stringify(flowDir)} · engineer · WO-7 · ${FIXED_STAMP}\n`,
+      )
+      .sort()
+      .join("");
+    assert.deepEqual(runCli("show", bookPath, "WO-1"), [
+      0,
+      `${gate}deferred: 2 entries\n${entries}`,
+      "",
+    ]);
+  });
+
+  test("show keeps its exit code and problems ahead of the deferred lines", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(HANDOVER_GATE_1));
+
+    assert.deepEqual(runCli("show", bookPath, "WO-1"), [
+      1,
+      `${HANDOVER_GATE_1}\nhandover.md: missing\ndeferred: none\n`,
+      "",
+    ]);
   });
 
   test("show rejects an id the book does not have", () => {
