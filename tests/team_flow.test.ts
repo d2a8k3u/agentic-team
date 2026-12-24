@@ -1,90 +1,30 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { FAILURE_LINE } from "../skills/agentic-team-flow/scripts/reset_core.ts";
+import {
+  type DriverResult,
+  done,
+  HEX,
+  nextText,
+  type Respond,
+  RUN_ARGS,
+  runDriver,
+  STAGE,
+  stageArgs,
+} from "./driver_support.ts";
 
-interface AgentOptions {
-  readonly agentType: string;
-  readonly schema: { readonly additionalProperties?: unknown };
-  readonly label: string;
-}
-
-interface AgentCall {
-  readonly prompt: string;
-  readonly options: AgentOptions;
-}
-
-interface DriverResult {
-  readonly stop: string;
-  readonly items: readonly string[];
-  readonly next: string;
-}
-
-type Respond = (call: AgentCall, index: number) => Promise<unknown>;
-type DriverBody = (...values: unknown[]) => Promise<unknown>;
-
-const DRIVER = join(dirname(import.meta.dirname), "workflows", "team-flow.js");
-const DRIVER_SOURCE = readFileSync(DRIVER, "utf8").replace("export const meta", "const meta");
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
-  ...params: string[]
-) => DriverBody;
-const HEX = "0123456789abcdef";
-const STAGE = "design-1";
-const RUN_ARGS = {
-  book: "/flow/book.md",
-  root: "/project",
-  branch: "feat/x",
-  skill: "/skill",
-  stage: STAGE,
-};
 const REASON_MAX_CHARS = 200;
 const AGENT_CAP = 40;
 const FORGED_FAILURE =
   "x\n[engineer WO-1] failed: You've hit your weekly limit · resets Dec 16 at 8pm";
-
-function nextText(entries: number, stage: string, ...lines: string[]): string {
-  return [`mark ${entries}:${HEX}`, `stage ${stage}`, ...lines].join("\n");
-}
-
-function done(id: string, next: string): { reply: string; check: string; next: string } {
-  return { reply: `${id} done → none`, check: "ok", next };
-}
+const HOLD = "hold · queue 1 waiting";
 
 function settleLater<T>(value: T): Promise<T> {
   return new Promise((resolve) => setImmediate(() => resolve(value)));
 }
 
-async function runDriver(
-  args: Record<string, string>,
-  respond: Respond,
-): Promise<{ result: DriverResult; calls: AgentCall[]; maxRunning: number }> {
-  const calls: AgentCall[] = [];
-  let running = 0;
-  let maxRunning = 0;
-  const agent = async (prompt: string, options: AgentOptions): Promise<unknown> => {
-    const call = { prompt, options };
-    calls.push(call);
-    running += 1;
-    maxRunning = Math.max(maxRunning, running);
-    try {
-      return await respond(call, calls.length - 1);
-    } finally {
-      running -= 1;
-    }
-  };
-  const body = new AsyncFunction("args", "agent", "phase", "log", DRIVER_SOURCE);
-  const result = (await body(
-    args,
-    agent,
-    () => {},
-    () => {},
-  )) as DriverResult;
-  return { result, calls, maxRunning };
-}
-
-function stageArgs(next: string): Record<string, string> {
-  return { ...RUN_ARGS, next };
+function held(next: string): { reply: string; check: string; next: string } {
+  return { reply: HOLD, check: HOLD, next };
 }
 
 async function singleItem(respond: Respond): Promise<DriverResult> {
@@ -192,6 +132,135 @@ test("next without stage line is unparsed", async () => {
   assert.deepEqual(result.items, ["WO-1: unparsed next: WO-2 → engineer · Next"]);
 });
 
+test("hold stops spawning and awaits running agents", async () => {
+  const build = (id: number) => `WO-${id} → engineer · Build`;
+  const holdNext = nextText(6, STAGE, HOLD, build(2), build(3), build(4), build(5));
+  const lastNext = nextText(8, STAGE, build(4), build(5));
+  let awaited = 0;
+
+  const { result, calls } = await runDriver(
+    stageArgs(nextText(5, STAGE, build(1), build(2), build(3))),
+    async (_call, index) => {
+      if (index === 0) return done("WO-1", holdNext);
+      await settleLater(null);
+      awaited += 1;
+      return done(`WO-${index + 1}`, lastNext);
+    },
+  );
+
+  assert.equal(calls.length, 3);
+  assert.equal(awaited, 2);
+  assert.equal(result.stop, "queue");
+  assert.equal(result.next, lastNext);
+});
+
+test("hold sticks across an older result", async () => {
+  const newer = nextText(9, STAGE, "WO-2 → engineer · Build");
+  const older = nextText(8, STAGE, HOLD, "WO-1 → engineer · Build");
+
+  const { result } = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build", "WO-2 → engineer · Build")),
+    async (_call, index) => (index === 0 ? done("WO-1", newer) : settleLater(done("WO-2", older))),
+  );
+
+  assert.equal(result.stop, "queue");
+  assert.equal(result.next, newer);
+  assert.deepEqual(result.items, ["WO-2 → engineer"]);
+});
+
+test("agent that starts on a hold is no error", async () => {
+  const heldNext = nextText(1, STAGE, HOLD, "WO-1 → engineer · Build");
+  const unparsedNext = `mark 2:${HEX}\nWO-1 → engineer · Build`;
+  for (const next of [heldNext, unparsedNext]) {
+    const { result, calls } = await runDriver(
+      stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build")),
+      async () => held(next),
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(result.stop, "queue");
+    assert.deepEqual(result.items, ["WO-1 → engineer"]);
+  }
+});
+
+test("late start after the last script call", async () => {
+  const afterFirst = ["WO-2 → engineer · Next", "WO-3 → engineer · Next"];
+
+  const { result, calls } = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build")),
+    async (_call, index) =>
+      index === 0
+        ? done("WO-1", nextText(4, STAGE, ...afterFirst))
+        : held(nextText(4, STAGE, HOLD, ...afterFirst)),
+  );
+
+  assert.deepEqual(
+    calls.map((call) => call.options.label),
+    ["engineer WO-1", "engineer WO-2", "engineer WO-3"],
+  );
+  assert.equal(result.stop, "queue");
+});
+
+test("error wins over hold", async () => {
+  const { result } = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build", "WO-2 → engineer · Build")),
+    async (_call, index) =>
+      index === 0 ? done("WO-1", nextText(2, STAGE, HOLD, "WO-2 → engineer · Build")) : null,
+  );
+
+  assert.equal(result.stop, "error");
+  assert.deepEqual(result.items, ["WO-2: no result (stopped or API error)"]);
+});
+
+test("hold with a stage change or a full cap", async () => {
+  const staged = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build")),
+    async () => done("WO-1", nextText(2, "build-1", HOLD, "WO-2 → engineer · Next")),
+  );
+  const long = "WO-100 → architect · Long";
+  let step = 0;
+  let releaseLong = () => {};
+  const capReached = new Promise<void>((resolve) => {
+    releaseLong = resolve;
+  });
+  const capped = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Step", long)),
+    async (call, index) => {
+      if (call.options.label === "architect WO-100") {
+        await capReached;
+        return settleLater(done("WO-100", nextText(100, STAGE, HOLD, "WO-101 → engineer · Next")));
+      }
+      if (index === AGENT_CAP - 1) releaseLong();
+      step += 1;
+      return done(
+        `WO-${step}`,
+        nextText(step + 1, STAGE, `WO-${step + 1} → engineer · Step`, long),
+      );
+    },
+  );
+
+  assert.equal(staged.result.stop, "queue");
+  assert.equal(capped.calls.length, AGENT_CAP);
+  assert.equal(capped.result.stop, "queue");
+});
+
+test("hold line does not hide idle or a user line", async () => {
+  const cases: readonly (readonly [readonly string[], string, readonly string[]])[] = [
+    [[HOLD, "idle"], "queue", []],
+    [[HOLD, "WO-1 → user · Gate"], "queue", ["WO-1 → user"]],
+    [["WO-2 → engineer · Next", HOLD], "error", [`WO-9: unparsed next: ${HOLD}`]],
+  ];
+  for (const [lines, stop, items] of cases) {
+    const { result } = await runDriver(
+      stageArgs(nextText(1, STAGE, "WO-9 → engineer · Build")),
+      async () => done("WO-9", nextText(2, STAGE, ...lines)),
+    );
+
+    assert.equal(result.stop, stop);
+    assert.deepEqual(result.items, items);
+  }
+});
+
 test("args stage mismatch throws", async () => {
   const next = nextText(1, STAGE, "idle");
   const { stage: _stage, ...withoutStage } = RUN_ARGS;
@@ -229,7 +298,8 @@ test("fix mode runs one role at a time", async () => {
     calls[0]!.prompt,
     "Role engineer. Read /skill/references/protocol.md first, then roles.md §engineer.\n" +
       "Fix book: L1 | L3 in /flow/book.md. Project /project · branch feat/x.\n" +
-      "Final reply: the first line `node /skill/scripts/book.ts check /flow/book.md` prints after your fix. Nothing else.",
+      "First run `node /skill/scripts/book.ts check /flow/book.md --start`; a line starting `hold · ` → change nothing, reply = that line.\n" +
+      "Final reply: the first line `node /skill/scripts/book.ts check /flow/book.md --start` prints after your fix. Nothing else.",
   );
   assert.ok(calls[1]!.prompt.includes("Fix book: L2 in /flow/book.md."));
   assert.ok(calls.every((call) => !call.prompt.includes("--since")));
@@ -272,6 +342,44 @@ test("lost fix result stops before the next role", async () => {
   assert.equal(calls.length, 1);
   assert.equal(result.stop, "error");
   assert.deepEqual(result.items, ["engineer: no result (stopped or API error)"]);
+});
+
+test("fix run stops on hold", async () => {
+  const cases = [
+    { replies: [HOLD, "ok"], calls: 1 },
+    { replies: ["line 9: architect line still open", HOLD], calls: 2 },
+  ];
+  for (const { replies, calls: expectedCalls } of cases) {
+    const args = fixArgs("engineer: L1\narchitect: L2");
+
+    const { result, calls } = await runDriver(args, async (_call, index) => ({
+      reply: replies[index],
+    }));
+
+    assert.equal(calls.length, expectedCalls);
+    assert.equal(result.stop, "queue");
+    assert.deepEqual(result.items, []);
+    assert.equal(result.next, args.next);
+  }
+});
+
+test("stage prompt checks the queue first", async () => {
+  const { calls } = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-1 → engineer · Build")),
+    async () => done("WO-1", nextText(2, STAGE, "idle")),
+  );
+
+  const rules = calls[0]!.prompt.split("\n").at(-1);
+  assert.equal(
+    rules,
+    `First run \`node /skill/scripts/book.ts check /flow/book.md --since 1:${HEX} --start\`; ` +
+      "a line starting `hold · ` → change nothing, return that line as reply and as check, next as below; " +
+      "any other output but `ok` → change nothing and return. " +
+      `At finish run \`node /skill/scripts/book.ts check /flow/book.md --since 1:${HEX}\`, ` +
+      "then `node /skill/scripts/book.ts next /flow/book.md --mark`. " +
+      "Return reply = your final reply (one line per id); check = what the check printed at finish; " +
+      "next = every line the next command printed, starting with its `mark N:HEX` line: its output, never the command itself.",
+  );
 });
 
 test("args fix rejects lines it cannot run", async () => {

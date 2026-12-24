@@ -18,6 +18,7 @@ const GIT_MANAGER = 'git-manager'
 const USER = 'user'
 const IDLE = 'idle'
 const CHECK_OK = 'ok'
+const HOLD_PREFIX = 'hold · '
 const EMPTY_NEXT = '(no lines)'
 const NO_RESULT = 'no result (stopped or API error)'
 const FIX_SEPARATOR = ' | '
@@ -55,10 +56,12 @@ Final reply: exactly one line \`WO-n done → WO-m\` (or \`WO-n QUESTION Q-m\`).
 const CONSULT_REPLY = 'Final reply: exactly one line `Q-n answered DEC-m` or `Q-n escalated Q-k`. Nothing else.'
 const FIX_DISPATCH = `Role {role}. Read {skill}/references/protocol.md first, then roles.md §{role}.
 Fix book: {lines} in {book}. Project {root} · branch {branch}.
-Final reply: the first line \`node {skill}/scripts/book.ts check {book}\` prints after your fix. Nothing else.`
-const RUN_RULES = "First run `node {skill}/scripts/book.ts check {book} --since {N:HEX}`; not ok → change nothing and return. At finish run that check again, then `node {skill}/scripts/book.ts next {book} --mark`. Return reply = your final reply (one line per id); check = what the check printed at finish; next = every line the next command printed, starting with its `mark N:HEX` line: its output, never the command itself."
+First run \`node {skill}/scripts/book.ts check {book} --start\`; a line starting \`hold · \` → change nothing, reply = that line.
+Final reply: the first line \`node {skill}/scripts/book.ts check {book} --start\` prints after your fix. Nothing else.`
+const RUN_RULES = "First run `node {skill}/scripts/book.ts check {book} --since {N:HEX} --start`; a line starting `hold · ` → change nothing, return that line as reply and as check, next as below; any other output but `ok` → change nothing and return. At finish run `node {skill}/scripts/book.ts check {book} --since {N:HEX}`, then `node {skill}/scripts/book.ts next {book} --mark`. Return reply = your final reply (one line per id); check = what the check printed at finish; next = every line the next command printed, starting with its `mark N:HEX` line: its output, never the command itself."
 
 const nonEmptyLines = text => String(text).split('\n').map(line => line.trim()).filter(Boolean)
+const startsWithHold = ([line = '']) => line.startsWith(HOLD_PREFIX)
 const isQuestion = item => item.id.startsWith('Q-')
 const lineKey = item => `${item.id} ${item.resume ?? ''}`
 const idsOf = batch => batch.items.map(item => item.id)
@@ -84,14 +87,17 @@ function parseLine(line) {
 function parseNext(text) {
   const lines = nonEmptyLines(text)
   const mark = MARK.exec(lines[0] ?? '')
-  const [stageLine = EMPTY_NEXT, ...body] = mark === null ? lines : lines.slice(1)
+  const [stageLine = EMPTY_NEXT, ...afterStage] = mark === null ? lines : lines.slice(1)
   const stage = STAGE.exec(stageLine)
+  const hold = startsWithHold(afterStage)
+  const body = hold ? afterStage.slice(1) : afterStage
   const idle = body.length === 1 && body[0] === IDLE
   const parsed = idle ? [] : body.map(line => ({ line, item: parseLine(line) }))
   return {
     entries: mark === null ? null : Number(mark[1]),
     mark: mark === null ? null : `${mark[1]}:${mark[2]}`,
     stage: stage === null ? null : stage[1],
+    hold,
     idle,
     items: parsed.filter(row => row.item !== null).map(row => row.item),
     bad: [
@@ -141,6 +147,7 @@ function checkProblem(printed) {
 function judge(batch, result, calls) {
   const lost = lostReason(result)
   if (lost !== null) return { stop: lost }
+  if (startsWithHold(nonEmptyLines(result.check))) return { held: true }
   const problem = checkProblem(result.check)
   if (problem !== null) return { stop: problem }
   const replies = nonEmptyLines(result.reply)
@@ -234,6 +241,9 @@ async function runFix(groups, run, next) {
   for (const [role, problems] of groups) {
     spawned += 1
     const result = await called(fixPromptFor(role, problems, run), fixOptionsFor(role))
+    if (lostReason(result) === null && startsWithHold(nonEmptyLines(result.reply))) {
+      return { stop: 'queue', items: [], next, calls: {}, peak: 1, spawned }
+    }
     const reason = fixFailure(result, spawned === groups.size)
     if (reason !== null) return { stop: 'error', items: [itemLine(role, reason)], next, calls: {}, peak: 1, spawned }
   }
@@ -252,9 +262,10 @@ async function runStage(initial, run, next) {
   let peak = 0
   let capped = false
   let staged = false
+  let held = false
 
   while (true) {
-    if (errors.length === 0 && !capped && !staged) {
+    if (errors.length === 0 && !held && !capped && !staged) {
       const runningBatches = running.map(slot => slot.batch)
       for (const batch of pick(snapshot.items, runningBatches, finished, calls)) {
         if (spawned === MAX_AGENTS) {
@@ -279,11 +290,13 @@ async function runStage(initial, run, next) {
       continue
     }
     const own = parseNext(result.next)
-    if (own.entries !== null && own.entries >= snapshot.entries) {
+    held = held || verdict.held === true || own.hold
+    if (own.bad.length === 0 && own.entries !== null && own.entries >= snapshot.entries) {
       snapshot = own
       newest = result.next
       staged = staged || snapshot.stage !== run.stage
     }
+    if (verdict.held === true) continue
     const retry = new Set(verdict.retry ?? [])
     for (const item of slot.batch.items) {
       if (retry.has(item.id)) {
@@ -296,7 +309,7 @@ async function runStage(initial, run, next) {
   }
 
   const waitsForUser = snapshot.items.some(item => item.role === USER)
-  const stop = errors.length > 0 ? 'error' : capped ? 'cap' : staged ? 'stage' : waitsForUser ? 'user' : 'idle'
+  const stop = errors.length > 0 ? 'error' : held ? 'queue' : capped ? 'cap' : staged ? 'stage' : waitsForUser ? 'user' : 'idle'
   const items = errors.length > 0 ? errors : snapshot.items.map(item => `${item.id} → ${item.role}`)
   return { stop, items, next: newest, calls, peak, spawned }
 }

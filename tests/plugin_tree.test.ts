@@ -5,6 +5,9 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { parseFrontmatter } from "../ci/check_agents_core.ts";
 import { loadRoles, RENAMED_ROLES } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import type { QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
+import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
+import { done, nextText, runDriver, STAGE, stageArgs } from "./driver_support.ts";
 import { runNode, tempDir } from "./support.ts";
 
 const REPO_ROOT = dirname(import.meta.dirname);
@@ -208,9 +211,11 @@ function unwrapped(text: string): string {
   return text.replace(/\s+/g, " ");
 }
 
-function bookNext(bookText: string): string[] {
-  const book = join(tempDir(), "book.md");
+function bookNext(bookText: string, queue: readonly QueueEntry[] = []): string[] {
+  const flowDir = tempDir();
+  const book = join(flowDir, "book.md");
   writeFileSync(book, bookText);
+  if (queue.length > 0) writeQueue(flowDir, queue);
   const printed = runNode(BOOK_SCRIPT, ["next", book, "--mark"]);
   assert.equal(printed.status, 0, printed.stdout + printed.stderr);
   return printed.stdout.split("\n").filter((line) => line !== "");
@@ -309,6 +314,24 @@ test("driver reads every line book next prints", () => {
   assert.deepEqual(
     resumes.filter((resume) => !driverPattern("RESUME").test(resume)),
     [],
+  );
+});
+
+test("driver reads the hold line book next prints", async () => {
+  const queued = [{ seq: 1, kind: "pause", text: "", at: 0 }] as const;
+  const heldNext = bookNext(FIXTURE_BOOK, queued).join("\n");
+
+  const { result, calls } = await runDriver(
+    stageArgs(nextText(1, STAGE, "WO-9 → engineer · Build")),
+    async () => done("WO-9", heldNext),
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(result.stop, "queue");
+  assert.equal(result.next, heldNext);
+  assert.deepEqual(
+    result.items,
+    FIXTURE_LINES.map(([kind, number, role]) => `${kind}-${number} → ${role}`),
   );
 });
 
