@@ -39,6 +39,7 @@ test("splits commands and removes quotes", () => {
     ["(cd x; ls) && pwd", [["cd", "x"], ["ls"], ["pwd"]]],
     [`a "b c" 'd'\\''e' f\\ g`, [["a", "b c", "d'e", "f g"]]],
     [`echo "a \\"b\\" \\$c \\d" ""`, [["echo", 'a "b" $c \\d', ""]]],
+    [`echo $'it\\'s \\\\' "$'a"; ls`, [["echo", "it's \\", "$'a"], ["ls"]]],
     [
       'A=1 B="x y" make; if ! time test -d x; then ls; else pwd; fi',
       [["make"], ["test", "-d", "x"], ["ls"], ["pwd"]],
@@ -65,6 +66,9 @@ test("heredoc bodies are not commands", () => {
     ["cat <<-EOF\n\trm -rf x\n\tEOF\nls", [["cat"], ["ls"]]],
     ["cat <<A <<B | grep x\nrm one\nA\nrm two\nB\nls", [["cat"], ["grep", "x"], ["ls"]]],
     ["cat <<< rm; ls", [["cat"], ["ls"]]],
+    ["(( y = x << 2 ))\nls", [["y", "=", "x", "2"], ["ls"]]],
+    ["echo $((x<<2))\nls", [["x", "2"], ["echo", "$((x<<2))"], ["ls"]]],
+    ["(( x )); cat <<EOF\nrm\nEOF\nls", [["x"], ["cat"], ["ls"]]],
   ]);
 });
 

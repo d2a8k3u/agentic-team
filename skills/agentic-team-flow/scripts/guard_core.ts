@@ -122,7 +122,9 @@ const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   ],
 ]);
 const INLINE_SHELLS: ReadonlySet<string> = new Set(["bash", "sh"]);
-const SHELL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-o", "-O", "--rcfile", "--init-file"]);
+const SHELL_OPTION = /^[-+]./u;
+const SHELL_VALUE_CLUSTER = /^[-+][A-Za-z]*[oO]/u;
+const SHELL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--rcfile", "--init-file"]);
 const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
 const OPTIONS_END = "--";
 const FIND_DELETE = "-delete";
@@ -139,7 +141,7 @@ const FIND_FILE_LISTING = "-fls";
 
 export function rulingOf(command: string): Ruling {
   if (!SUSPECT_TEXTS.some((text) => command.includes(text))) return { kind: "none" };
-  const effects = scriptEffects(command, 0);
+  const effects = scriptEffects(command, 0, new RescanAllowance(command));
   const form = effects.find(isDeferredForm);
   if (effects.includes("push")) {
     return form === undefined ? { kind: "push" } : { kind: "split", beside: "push" };
@@ -176,21 +178,33 @@ function isDeferredForm(effect: Effect): effect is DeferredForm {
   return (DEFERRED_FORMS as readonly string[]).includes(effect);
 }
 
-function scriptEffects(script: string, depth: number): readonly Effect[] {
-  return simpleCommands(script).flatMap((command) => commandEffects(command, depth));
+function scriptEffects(
+  script: string,
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
+  return simpleCommands(script).flatMap((command) => commandEffects(command, depth, allowance));
 }
 
-function commandEffects(command: SimpleCommand, depth: number): readonly Effect[] {
-  const effects = programEffects(unwrapped(command.words), depth);
+function commandEffects(
+  command: SimpleCommand,
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
+  const effects = programEffects(unwrapped(command.words), depth, allowance);
   return command.writes ? [...effects, "other"] : effects;
 }
 
-function programEffects(words: readonly string[], depth: number): readonly Effect[] {
+function programEffects(
+  words: readonly string[],
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
   const program = programOf(words);
   if (program === "rm") return [removesRecursively(words) ? "rm-recursive" : "other"];
-  if (program === "find") return findEffects(words);
+  if (program === "find") return findEffects(words, depth, allowance);
   if (program === "git") return [gitEffect(words)];
-  if (INLINE_SHELLS.has(program)) return inlineShellEffects(words, depth);
+  if (INLINE_SHELLS.has(program)) return inlineShellEffects(words, depth, allowance);
   return REPLAYABLE.has(program) ? [] : ["other"];
 }
 
@@ -280,7 +294,11 @@ function gitEffect(words: readonly string[]): Effect {
   }
 }
 
-function findEffects(words: readonly string[]): readonly Effect[] {
+function findEffects(
+  words: readonly string[],
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
   const commands = executedCommands(words);
   const writesFile = words.some(
     (word) => word.startsWith(FIND_FILE_OUTPUT_PREFIX) || word === FIND_FILE_LISTING,
@@ -288,9 +306,23 @@ function findEffects(words: readonly string[]): readonly Effect[] {
   const deletes =
     words.includes(FIND_DELETE) ||
     commands.some(({ primary, command }) => primary === FIND_EXEC && runsRm(command));
-  if (!deletes) return commands.length === 0 && !writesFile ? [] : ["other"];
-  const onlyDeletes = !writesFile && commands.every(({ command }) => runsRm(command));
-  return onlyDeletes ? ["find-delete"] : ["find-delete", "other"];
+  const others = commands.filter(({ command }) => !runsRm(command));
+  const onlyDeletes = deletes && others.length === 0;
+  const besidesDeletes = writesFile || (commands.length > 0 && !onlyDeletes);
+  return [
+    ...(deletes ? (["find-delete"] as const) : []),
+    ...others.flatMap((executed) => executedEffects(executed, depth, allowance)),
+    ...(besidesDeletes ? (["other"] as const) : []),
+  ];
+}
+
+function executedEffects(
+  { primary, command }: ExecutedCommand,
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
+  if (primary !== FIND_EXEC || depth >= NESTING_CAP) return ["other"];
+  return programEffects(unwrapped(command), depth + 1, allowance);
 }
 
 function runsRm(words: readonly string[]): boolean {
@@ -311,10 +343,39 @@ function executedCommands(words: readonly string[]): readonly ExecutedCommand[] 
   return commands;
 }
 
-function inlineShellEffects(words: readonly string[], depth: number): readonly Effect[] {
-  const scriptAt = afterOptions(words, 1, SHELL_VALUE_OPTIONS);
-  const script = words[scriptAt];
-  const runsScriptText = words.slice(1, scriptAt).some((option) => clusterHolds(option, "c"));
-  if (!runsScriptText || script === undefined || depth >= NESTING_CAP) return ["other"];
-  return scriptEffects(script, depth + 1);
+function inlineShellEffects(
+  words: readonly string[],
+  depth: number,
+  allowance: RescanAllowance,
+): readonly Effect[] {
+  const script = inlineScriptOf(words);
+  if (script === null || depth >= NESTING_CAP || !allowance.covers(script)) return ["other"];
+  return scriptEffects(script, depth + 1, allowance);
+}
+
+function inlineScriptOf(words: readonly string[]): string | null {
+  let runsScriptText = false;
+  let index = 1;
+  while (SHELL_OPTION.test(words[index] ?? "")) {
+    const option = words[index] ?? "";
+    index += 1;
+    if (option === OPTIONS_END) break;
+    runsScriptText ||= clusterHolds(option, "c");
+    if (SHELL_VALUE_OPTIONS.has(option) || SHELL_VALUE_CLUSTER.test(option)) index += 1;
+  }
+  return runsScriptText ? (words[index] ?? null) : null;
+}
+
+class RescanAllowance {
+  private remainingChars: number;
+
+  constructor(command: string) {
+    this.remainingChars = command.length * NESTING_CAP;
+  }
+
+  covers(script: string): boolean {
+    if (script.length > this.remainingChars) return false;
+    this.remainingChars -= script.length;
+    return true;
+  }
 }

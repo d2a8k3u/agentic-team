@@ -12,6 +12,8 @@ interface Heredoc {
   readonly stripsTabs: boolean;
 }
 
+const NO_ARITHMETIC = 0;
+const LEFT_SHIFT = "<<";
 const UNSCANNED_PROGRAM = "$(";
 const NULL_DEVICE = "/dev/null";
 const CLOSED_DESCRIPTOR = "-";
@@ -19,6 +21,7 @@ const BLANKS = " \t";
 const WORD_ENDS = " \t\n;&|()<>";
 const REDIRECTION_STARTS = "<>";
 const ESCAPABLE_IN_DOUBLE_QUOTES = '$`"\\';
+const ESCAPABLE_IN_ANSI_QUOTES = "'\"\\";
 const DROPPED_KEYWORDS: ReadonlySet<string> = new Set([
   "if",
   "then",
@@ -62,6 +65,7 @@ class ShellScanner {
     let words: string[] = [];
     let writes = false;
     let openSubshells = 0;
+    let arithmeticLevel = NO_ARITHMETIC;
     const endCommand = (): void => {
       this.emit(words, writes);
       words = [];
@@ -86,11 +90,17 @@ class ShellScanner {
       } else if (char === "(") {
         endCommand();
         openSubshells += 1;
+        if (arithmeticLevel === NO_ARITHMETIC && this.atDoubledParenthesis()) {
+          arithmeticLevel = openSubshells;
+        }
         this.advance(1);
       } else if (char === ")") {
         endCommand();
         openSubshells = Math.max(0, openSubshells - 1);
+        if (openSubshells < arithmeticLevel) arithmeticLevel = NO_ARITHMETIC;
         this.advance(1);
+      } else if (arithmeticLevel !== NO_ARITHMETIC && this.atLeftShift()) {
+        this.advance(LEFT_SHIFT.length);
       } else if (char === ";" || char === "|" || (char === "&" && this.peek(1) !== ">")) {
         endCommand();
         this.advance(1);
@@ -156,6 +166,7 @@ class ShellScanner {
       const char = this.peek();
       if (char === "\\") word += this.escaped();
       else if (char === "'") word += this.singleQuoted();
+      else if (char === "$" && this.peek(1) === "'") word += this.ansiQuoted();
       else if (char === '"') word += this.doubleQuoted(depth);
       else if (this.atSubstitution()) word += this.substitution(depth);
       else {
@@ -178,6 +189,27 @@ class ShellScanner {
     const end = closing === -1 ? this.source.length : closing;
     const text = this.source.slice(this.position + 1, end);
     this.position = Math.min(end + 1, this.source.length);
+    return text;
+  }
+
+  private ansiQuoted(): string {
+    let text = "";
+    this.advance(2);
+    while (!this.atEnd()) {
+      const char = this.peek();
+      if (char === "'") {
+        this.advance(1);
+        break;
+      }
+      if (char === "\\") {
+        const next = this.peek(1);
+        text += ESCAPABLE_IN_ANSI_QUOTES.includes(next) ? next : `\\${next}`;
+        this.advance(2);
+      } else {
+        text += char;
+        this.advance(1);
+      }
+    }
     return text;
   }
 
@@ -274,6 +306,14 @@ class ShellScanner {
 
   private atSubstitution(): boolean {
     return this.peek() === "`" || (this.peek() === "$" && this.peek(1) === "(");
+  }
+
+  private atDoubledParenthesis(): boolean {
+    return this.peek(1) === "(" || this.peek(-1) === "(";
+  }
+
+  private atLeftShift(): boolean {
+    return this.source.startsWith(LEFT_SHIFT, this.position);
   }
 
   private atRedirection(): boolean {

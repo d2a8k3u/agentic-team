@@ -23,6 +23,7 @@ const TIMED_RUNS = 3;
 const TIME_LIMIT_MS = 1000;
 const TIMER_FLOOR_MS = 5;
 const DOUBLING_RATIO_LIMIT = 4;
+const NESTED_INLINE_SHELLS = 28;
 
 const SPELLINGS: readonly (readonly [form: DeferredForm, command: string])[] = [
   ["rm-recursive", "rm -r x"],
@@ -51,6 +52,8 @@ const WRAPPINGS: readonly ((command: string) => string)[] = [
   (command) => `ls\n${command}`,
   (command) => `bash -c "${command}"`,
   (command) => `sh -lc '${command}'`,
+  (command) => `bash -euo pipefail -c "${command}"`,
+  (command) => `bash +e -c "${command}"`,
   (command) => `sudo ${command}`,
   (command) => `sudo -u u ${command}`,
   (command) => `env A=1 ${command}`,
@@ -144,6 +147,9 @@ test("calls with other work split", () => {
     ["find . -delete -execdir touch {} ';'", SPLIT_OTHER],
     ["find . -fls f; rm -rf x", SPLIT_OTHER],
     ["bash build.sh && rm -rf x", SPLIT_OTHER],
+    ["find . -exec sh -c 'rm -rf \"$1\"' _ {} ';'", SPLIT_OTHER],
+    ["find . -exec git clean -fd ';'", SPLIT_OTHER],
+    ["find . -delete -exec grep x {} +", SPLIT_OTHER],
     [`rm -rf x ${"$(".repeat(9)}ls${")".repeat(9)}`, SPLIT_OTHER],
   ]);
 });
@@ -155,6 +161,7 @@ test("push is never deferred", () => {
     ["git -c k=v --no-pager --git-dir=g --work-tree w push", PUSH],
     ["sudo git push", PUSH],
     ['bash -c "git push"', PUSH],
+    ["find . -exec git push ';'", PUSH],
     ["rm -rf x && git push", SPLIT_PUSH],
     ['echo "git push"', NONE],
   ]);
@@ -220,8 +227,20 @@ test("flow agent role", () => {
   );
 });
 
+test("inline shells nested in substitutions stay bounded", () => {
+  const opening = 'bash -c "$('.repeat(NESTED_INLINE_SHELLS);
+  const closing = ')"'.repeat(NESTED_INLINE_SHELLS);
+
+  const startedAt = performance.now();
+  const ruling = rulingOf(`${opening}rm -rf x${closing}; rm -rf y`);
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.deepEqual(ruling, SPLIT_OTHER);
+  assert.equal(elapsedMs < TIME_LIMIT_MS, true, `${elapsedMs} ms`);
+});
+
 test("long input stays linear", () => {
-  const units = ["a ", '"', "$(", ";rm -rf x"];
+  const units = ["a ", '"', "$(", ";rm -rf x", "find -exec "];
 
   const timings = units.map((unit) => {
     const input = (bytes: number) => `rm -r x\n${unit.repeat(Math.floor(bytes / unit.length))}`;
