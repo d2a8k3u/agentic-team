@@ -93,7 +93,7 @@ const FIXTURE_LINES = [
 ];
 const RESUME_GROUP = 7;
 const ROLE_COUNT = 16;
-const AGENT_COUNT = 16;
+const AGENT_COUNT = 17;
 const ROLE_MAP_SUFFIXES: ReadonlySet<string> = new Set([".md", ".py", ".js", ".ts"]);
 const NODE_BUILTIN_PREFIX = "node:";
 const RELATIVE_PREFIXES = ["./", "../"];

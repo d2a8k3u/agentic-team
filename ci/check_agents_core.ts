@@ -56,6 +56,9 @@ const REQUIRED_TOOLS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ]),
   ["git-manager", new Set([BASH_TOOL, EDIT_TOOL])],
 ]);
+export const SUPPORT_AGENTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["flow-reader", ["Read", "Grep", "Glob"]],
+]);
 const FORBIDDEN_TOOLS: ReadonlySet<string> = new Set(["Agent"]);
 const FALLBACK_EXEMPT_ROLES: ReadonlySet<string> = new Set(["engineer", "git-manager"]);
 const FALLBACK_PATTERN = /(?:follows?|after) the PROBLEMS block/;
@@ -249,12 +252,15 @@ export function agentSource(stem: string): string {
 export function rosterProblems(stems: Iterable<string>, roles: ReadonlySet<string>): string[] {
   const agents = new Set(stems);
   const extra = [...agents]
-    .filter((stem) => !roles.has(stem))
+    .filter((stem) => !roles.has(stem) && !SUPPORT_AGENTS.has(stem))
     .map((stem) => `${agentSource(stem)}: no roles.md heading`);
   const missing = [...roles]
     .filter((role) => !agents.has(role))
     .map((role) => `roles.md: role ${role} has no ${agentSource(role)}`);
-  return [...extra, ...missing].sort();
+  const supportAsRole = [...roles]
+    .filter((role) => SUPPORT_AGENTS.has(role))
+    .map((role) => `roles.md: ${role} is a support agent`);
+  return [...extra, ...missing, ...supportAsRole].sort();
 }
 
 export function toolAvailable(tool: string, meta: AgentMeta): boolean {
@@ -262,7 +268,16 @@ export function toolAvailable(tool: string, meta: AgentMeta): boolean {
   return granted && !meta.disallowed.includes(tool);
 }
 
+function grantsExactly(granted: readonly string[] | null, tools: readonly string[]): boolean {
+  return granted !== null && [...granted].sort().join() === [...tools].sort().join();
+}
+
 export function toolProblems(stem: string, meta: AgentMeta): string[] {
+  const exactTools = SUPPORT_AGENTS.get(stem);
+  if (exactTools !== undefined) {
+    if (grantsExactly(meta.tools, exactTools)) return [];
+    return [`${agentSource(stem)}: tools differ from ${exactTools.join(", ")}`];
+  }
   const required = REQUIRED_TOOLS.get(stem) ?? BASE_REQUIRED_TOOLS;
   const missing = [...required]
     .sort()
@@ -276,7 +291,8 @@ export function toolProblems(stem: string, meta: AgentMeta): string[] {
 }
 
 export function fallbackProblems(stem: string, body: string): string[] {
-  if (FALLBACK_EXEMPT_ROLES.has(stem) || FALLBACK_PATTERN.test(body)) return [];
+  const exempt = FALLBACK_EXEMPT_ROLES.has(stem) || SUPPORT_AGENTS.has(stem);
+  if (exempt || FALLBACK_PATTERN.test(body)) return [];
   return [`${agentSource(stem)}: no fallback after the PROBLEMS block`];
 }
 

@@ -31,7 +31,7 @@ const CACHES: ReadonlySet<string> = new Set([
   "node_modules",
 ]);
 const TDD_PRELOADERS = ["engineer", "qa-verifier"];
-const AGENT_COUNT = 16;
+const AGENT_COUNT = 17;
 const SKILL_REF_COUNT = 23;
 const FLOW_REFERENCES = "skills/agentic-team-flow/references";
 const HANDOFFS = `${FLOW_REFERENCES}/handoffs.md`;
@@ -243,6 +243,48 @@ test("agent without fallback after problems block fails", () => {
     stdout: "",
     stderr: "agents/cto.md: no fallback after the PROBLEMS block\n",
   });
+});
+
+const SUPPORT_AGENT_TOOLS = "tools: Read, Grep, Glob\n";
+const SUPPORT_TOOL_DEFECTS: readonly [string, string][] = [
+  ["bash-added", "tools: Read, Grep, Glob, Bash\n"],
+  ["write-added", "tools: Read, Grep, Glob, Write\n"],
+  ["one-dropped", "tools: Read, Grep\n"],
+  ["line-removed", ""],
+];
+
+function supportAgent(root: string): string {
+  return join(root, "agents", "flow-reader.md");
+}
+
+for (const [paramId, replacement] of SUPPORT_TOOL_DEFECTS) {
+  test(`support agent tools are exact[${paramId}]`, () => {
+    const plugin = makePlugin();
+    replaceOnce(supportAgent(plugin), SUPPORT_AGENT_TOOLS, replacement);
+
+    assert.deepEqual(runCheck(plugin), {
+      status: 1,
+      stdout: "",
+      stderr: "agents/flow-reader.md: tools differ from Read, Grep, Glob\n",
+    });
+  });
+}
+
+test("support agent tools pass in any order", () => {
+  const plugin = makePlugin();
+  replaceOnce(supportAgent(plugin), SUPPORT_AGENT_TOOLS, "tools: Glob, Read, Grep\n");
+
+  assert.deepEqual(runCheck(plugin), { status: 0, stdout: repositoryOk(), stderr: "" });
+});
+
+test("support agent is no role", () => {
+  const plugin = makePlugin();
+  appendLine(join(plugin, FLOW_REFERENCES, "roles.md"), "## flow-reader");
+
+  const result = runCheck(plugin);
+
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.split("\n").includes("roles.md: flow-reader is a support agent"));
 });
 
 const STACK_TERMS_OUTSIDE_BARS: readonly [string, string, string][] = [

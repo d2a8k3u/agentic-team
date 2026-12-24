@@ -15,7 +15,12 @@ import {
 } from "node:fs";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { describe, test } from "node:test";
-import { type AgentMeta, parseFrontmatter, toolAvailable } from "../ci/check_agents_core.ts";
+import {
+  type AgentMeta,
+  parseFrontmatter,
+  SUPPORT_AGENTS,
+  toolAvailable,
+} from "../ci/check_agents_core.ts";
 import { opencodePermissions, renderCodex } from "../ci/host_agents_core.ts";
 import { main } from "../ci/host_agents_shell.ts";
 import { HOSTS, type Host, installedSkillDir } from "../hosts/host_install_core.ts";
@@ -28,6 +33,7 @@ const GENERATOR = join(REPO_ROOT, "ci", "host_agents.ts");
 const ROLES = readdirSync(join(REPO_ROOT, "agents"))
   .filter((name) => extname(name) === ".md")
   .map((name) => name.slice(0, -".md".length))
+  .filter((name) => !SUPPORT_AGENTS.has(name))
   .sort();
 const GENERATED_FILES = 2 * ROLES.length;
 const CODEX_DIR = "hosts/codex/agents";

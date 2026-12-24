@@ -26,6 +26,7 @@ import {
   REPO_ROOT,
   SKILL_FILE,
   SKILLS_DIR,
+  SUPPORT_AGENTS,
 } from "./check_agents_core.ts";
 import {
   adapters,
@@ -92,7 +93,7 @@ function agentTexts(root: string): Map<string, string> {
     throw new HostAgentsEnvironmentError(`no ${AGENTS_DIR}/ directory`);
   }
   const names = readdirSync(agentsDir)
-    .filter((name) => name.endsWith(MARKDOWN_SUFFIX))
+    .filter((name) => name.endsWith(MARKDOWN_SUFFIX) && !SUPPORT_AGENTS.has(parse(name).name))
     .sort();
   if (names.length === 0) throw new HostAgentsEnvironmentError(`${AGENTS_DIR}/ holds no agent`);
   return new Map(
