@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -60,6 +60,7 @@ const OWNER_ONLY_DIR = 0o700;
 const OWNER_ONLY_FILE = 0o600;
 const READ_ONLY_DIR = 0o500;
 const RUNS_AS_ROOT = process.getuid?.() === 0;
+const ZSH_IS_INSTALLED = spawnSync("zsh", ["--version"]).error === undefined;
 const STORE_REFUSED = "deferred command not recorded: store refused";
 const KEY_A = "a".repeat(32);
 const KEY_B = "b".repeat(32);
@@ -499,6 +500,21 @@ describe("DeferredCommandTest", () => {
       `${key} is not a complete shell command\n`,
     ]);
     assert.equal(bookText(flow), approvedOnly);
+    assert.deepEqual(recordNames(flow), [`${key}.json`]);
+  });
+
+  test("command that only zsh would close the run block for is not claimable", {
+    skip: !ZSH_IS_INSTALLED,
+  }, () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, 'cat <<$"E"\n$E\n) ; rm -rf src ; ( :\nE');
+    assert.equal(deferred("approve", flow.book, "WO-1", key)[0], 0);
+
+    assert.deepEqual(deferred("claim", flow.book, "WO-1", key), [
+      2,
+      "",
+      `${key} is not a complete shell command\n`,
+    ]);
     assert.deepEqual(recordNames(flow), [`${key}.json`]);
   });
 

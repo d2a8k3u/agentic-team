@@ -40,8 +40,19 @@ const ABSENT_CODE = "ENOENT";
 const NOT_RECORDABLE = "not recordable";
 const STORE_FULL = "store full";
 const SYNTAX_CHECK_TIMEOUT_MS = 10_000;
+const SYNTAX_CHECKS: readonly SyntaxCheck[] = [
+  { shell: "bash", parseOnlyFlags: ["-n"] },
+  { shell: "zsh", parseOnlyFlags: ["-fn"] },
+];
 
 type FolderKind = "absent" | "directory" | "foreign";
+
+type SyntaxVerdict = "complete" | "refused" | "not-installed";
+
+interface SyntaxCheck {
+  readonly shell: string;
+  readonly parseOnlyFlags: readonly string[];
+}
 
 export type RunDirectory = "real" | "linked" | "absent";
 
@@ -214,14 +225,23 @@ export function runDirectory(path: string): RunDirectory {
 }
 
 export function parsesAsShell(command: string): boolean {
-  const { error, status } = spawnSync("bash", ["-n"], {
+  const verdicts = SYNTAX_CHECKS.map((check) => syntaxVerdict(check, command)).filter(
+    (verdict) => verdict !== "not-installed",
+  );
+  if (verdicts.length === 0) throw new Error("no shell is installed to check the command with");
+  return verdicts.every((verdict) => verdict === "complete");
+}
+
+function syntaxVerdict({ shell, parseOnlyFlags }: SyntaxCheck, command: string): SyntaxVerdict {
+  const { error, status } = spawnSync(shell, parseOnlyFlags, {
     input: command,
     shell: false,
     stdio: ["pipe", "ignore", "ignore"],
     timeout: SYNTAX_CHECK_TIMEOUT_MS,
   });
+  if (isSystemError(error) && error.code === ABSENT_CODE) return "not-installed";
   if (error !== undefined) throw error;
-  return status === 0;
+  return status === 0 ? "complete" : "refused";
 }
 
 export function deferredGateLines(flowDir: string, entries: readonly Entry[]): readonly string[] {
