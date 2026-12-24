@@ -257,8 +257,19 @@ test("death table", () => {
   const book = bookOf(RUNNABLE);
   const near = usageOf(used(10, NEAR_RESET), null);
   const far = usageOf(null, used(10, FAR_RESET));
+  const atReserve = usageOf(used(90, NEAR_RESET), null);
   const cases = [
     ["1st death relaunches", { deaths: 0 }, SESSION_LIMIT, near, "launch fresh", 1, 0, null],
+    [
+      "relaunch waits at reserve",
+      { deaths: 0 },
+      SESSION_LIMIT,
+      atReserve,
+      "wait",
+      1,
+      0,
+      NEAR_RESET,
+    ],
     ["2nd death relaunches", { deaths: 1 }, SESSION_LIMIT, near, "launch fresh", 2, 0, null],
     ["3rd death waits", { deaths: 2 }, SESSION_LIMIT, near, "wait", 3, 0, NEAR_RESET],
     ["reset from text", { deaths: 2 }, SESSION_LIMIT, null, "wait", 3, 0, SESSION_RESET_FROM_TEXT],
