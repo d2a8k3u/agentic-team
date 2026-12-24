@@ -1,38 +1,29 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { stampOf } from "../skills/agentic-team-flow/scripts/stamp.ts";
 import {
   appendEntries,
+  at,
   type Call,
   entry,
   flowWith,
   launchOf,
-  markOf,
+  returnedFrom,
   runnableLines,
   runTick,
   shown,
   storedState,
   type Verdict,
+  written,
 } from "./tick_support.ts";
 
 const SLUG = "handover-run";
 const HEADER = `# Book — e2e\nSlug ${SLUG} · Branch feat/e2e · Base abc1234 · Started 2026-12-01\n`;
-const START = new Date(2026, 11, 1, 9, 0);
 const MS_PER_SECOND = 1_000;
-const STEP_MS = 600_000;
 const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 const WORKTREE = `/work/repo/.agent-docs/worktrees/cm-flow-${SLUG}-WO-4-wt`;
 const LIMIT_DEATH = "[engineer WO-4] failed: You've hit your 5-hour limit · resets 10:20am";
 const DIAGNOSTIC_HEADER = /^## WO-\d+ · .* · flow → cto · Stalled flow$/gmu;
-
-function at(step: number): Date {
-  return new Date(START.getTime() + step * STEP_MS);
-}
-
-function written(step: number, id: string, parties: string, title: string): string {
-  return `${id} · ${stampOf(at(step))} · ${parties} · ${title}`;
-}
 
 const DESIGN = [
   entry(
@@ -154,10 +145,6 @@ const HANDOVER_APPROVAL = entry(
   "By: user",
   "Answers: WO-8",
 );
-
-function returnedFrom(launched: Verdict, stop: string, input?: string): Partial<Call> {
-  return { since: markOf(launched), returned: stop, input };
-}
 
 test("design gate to accepted handover", () => {
   const flow = flowWith(HEADER, DESIGN);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stampOf } from "../skills/agentic-team-flow/scripts/stamp.ts";
 import { main } from "../skills/agentic-team-flow/scripts/tick_shell.ts";
 import { memoryIo, tempDir } from "./support.ts";
 
@@ -13,6 +14,8 @@ export const HOST_TICK_PID = 4_242;
 const HEREDOC_LINE = /^heredoc TICK_EOF_[0-9a-f]{16}$/u;
 const LAUNCH_PREFIX = "launch ";
 const LINES_BEFORE_RUNNABLE = 2;
+const START = new Date(2026, 11, 1, 9, 0);
+const STEP_MS = 600_000;
 
 export interface Flow {
   readonly root: string;
@@ -51,6 +54,14 @@ export interface Launch {
   readonly stage: string;
   readonly next: string;
   readonly fix?: string;
+}
+
+export function at(step: number): Date {
+  return new Date(START.getTime() + step * STEP_MS);
+}
+
+export function written(step: number, id: string, parties: string, title: string): string {
+  return `${id} · ${stampOf(at(step))} · ${parties} · ${title}`;
 }
 
 export function entry(header: string, ...fields: readonly string[]): string {
@@ -134,6 +145,10 @@ export function markOf(verdict: Verdict): string {
   const markLine = launchOf(verdict).next.split("\n", 1)[0] ?? "";
   assert.ok(markLine.startsWith(MARK_PREFIX), markLine);
   return markLine.slice(MARK_PREFIX.length);
+}
+
+export function returnedFrom(launched: Verdict, stop: string, input?: string): Partial<Call> {
+  return { since: markOf(launched), returned: stop, input };
 }
 
 export function runnableLines(verdict: Verdict): readonly string[] {
