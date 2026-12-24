@@ -38,6 +38,7 @@ Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}
 ## cto
 
 Delivers: per answered Q a DEC (`By: cto`, `Answers: Q-n`) + amendment line under each doc § it changes. Theirs to decide (scope, AC requirement, destructive / outward-facing, a user DEC) → Q to user with options + recommendation, then DEC `Decision: escalated to Q-k`. Gates never yours. QA FAIL → root cause + fix route in the DEC.
+Stalled flow WO (by flow): read its status + named ids → one WO to the owner of the missing step, or Next none when nothing is missing; never code, never land.
 
 ## designer
 

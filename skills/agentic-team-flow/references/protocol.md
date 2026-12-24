@@ -4,7 +4,7 @@ Every agent. Read once, fully, before work.
 
 ## Start
 
-0. First `node {skill}/scripts/book.ts check {book} --since {mark}` (`{mark}` from prompt; none → no `--since`). Not `ok` → change nothing, stop.
+0. First `node {skill}/scripts/book.ts check {book} --since {mark}` (`{mark}` from prompt; none → no `--since`). Not `ok` → change nothing, stop. Prompt says `Fix book` → skip the `--since` check; run plain `check {book}` after the fix.
 1. Prompt gives: role, work item (`WO-n` or `Answer Q-n`), book path, project root, branch. `{skill}` = protocol.md path in your prompt minus `/references/protocol.md`; `{plugin}` = `{skill}` minus `/skills/agentic-team-flow`.
 2. Charter: only your section of `roles.md` (`grep -n '^## ' roles.md` → Read offset/limit).
 3. Book: `grep -n -A5 '^## {id} ' {book}` for your item and each id it cites. Never whole book, never all headers.

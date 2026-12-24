@@ -781,7 +781,7 @@ describe("HandoffMatrixTest", () => {
   test("real matrix parses clean", () => {
     const { rows, problems } = parseHandoffs(HANDOFFS_TEXT);
 
-    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [67, []]);
+    assert.deepEqual([rows.length, [...problems, ...handoffProblems(rows, realRoles())]], [70, []]);
   });
 
   test("matrix defects reported", () => {
@@ -1998,6 +1998,74 @@ describe("CommandLineTest", () => {
     writeFileSync(bookPath, book(...PLANNING));
 
     assert.deepEqual(spawnedBook("next", bookPath).slice(0, 2), [0, PLANNING_ROUTE]);
+  });
+});
+
+const IDLE_HISTORY = [SCRIPT_TASK, SCRIPT_TASK_DONE, landedEntry(1, 1)] as const;
+const STALL_ORDER =
+  `## WO-2 · ${AFTER_HANDOFF_CUTOFF} 12:02 · flow → cto · Stalled flow\n` +
+  "- Read: DEC-1\n" +
+  "- Do: name the missing step\n" +
+  "- Done when: owner WO or Next none";
+const CHECK_OK: CliRun = [0, "ok\n", ""];
+
+function checkedBook(...entries: readonly string[]): CliRun {
+  const bookPath = newBookPath();
+  writeFileSync(bookPath, book(...entries));
+  return runCli("check", bookPath);
+}
+
+describe("StallRoutingTest", () => {
+  test("flow diagnostic wo to cto passes the rules", () => {
+    assert.deepEqual(checkedBook(...IDLE_HISTORY, STALL_ORDER), CHECK_OK);
+  });
+
+  test("cto answers a stalled flow with the owner's wo", () => {
+    const answered = closure(2, "cto", 2).replace("Next: none", "Next: WO-3");
+    for (const owner of ["engineer", "git-manager"]) {
+      const ownerOrder = workOrder(3, "cto", owner, AFTER_HANDOFF_CUTOFF);
+
+      assert.deepEqual(
+        checkedBook(...IDLE_HISTORY, STALL_ORDER, answered, ownerOrder),
+        CHECK_OK,
+        owner,
+      );
+    }
+  });
+
+  test("cto closes a stalled flow with next none", () => {
+    const nothingMissing = [...IDLE_HISTORY, STALL_ORDER, closure(2, "cto", 2)];
+    const plainWork = [
+      workOrder(3, DISPATCHER_NAME, "engineer", AFTER_HANDOFF_CUTOFF),
+      closure(3, "engineer", 3),
+    ];
+
+    assert.deepEqual(checkedBook(...nothingMissing), CHECK_OK);
+    assert.deepEqual(checkedBook(...nothingMissing, ...plainWork).slice(0, 2), [
+      1,
+      "line 37: DONE-3 (engineer) Next: none — engineer always hands off (handoffs.md)\n",
+    ]);
+  });
+
+  test("idle is a known outcome", () => {
+    const copy = join(tempDir(), "agentic-team-flow");
+    cpSync(SKILL_DIR, copy, { recursive: true });
+    const handoffsPath = join(copy, "references", "handoffs.md");
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+    const checkCopy = () => spawned(join(copy, "scripts", "book.ts"), ["check", bookPath]);
+
+    assert.deepEqual(checkCopy(), CHECK_OK);
+
+    const rows = readFileSync(handoffsPath, "utf8");
+    const idleRowLine = rows.split("\n").findIndex((row) => row.startsWith("| flow | idle |")) + 1;
+    writeFileSync(handoffsPath, rows.replace("| flow | idle |", "| flow | idled |"));
+
+    assert.deepEqual(checkCopy(), [
+      2,
+      "",
+      `handoffs.md: line ${idleRowLine}: unknown outcome idled\n`,
+    ]);
   });
 });
 

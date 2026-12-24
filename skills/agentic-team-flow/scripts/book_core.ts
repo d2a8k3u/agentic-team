@@ -40,6 +40,7 @@ export const OUTCOMES: ReadonlySet<string> = new Set([
   "approve",
   "amend",
   "doc-defect",
+  "idle",
 ]);
 export const GATE_VIA = "gate";
 export const EMPTY_CELL = "—";
