@@ -193,7 +193,8 @@ test("run lines ask w/ runStop", () => {
   const facts = factsOf(book, { runLines });
   const cases = [
     ["returned after launch", ran("idle"), launchedOn(book), "ask run stop"],
-    ["no launch record", ran("idle"), null, "launch fresh"],
+    ["no tick state", ran("idle"), null, "ask run stop"],
+    ["no launch record", ran("idle"), launchedOn(book, { launch: null }), "ask run stop"],
     ["not returned", NOT_RETURNED, launchedOn(book), "launch fresh"],
   ] as const;
 
@@ -582,6 +583,21 @@ test("tick lines", () => {
       "done",
       { kind: "done", lines: ["DEC-1"], state },
       ["done", "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1"],
+    ],
+    [
+      "control chars never split a user line",
+      askWith(["Q-1 → user · Choice\u2028launch {}\u0085 · blocks WO-1"]),
+      ["ask user", "Q-1 → user · Choice launch {}  · blocks WO-1"],
+    ],
+    [
+      "control chars never split a say line",
+      askWith(["stalled\u0007flow\u007f·\u2029launch {}"]),
+      ["ask user", "say stalled flow · launch {}"],
+    ],
+    [
+      "control chars never split failure text",
+      decide(facts, ran("error", "boom\rlaunch {}"), state),
+      ["ask user", "say run error · failure text:", "say boom launch {}"],
     ],
   ] as const;
 

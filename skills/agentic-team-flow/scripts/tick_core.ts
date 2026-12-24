@@ -46,6 +46,7 @@ const IDS_SHOWN_PER_LIST = 6;
 const DIAGNOSTIC_MAX_CHARS = 190;
 const DIAGNOSTIC_ASK = "name the owner's missing step";
 const SAY_PREFIX = "say ";
+const LINE_BREAKING_CHAR = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const SAY_LINES_MAX = 20;
 const FAR_STOP = "stop: reset >24 h · worktrees kept";
 const HANDOVER_NAME = "handover.md";
@@ -434,7 +435,13 @@ export function tickLines(
   zone: string,
   slug: string,
 ): readonly string[] {
-  return [...verdictLines(decision, args, zone, slug), usageLine, `heredoc ${heredoc}`];
+  return [...verdictLines(decision, args, zone, slug), usageLine, `heredoc ${heredoc}`].map(
+    singleLine,
+  );
+}
+
+function singleLine(line: string): string {
+  return line.replace(LINE_BREAKING_CHAR, " ");
 }
 
 function isEpoch(value: unknown): value is number {
@@ -616,7 +623,7 @@ function startState(state: TickState | null, stage: string, returned: Returned):
 export function decide(facts: TickFacts, returned: Returned, state: TickState | null): Decision {
   const start = startState(state, facts.stage, returned);
   const returnedRun = returned.kind === "run";
-  if (returnedRun && start.launch !== null && facts.runLines.length > 0) {
+  if (returnedRun && facts.runLines.length > 0) {
     return ask(start, facts.runLines, true);
   }
   if (facts.problems.length > 0) return problemsDecision(facts, returnedRun, start);
