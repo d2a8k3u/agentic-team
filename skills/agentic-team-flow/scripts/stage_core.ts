@@ -55,15 +55,13 @@ function stageAfterWorkOrder(stage: Stage | null, workOrder: Entry): Stage {
 
 export function stageOf(entries: readonly Entry[]): Stage {
   const designGates = new Set<string>();
-  let approvedDesigns = 0;
   let stage: Stage | null = null;
   for (const entry of entries) {
     if (entry.kind === "WO") {
       stage = stageAfterWorkOrder(stage, entry);
       if (gateKind(entry) === "design") designGates.add(entry.id);
-    } else if (designGates.has(approvedByUser(entry) ?? "")) {
-      approvedDesigns += 1;
-      stage = { phase: "build", milestone: approvedDesigns };
+    } else if (stage?.phase === "design" && designGates.has(approvedByUser(entry) ?? "")) {
+      stage = { phase: "build", milestone: stage.milestone };
     }
   }
   return stage ?? FIRST_DESIGN;

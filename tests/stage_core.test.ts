@@ -72,6 +72,28 @@ test("stage per boundary", () => {
     stageAfter(workOrder(1, "dispatcher", "planner"), workOrder(2, "planner", "researcher")),
     "design-1",
   );
+  assert.equal(
+    stageAfter(
+      ...MILESTONE_FLOW.slice(0, 7).map(([text]) => text),
+      workOrder(7, "tech-writer", "architect", "technical-design-M1.md"),
+    ),
+    "audit-1",
+  );
+});
+
+test("approved plan re-gate in build or audit keeps the stage", () => {
+  const reGate = [
+    workOrder(9, "engineer", "user", "plan-M1.md §Summary; DEC-3"),
+    decision(3, "user", "approved", 9),
+  ];
+  const cases = [
+    ["build-1", MILESTONE_FLOW.slice(0, 6)],
+    ["audit-1", MILESTONE_FLOW.slice(0, 7)],
+  ] as const;
+
+  for (const [stage, flow] of cases) {
+    assert.equal(stageAfter(...flow.map(([text]) => text), ...reGate), stage);
+  }
 });
 
 test("gate amended or other kind keeps the stage", () => {
