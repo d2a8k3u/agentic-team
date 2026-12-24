@@ -18,18 +18,18 @@ const MARKER_FILE = "flow-active";
 const ABSENT_CODE = "ENOENT";
 const MS_PER_SECOND = 1_000;
 
-type Sighting = Pick<WakeFacts, "flows" | "failures" | "usage">;
+type Sighting = Pick<WakeFacts, "flows" | "failureCodes" | "usage">;
 
-type MarkerSighting = Pick<WakeFacts, "flows" | "failures">;
+type MarkerSighting = Pick<WakeFacts, "flows" | "failureCodes">;
 
-const NO_MARKER: MarkerSighting = { flows: [], failures: [] };
+const NO_MARKER: MarkerSighting = { flows: [], failureCodes: [] };
 
 function markerIn(docsDir: string, dir: string): MarkerSighting {
   const file = readSmallFile(join(docsDir, dir, MARKER_FILE), MARKER_MAX_BYTES);
   if (file.kind === "absent") return NO_MARKER;
-  if (file.kind === "refused") return { flows: [], failures: [{ dir, code: file.code }] };
+  if (file.kind === "refused") return { flows: [], failureCodes: [file.code] };
   const marker = parseMarker(file.bytes.toString("utf8"));
-  return marker === null ? NO_MARKER : { flows: [{ marker, flowDir: dir }], failures: [] };
+  return marker === null ? NO_MARKER : { flows: [{ marker, flowDir: dir }], failureCodes: [] };
 }
 
 function markersIn(docsDir: string): MarkerSighting {
@@ -39,13 +39,13 @@ function markersIn(docsDir: string): MarkerSighting {
   } catch (error) {
     if (!isSystemError(error) || error.code === undefined) throw error;
     if (error.code === ABSENT_CODE) return NO_MARKER;
-    return { flows: [], failures: [{ dir: AGENT_DOCS, code: error.code }] };
+    return { flows: [], failureCodes: [error.code] };
   }
   const flowDirs = names.filter((name) => FLOW_DIR_PATTERN.test(name)).sort();
   const sightings = flowDirs.map((dir) => markerIn(docsDir, dir));
   return {
     flows: sightings.flatMap(({ flows }) => flows),
-    failures: sightings.flatMap(({ failures }) => failures),
+    failureCodes: sightings.flatMap(({ failureCodes }) => failureCodes),
   };
 }
 

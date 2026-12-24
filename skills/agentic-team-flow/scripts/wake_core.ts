@@ -15,11 +15,6 @@ export interface FlowMarker {
   readonly flowDir: string;
 }
 
-export interface MarkerFailure {
-  readonly dir: string;
-  readonly code: string;
-}
-
 export interface WakeMemory {
   readonly seen: ReadonlyMap<string, number>;
   readonly printed: ReadonlySet<string>;
@@ -28,7 +23,7 @@ export interface WakeMemory {
 
 export interface WakeFacts {
   readonly flows: readonly FlowMarker[];
-  readonly failures: readonly MarkerFailure[];
+  readonly failureCodes: readonly string[];
   readonly usage: UsageRecord | null;
   readonly root: string;
   readonly nowSeconds: number;
@@ -106,15 +101,11 @@ export function ownFlows(flows: readonly FlowMarker[], root: string): readonly F
   return flows.filter(({ marker }) => marker.root === root);
 }
 
-function failureKey({ dir, code }: MarkerFailure): string {
-  return `${dir} ${code}`;
-}
-
-function failureLines(failures: readonly MarkerFailure[], reported: ReadonlySet<string>): Printing {
-  const fresh = failures.filter((failure) => !reported.has(failureKey(failure)));
+function failureLines(failureCodes: readonly string[], reported: ReadonlySet<string>): Printing {
+  const fresh = [...new Set(failureCodes)].filter((code) => !reported.has(code));
   return {
-    lines: fresh.map(({ dir, code }) => `${LINE_PREFIX}${dir} marker unreadable (${code})`),
-    printed: new Set([...reported, ...fresh.map(failureKey)]),
+    lines: fresh.map((code) => `${LINE_PREFIX}marker unreadable (${code})`),
+    printed: new Set([...reported, ...fresh]),
   };
 }
 
@@ -124,7 +115,7 @@ export function wakePoll(
 ): { readonly lines: readonly string[]; readonly memory: WakeMemory } {
   const flows = ownFlows(facts.flows, facts.root);
   const seen = observe(memory.seen, flows, facts.usage, facts.nowSeconds);
-  const unreadable = failureLines(facts.failures, memory.reported);
+  const unreadable = failureLines(facts.failureCodes, memory.reported);
   const due = dueLines(seen, flows, facts.nowSeconds, memory.printed, facts.zone);
   return {
     lines: [...unreadable.lines, ...due.lines],

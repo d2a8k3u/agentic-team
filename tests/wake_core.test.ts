@@ -4,7 +4,6 @@ import type { Marker } from "../skills/agentic-team-flow/scripts/tick_core.ts";
 import type { UsageRecord, UsageWindow } from "../skills/agentic-team-flow/scripts/usage_core.ts";
 import {
   type FlowMarker,
-  type MarkerFailure,
   NOTHING_REMEMBERED,
   ownFlows,
   WAKE_POLL_MS,
@@ -25,7 +24,7 @@ const RUNNING: Marker = { ...WAITING, wakeAt: null };
 interface Sighting {
   readonly flows: readonly FlowMarker[];
   readonly usage?: UsageRecord | null;
-  readonly failures?: readonly MarkerFailure[];
+  readonly failureCodes?: readonly string[];
 }
 
 interface Printed {
@@ -57,7 +56,7 @@ function printedOver(
   for (let now = firstPoll; now <= RESET + WINDOW_SECONDS; now += POLL_SECONDS) {
     const poll = wakePoll(memory, {
       usage: null,
-      failures: [],
+      failureCodes: [],
       ...sightingAt(now),
       root: ROOT,
       nowSeconds: now,
@@ -155,7 +154,7 @@ test("machine asleep past the reset wakes at the next poll", () => {
     { marker: RUNNING, usage: atReserve },
   ];
   for (const { marker, usage } of rows) {
-    const facts = { flows: [flow(marker)], failures: [], root: ROOT, zone: SAIGON };
+    const facts = { flows: [flow(marker)], failureCodes: [], root: ROOT, zone: SAIGON };
     const beforeSleep = wakePoll(NOTHING_REMEMBERED, { ...facts, usage, nowSeconds: RESET - 60 });
     const afterSleep = wakePoll(beforeSleep.memory, {
       ...facts,
@@ -181,18 +180,17 @@ test("reset time no calendar holds is silent", () => {
   );
 });
 
-test("unreadable marker is reported once per dir and code", () => {
-  const fifo: MarkerFailure = { dir: "a", code: "not-regular" };
-  const denied: MarkerFailure = { dir: "a", code: "EACCES" };
-  const failuresByPoll = [[fifo], [fifo], [fifo, denied], [denied]];
+test("unreadable markers print once per code, never a dir name", () => {
+  const fifosInTwoDirs = ["not-regular", "not-regular"];
+  const codesByPoll = [fifosInTwoDirs, fifosInTwoDirs, [...fifosInTwoDirs, "EACCES"]];
 
   const printed = printedOver(
-    (now) => ({ flows: [], failures: failuresByPoll[(now - RESET) / POLL_SECONDS] ?? [] }),
+    (now) => ({ flows: [], failureCodes: codesByPoll[(now - RESET) / POLL_SECONDS] ?? [] }),
     RESET,
   );
 
   assert.deepEqual(printed, [
-    { secondsAfterReset: 0, line: "agentic-team wake: a marker unreadable (not-regular)" },
-    { secondsAfterReset: 120, line: "agentic-team wake: a marker unreadable (EACCES)" },
+    { secondsAfterReset: 0, line: "agentic-team wake: marker unreadable (not-regular)" },
+    { secondsAfterReset: 120, line: "agentic-team wake: marker unreadable (EACCES)" },
   ]);
 });
