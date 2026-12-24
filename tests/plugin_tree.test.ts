@@ -274,6 +274,7 @@ test("role map is stated once with the plugin name", () => {
 
   assert.deepEqual(hits, {
     "skills/agentic-team-flow/SKILL.md": [`${pluginName}:team-flow`, `${pluginName}:{role`],
+    "skills/agentic-team-flow/scripts/guard_core.ts": [`${pluginName}:`],
     "workflows/team-flow.js": [`${pluginName}:`],
   });
 });

@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  DEFERRED_FORMS,
+  type DeferredForm,
+  flowAgentRole,
+  type Ruling,
+  reasonFor,
+  rulingOf,
+} from "../skills/agentic-team-flow/scripts/guard_core.ts";
+
+type RulingCase = readonly [command: string, ruling: Ruling];
+
+const NONE: Ruling = { kind: "none" };
+const PUSH: Ruling = { kind: "push" };
+const SPLIT_PUSH: Ruling = { kind: "split", beside: "push" };
+const SPLIT_OTHER: Ruling = { kind: "split", beside: "other" };
+const MESSAGE_HEREDOC = "$(cat <<'EOF'\ndon't rm -rf build\ngit push later\nEOF\n)";
+const NOTHING_RAN = "agentic-team: nothing in this call ran. ";
+const REASON_CHAR_LIMIT = 400;
+const MEBIBYTE = 1024 * 1024;
+const TIMED_RUNS = 3;
+const TIME_LIMIT_MS = 1000;
+const TIMER_FLOOR_MS = 5;
+const DOUBLING_RATIO_LIMIT = 4;
+
+const SPELLINGS: readonly (readonly [form: DeferredForm, command: string])[] = [
+  ["rm-recursive", "rm -r x"],
+  ["rm-recursive", "rm -R x"],
+  ["rm-recursive", "rm -fr x"],
+  ["rm-recursive", "rm --recursive x"],
+  ["find-delete", "find . -name x -delete"],
+  ["find-delete", "find . -exec rm {} +"],
+  ["git-clean-force", "git clean -f"],
+  ["git-clean-force", "git clean -df"],
+  ["git-clean-force", "git clean --force"],
+  ["git-clean-force", "git -C p clean -f"],
+  ["git-branch-delete-force", "git branch -D x"],
+  ["git-branch-delete-force", "git branch -d -f x"],
+  ["git-branch-delete-force", "git branch --delete --force x"],
+  ["git-worktree-remove-force", "git worktree remove --force x"],
+  ["git-worktree-remove-force", "git worktree remove -f x"],
+];
+
+const WRAPPINGS: readonly ((command: string) => string)[] = [
+  (command) => command,
+  (command) => `cd x && ${command}`,
+  (command) => `ls; ${command}`,
+  (command) => `echo y | ${command}`,
+  (command) => `test -d x || ${command}`,
+  (command) => `ls\n${command}`,
+  (command) => `bash -c "${command}"`,
+  (command) => `sh -lc '${command}'`,
+  (command) => `sudo ${command}`,
+  (command) => `sudo -u u ${command}`,
+  (command) => `env A=1 ${command}`,
+  (command) => `timeout 5 ${command}`,
+  (command) => `timeout -k 1 5 ${command}`,
+  (command) => `nohup ${command}`,
+  (command) => `rtk ${command}`,
+  (command) => `rtk proxy ${command}`,
+  (command) => `xargs ${command}`,
+  (command) => `/usr/bin/${command}`,
+];
+
+function defer(form: DeferredForm): Ruling {
+  return { kind: "defer", form };
+}
+
+function assertRulings(cases: readonly RulingCase[]): void {
+  assert.deepEqual(
+    cases.map(([command]) => [command, rulingOf(command)]),
+    cases.map(([command, ruling]) => [command, ruling]),
+  );
+}
+
+function fastestMs(run: () => void): number {
+  const durations = Array.from({ length: TIMED_RUNS }, () => {
+    const startedAt = performance.now();
+    run();
+    return performance.now() - startedAt;
+  });
+  return Math.min(...durations);
+}
+
+test("every form behind every wrapper is denied", () => {
+  assert.deepEqual([...new Set(SPELLINGS.map(([form]) => form))], [...DEFERRED_FORMS]);
+  assertRulings(
+    SPELLINGS.flatMap(([form, command]) =>
+      WRAPPINGS.map((wrap): RulingCase => [wrap(command), defer(form)]),
+    ),
+  );
+});
+
+test("text and harmless forms pass", () => {
+  assertRulings([
+    ['grep "rm -rf" docs', NONE],
+    ['git commit -m "drop rm -rf"', NONE],
+    [`git commit -m "${MESSAGE_HEREDOC}"`, NONE],
+    ["rm file", NONE],
+    ["rm -- -r", NONE],
+    ["git branch -d x", NONE],
+    ["git clean -n", NONE],
+    ["git clean -nf", NONE],
+    ["git clean -f --dry-run", NONE],
+    ["git worktree remove x", NONE],
+    ["git worktree prune --force", NONE],
+    ["git reset --hard", NONE],
+    ["git checkout -- f", NONE],
+    ["git restore f", NONE],
+    ["git stash drop", NONE],
+    ["find . -name x -exec grep rm {} +", NONE],
+    ['bash rm.sh -c "git push"', NONE],
+  ]);
+});
+
+test("replayable calls defer", () => {
+  assertRulings([
+    ["cd x && rm -rf y", defer("rm-recursive")],
+    ["find . -name d | xargs rm -rf", defer("rm-recursive")],
+    ["rm -rf x 2>/dev/null || true", defer("rm-recursive")],
+    ["[ -d x ] && rm -rf x", defer("rm-recursive")],
+    ["find . -exec rm -rf {} +", defer("find-delete")],
+    ["find . -executable -delete", defer("find-delete")],
+    ["find . -name x | xargs rm -rf", defer("rm-recursive")],
+    ['echo "$(rm -rf x)"', defer("rm-recursive")],
+    ["git branch -D x && git clean -fd", defer("git-branch-delete-force")],
+  ]);
+});
+
+test("calls with other work split", () => {
+  assertRulings([
+    ["git reset --hard HEAD~1 && rm -rf dist", SPLIT_OTHER],
+    ["git reset --hard | xargs rm -rf", SPLIT_OTHER],
+    ["rm -rf dist && npm run build", SPLIT_OTHER],
+    ["rm -rf $(git rev-parse --show-toplevel)/d", SPLIT_OTHER],
+    ["echo a > f; rm -rf x", SPLIT_OTHER],
+    ["> f; rm -rf x", SPLIT_OTHER],
+    ['bash -c "echo a > f; rm -rf x"', SPLIT_OTHER],
+    ["for d in a b; do rm -rf $d; done", SPLIT_OTHER],
+    ["find . -exec rm -rf {} + -exec git reset --hard ';'", SPLIT_OTHER],
+    ["find . -delete -exec git commit -am x ';'", SPLIT_OTHER],
+    ["find . -delete -fprint f", SPLIT_OTHER],
+    ["find . -delete -execdir touch {} ';'", SPLIT_OTHER],
+    ["find . -fls f; rm -rf x", SPLIT_OTHER],
+    ["bash build.sh && rm -rf x", SPLIT_OTHER],
+    [`rm -rf x ${"$(".repeat(9)}ls${")".repeat(9)}`, SPLIT_OTHER],
+  ]);
+});
+
+test("push is never deferred", () => {
+  assertRulings([
+    ["git push", PUSH],
+    ["git -C p push -f", PUSH],
+    ["git -c k=v --no-pager --git-dir=g --work-tree w push", PUSH],
+    ["sudo git push", PUSH],
+    ['bash -c "git push"', PUSH],
+    ["rm -rf x && git push", SPLIT_PUSH],
+    ['echo "git push"', NONE],
+  ]);
+});
+
+test("reasons are exact", () => {
+  const cases: readonly (readonly [Exclude<Ruling, typeof NONE>, boolean, string])[] = [
+    [
+      { kind: "defer", form: "rm-recursive" },
+      true,
+      "Deferred to the handover gate. Continue. Do not reach the same result another way. Task impossible without it → Q to user",
+    ],
+    [{ kind: "defer", form: "find-delete" }, false, "Not recorded: raise Q to user"],
+    [{ kind: "push" }, false, "git push is never deferred: raise Q to user"],
+    [
+      { kind: "split", beside: "push" },
+      false,
+      "Not recorded: call holds git push and a deferred command, split it",
+    ],
+    [
+      { kind: "split", beside: "other" },
+      false,
+      "Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it",
+    ],
+    [
+      { kind: "split", beside: "other" },
+      true,
+      "Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it",
+    ],
+  ];
+
+  const reasons = cases.map(([ruling, recorded]) => reasonFor(ruling, recorded));
+
+  assert.deepEqual(
+    reasons,
+    cases.map(([, , text]) => `${NOTHING_RAN}${text}`),
+  );
+  assert.deepEqual(
+    reasons.filter((reason) => reason.length > REASON_CHAR_LIMIT),
+    [],
+  );
+});
+
+test("flow agent role", () => {
+  const roles: ReadonlySet<string> = new Set(["engineer", "qa-verifier"]);
+  const cases: readonly (readonly [unknown, unknown, string | null])[] = [
+    ["a1", "agentic-team:engineer", "engineer"],
+    ["a1", "agentic-team:qa-verifier", "qa-verifier"],
+    [undefined, "agentic-team:engineer", null],
+    ["", "agentic-team:engineer", null],
+    ["a1", "engineer", null],
+    ["a1", "other:engineer", null],
+    ["a1", "agentic-team:flow-reader", null],
+    ["a1", "agentic-team:engineer x", null],
+    ["a1", "agentic-team:", null],
+    ["a1", 7, null],
+    [7, "agentic-team:engineer", null],
+  ];
+
+  assert.deepEqual(
+    cases.map(([agentId, agentType]) => flowAgentRole(agentId, agentType, roles)),
+    cases.map(([, , role]) => role),
+  );
+});
+
+test("long input stays linear", () => {
+  const units = ["a ", '"', "$(", ";rm -rf x"];
+
+  const timings = units.map((unit) => {
+    const input = (bytes: number) => `rm -r x\n${unit.repeat(Math.floor(bytes / unit.length))}`;
+    const [single, double] = [input(MEBIBYTE), input(2 * MEBIBYTE)];
+    return {
+      unit,
+      singleMs: fastestMs(() => rulingOf(single)),
+      doubleMs: fastestMs(() => rulingOf(double)),
+    };
+  });
+
+  assert.deepEqual(
+    timings.filter(
+      ({ singleMs, doubleMs }) =>
+        singleMs >= TIME_LIMIT_MS ||
+        doubleMs / Math.max(singleMs, TIMER_FLOOR_MS) >= DOUBLING_RATIO_LIMIT,
+    ),
+    [],
+  );
+});

@@ -1,0 +1,320 @@
+import { isAssignment, NESTING_CAP, type SimpleCommand, simpleCommands } from "./shell_words.ts";
+
+export const DEFERRED_FORMS = [
+  "rm-recursive",
+  "find-delete",
+  "git-clean-force",
+  "git-branch-delete-force",
+  "git-worktree-remove-force",
+] as const;
+
+export type DeferredForm = (typeof DEFERRED_FORMS)[number];
+
+export type Ruling =
+  | { readonly kind: "none" }
+  | { readonly kind: "defer"; readonly form: DeferredForm }
+  | { readonly kind: "push" }
+  | { readonly kind: "split"; readonly beside: "push" | "other" };
+
+type Effect = DeferredForm | "push" | "other";
+
+interface Wrapper {
+  readonly valueOptions: ReadonlySet<string>;
+  readonly operands: number;
+}
+
+interface WrapperUse {
+  readonly wrapper: Wrapper;
+  readonly optionsAt: number;
+}
+
+interface ExecutedCommand {
+  readonly primary: string;
+  readonly command: readonly string[];
+}
+
+const PLUGIN_NAMESPACE = "agentic-team:";
+const REASON_PREFIX = `${PLUGIN_NAMESPACE} nothing in this call ran. `;
+const DEFER_RECORDED_REASON =
+  "Deferred to the handover gate. Continue. Do not reach the same result another way. Task impossible without it → Q to user";
+const DEFER_UNRECORDED_REASON = "Not recorded: raise Q to user";
+const PUSH_REASON = "git push is never deferred: raise Q to user";
+const SPLIT_PUSH_REASON = "Not recorded: call holds git push and a deferred command, split it";
+const SPLIT_OTHER_REASON =
+  "Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it";
+
+const SUSPECT_TEXTS: readonly string[] = ["rm", "find", "git"];
+const REPLAYABLE: ReadonlySet<string> = new Set([
+  "cd",
+  "pwd",
+  "true",
+  ":",
+  "echo",
+  "printf",
+  "test",
+  "[",
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "grep",
+]);
+const NO_VALUE_OPTIONS: ReadonlySet<string> = new Set();
+const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
+  [
+    "sudo",
+    {
+      valueOptions: new Set([
+        "-C",
+        "-D",
+        "-g",
+        "-h",
+        "-p",
+        "-R",
+        "-r",
+        "-T",
+        "-t",
+        "-U",
+        "-u",
+        "--chdir",
+        "--chroot",
+        "--command-timeout",
+        "--group",
+        "--host",
+        "--other-user",
+        "--prompt",
+        "--role",
+        "--type",
+        "--user",
+      ]),
+      operands: 0,
+    },
+  ],
+  ["env", { valueOptions: new Set(["-C", "-P", "-u", "--chdir", "--unset"]), operands: 0 }],
+  ["timeout", { valueOptions: new Set(["-k", "-s", "--kill-after", "--signal"]), operands: 1 }],
+  ["nohup", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
+  ["rtk", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
+  ["rtk proxy", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
+  [
+    "xargs",
+    {
+      valueOptions: new Set([
+        "-a",
+        "-d",
+        "-E",
+        "-I",
+        "-J",
+        "-L",
+        "-n",
+        "-P",
+        "-R",
+        "-S",
+        "-s",
+        "--arg-file",
+        "--delimiter",
+        "--max-args",
+        "--max-chars",
+        "--max-lines",
+        "--max-procs",
+      ]),
+      operands: 0,
+    },
+  ],
+]);
+const INLINE_SHELLS: ReadonlySet<string> = new Set(["bash", "sh"]);
+const SHELL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-o", "-O", "--rcfile", "--init-file"]);
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+const OPTIONS_END = "--";
+const FIND_DELETE = "-delete";
+const FIND_EXEC = "-exec";
+const FIND_COMMAND_PRIMARIES: ReadonlySet<string> = new Set([
+  FIND_EXEC,
+  "-execdir",
+  "-ok",
+  "-okdir",
+]);
+const FIND_COMMAND_ENDS: ReadonlySet<string> = new Set([";", "+"]);
+const FIND_FILE_OUTPUT_PREFIX = "-fprint";
+const FIND_FILE_LISTING = "-fls";
+
+export function rulingOf(command: string): Ruling {
+  if (!SUSPECT_TEXTS.some((text) => command.includes(text))) return { kind: "none" };
+  const effects = scriptEffects(command, 0);
+  const form = effects.find(isDeferredForm);
+  if (effects.includes("push")) {
+    return form === undefined ? { kind: "push" } : { kind: "split", beside: "push" };
+  }
+  if (form === undefined) return { kind: "none" };
+  return effects.includes("other") ? { kind: "split", beside: "other" } : { kind: "defer", form };
+}
+
+export function reasonFor(
+  ruling: Exclude<Ruling, { readonly kind: "none" }>,
+  recorded: boolean,
+): string {
+  return `${REASON_PREFIX}${reasonText(ruling, recorded)}`;
+}
+
+export function flowAgentRole(
+  agentId: unknown,
+  agentType: unknown,
+  roles: ReadonlySet<string>,
+): string | null {
+  if (typeof agentId !== "string" || agentId === "") return null;
+  if (typeof agentType !== "string" || !agentType.startsWith(PLUGIN_NAMESPACE)) return null;
+  const role = agentType.slice(PLUGIN_NAMESPACE.length);
+  return roles.has(role) ? role : null;
+}
+
+function reasonText(ruling: Exclude<Ruling, { readonly kind: "none" }>, recorded: boolean): string {
+  if (ruling.kind === "push") return PUSH_REASON;
+  if (ruling.kind === "defer") return recorded ? DEFER_RECORDED_REASON : DEFER_UNRECORDED_REASON;
+  return ruling.beside === "push" ? SPLIT_PUSH_REASON : SPLIT_OTHER_REASON;
+}
+
+function isDeferredForm(effect: Effect): effect is DeferredForm {
+  return (DEFERRED_FORMS as readonly string[]).includes(effect);
+}
+
+function scriptEffects(script: string, depth: number): readonly Effect[] {
+  return simpleCommands(script).flatMap((command) => commandEffects(command, depth));
+}
+
+function commandEffects(command: SimpleCommand, depth: number): readonly Effect[] {
+  const effects = programEffects(unwrapped(command.words), depth);
+  return command.writes ? [...effects, "other"] : effects;
+}
+
+function programEffects(words: readonly string[], depth: number): readonly Effect[] {
+  const program = programOf(words);
+  if (program === "rm") return [removesRecursively(words) ? "rm-recursive" : "other"];
+  if (program === "find") return findEffects(words);
+  if (program === "git") return [gitEffect(words)];
+  if (INLINE_SHELLS.has(program)) return inlineShellEffects(words, depth);
+  return REPLAYABLE.has(program) ? [] : ["other"];
+}
+
+function programOf(words: readonly string[]): string {
+  return programNamed(words[0] ?? "");
+}
+
+function programNamed(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+function unwrapped(words: readonly string[]): readonly string[] {
+  let start = 0;
+  for (let use = wrapperUseAt(words, start); use !== null; use = wrapperUseAt(words, start)) {
+    start = afterOptions(words, use.optionsAt, use.wrapper.valueOptions) + use.wrapper.operands;
+    while (isAssignment(words[start] ?? "")) start += 1;
+  }
+  return words.slice(start);
+}
+
+function wrapperUseAt(words: readonly string[], start: number): WrapperUse | null {
+  const program = programNamed(words[start] ?? "");
+  const withSubcommand = WRAPPERS.get(`${program} ${words[start + 1] ?? ""}`);
+  if (withSubcommand !== undefined) return { wrapper: withSubcommand, optionsAt: start + 2 };
+  const plain = WRAPPERS.get(program);
+  return plain === undefined ? null : { wrapper: plain, optionsAt: start + 1 };
+}
+
+function afterOptions(
+  words: readonly string[],
+  start: number,
+  valueOptions: ReadonlySet<string>,
+): number {
+  let index = start;
+  while (index < words.length) {
+    const option = words[index] ?? "";
+    if (!option.startsWith("-")) break;
+    index += 1;
+    if (option === OPTIONS_END) break;
+    if (valueOptions.has(option)) index += 1;
+  }
+  return index;
+}
+
+function optionsOf(args: readonly string[]): readonly string[] {
+  const end = args.indexOf(OPTIONS_END);
+  return (end === -1 ? args : args.slice(0, end)).filter((word) => word.startsWith("-"));
+}
+
+function clusterHolds(option: string, letter: string): boolean {
+  return option.startsWith("-") && !option.startsWith("--") && option.includes(letter);
+}
+
+function holdsLetter(options: readonly string[], letter: string): boolean {
+  return options.some((option) => clusterHolds(option, letter));
+}
+
+function holdsOption(options: readonly string[], long: string, letter: string): boolean {
+  return options.includes(long) || holdsLetter(options, letter);
+}
+
+function removesRecursively(words: readonly string[]): boolean {
+  const options = optionsOf(words.slice(1));
+  return holdsOption(options, "--recursive", "r") || holdsLetter(options, "R");
+}
+
+function gitEffect(words: readonly string[]): Effect {
+  const subcommandAt = afterOptions(words, 1, GIT_VALUE_OPTIONS);
+  const args = words.slice(subcommandAt + 1);
+  const options = optionsOf(args);
+  const forces = holdsOption(options, "--force", "f");
+  switch (words[subcommandAt]) {
+    case "push":
+      return "push";
+    case "clean":
+      return forces && !holdsOption(options, "--dry-run", "n") ? "git-clean-force" : "other";
+    case "branch":
+      return holdsLetter(options, "D") || (forces && holdsOption(options, "--delete", "d"))
+        ? "git-branch-delete-force"
+        : "other";
+    case "worktree":
+      return forces && args.find((word) => !word.startsWith("-")) === "remove"
+        ? "git-worktree-remove-force"
+        : "other";
+    default:
+      return "other";
+  }
+}
+
+function findEffects(words: readonly string[]): readonly Effect[] {
+  const commands = executedCommands(words);
+  const writesFile = words.some(
+    (word) => word.startsWith(FIND_FILE_OUTPUT_PREFIX) || word === FIND_FILE_LISTING,
+  );
+  const deletes =
+    words.includes(FIND_DELETE) ||
+    commands.some(({ primary, command }) => primary === FIND_EXEC && runsRm(command));
+  if (!deletes) return commands.length === 0 && !writesFile ? [] : ["other"];
+  const onlyDeletes = !writesFile && commands.every(({ command }) => runsRm(command));
+  return onlyDeletes ? ["find-delete"] : ["find-delete", "other"];
+}
+
+function runsRm(words: readonly string[]): boolean {
+  return programOf(unwrapped(words)) === "rm";
+}
+
+function executedCommands(words: readonly string[]): readonly ExecutedCommand[] {
+  const commands: ExecutedCommand[] = [];
+  let index = 1;
+  while (index < words.length) {
+    const primary = words[index] ?? "";
+    index += 1;
+    if (!FIND_COMMAND_PRIMARIES.has(primary)) continue;
+    const start = index;
+    while (index < words.length && !FIND_COMMAND_ENDS.has(words[index] ?? "")) index += 1;
+    commands.push({ primary, command: words.slice(start, index) });
+  }
+  return commands;
+}
+
+function inlineShellEffects(words: readonly string[], depth: number): readonly Effect[] {
+  const scriptAt = afterOptions(words, 1, SHELL_VALUE_OPTIONS);
+  const script = words[scriptAt];
+  const runsScriptText = words.slice(1, scriptAt).some((option) => clusterHolds(option, "c"));
+  if (!runsScriptText || script === undefined || depth >= NESTING_CAP) return ["other"];
+  return scriptEffects(script, depth + 1);
+}
