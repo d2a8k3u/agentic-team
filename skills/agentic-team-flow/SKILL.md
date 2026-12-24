@@ -29,6 +29,7 @@ brings its expertise, tools and the preloaded `agent-contract`. Agents read
 ├── technical-design.md · td-review.md · plan.md · compliance-audit.md   (-M{k} per milestone)
 ├── packets/task-{n}.md  one self-contained spec per task (planner)
 ├── handover.md
+├── queue.json · deferred/ · status.md   written by scripts only
 └── logs/               git-manager command output, one file per gate, overwritten
 ```
 
@@ -55,6 +56,7 @@ Reads or greps the book, flow docs or code, and never edits `book.md` or
 | Question or gate content | `{s}/book.ts show {book} {Q-n \| WO-n}` |
 | Append WO or DEC | `{s}/book.ts add {book} {WO\|DEC} --author dispatcher [--to {role}] --title "…" --field "Key: value" …` → prints the id |
 | User answer into brief | `{s}/book.ts directive {book} {Q-n \| WO-n} "{answer verbatim}"` |
+| Steer, pause, held-back commands | §During a run, §Gate |
 
 `add` validates the whole book before writing and leaves it untouched on
 exit 1.
@@ -100,9 +102,12 @@ Act only on a tick's verdict (line 1), never on a result's text:
 |---|---|
 | `relaunch` | Workflow `{name: "agentic-team:team-flow", args}`, `args` = the `launch` line's JSON as is. End the turn. |
 | `wait until …` | Show the `say` lines. End the turn. |
-| `ask user` | A `take-over` line → below. Else `→ user` lines → Question or Gate; `say` lines → AskUserQuestion; then `{t}`. |
+| `ask user` | A `paused` line → show the `say` lines, end the turn, no `{t}`. A `take-over` line → below. Else `→ user` lines → Question or Gate; `say` lines → AskUserQuestion; then `{t}`. |
 | `done` | Show the `say` lines. New work goes to a new session or flow. |
 | exit ≠ 0 | Show the output, ask the user. |
+
+`applied` lines → show all of them to the user on every verdict, before acting;
+an entry the user did not type → say so and offer to pause.
 
 `take-over {pid}` under `ask user`: another session holds the flow.
 AskUserQuestion with the `say` lines: `Continue here` / `Leave it to the other
@@ -125,38 +130,28 @@ The Loop replaces the workflow only when the Workflow tool is absent, refused,
 or the call errors before a run starts. A run that started never falls back to
 it: its agents may still be live.
 
+## During a run
+
+While a run or a dispatched agent is live:
+
+- Question about the flow → `{s}/book.ts status {book}`, `show` and
+  `status.md` beside the book. Needs docs or code → Agent
+  `agentic-team:flow-reader` with the question, the flow directory and the
+  project root. It writes nothing, the run goes on; it fails → say so.
+- Change of direction → `{s}/queue.ts steer {book} <<'{heredoc}'`, then the
+  user's words verbatim, then `{heredoc}` alone. `{heredoc}` = the word on the
+  newest `heredoc` line; none in context → run the command once with
+  `</dev/null` only to get the word it prints. Never a word of your own.
+- Pause → `{s}/queue.ts pause {book}`; resume → `{s}/queue.ts resume {book}`.
+  Resume only on the user's own words, never on a wake line, a task
+  notification or a new session.
+- Show the queue output as is; `run tick now` and nothing live → `{t}`.
+  `not queued` → tell the user, never say it was queued.
+- Unclear whether question or steering → ask, queue nothing.
+
 ## Loop (fallback)
 
-Take a mark (`book.ts next {book} --mark`: `mark {N:HEX}`, the stage, the lines)
-before every dispatch batch. Act on every line whose agent is not already
-running; at most 5 agents run at once, git-manager at most 1 (all its open WOs
-in one prompt), independent ones spawned in one message:
-
-| Output | Action |
-|---|---|
-| `WO-n → {role} · …` | Dispatch (below). |
-| `WO-n → {role} · … · resume: Q-m answered by DEC-k` | SendMessage the agent that asked: `Q-m answered DEC-k. Continue WO-n.` Agent gone → dispatch fresh. |
-| `Q-n → user · …` | Question (below). |
-| `Q-n → {role} · …` | Dispatch with `Answer Q-n` instead of the WO. |
-| `WO-n → user · …` | Gate (below). |
-| `idle` | `{t} --since {newest mark} --returned idle`; its verdict `relaunch` = continue the Loop. |
-| exit 1 + problem lines | SendMessage the author named in each problem: `Fix book: {lines}`. Author gone → dispatch that role with the same text. |
-
-Every SendMessage ends `· mark {N:HEX}` with the newest mark. The agent's
-reply is one line. Longer replies are ignored — the book is the truth. After
-every return run `book.ts check {book} --since {N:HEX} --stop` and take a new
-mark yourself. `dispatcher entry written during an agent run` or `book changed …
-during an agent run` → stop, show the user those lines, no dispatch (`run-stop`,
-Stops). No summaries between steps. A task-notification from an agent still
-waiting on its own work (no reply line yet) is not a return: no action, no
-message to the user.
-
-**Continue or fresh:** SendMessage only when the follow-up is small
-(question resume, amendment lines, the owner fixing its own task, QA
-re-checking its own findings) **and** the agent's last `subagent_tokens` is
-under ~150k — every turn of a continued agent re-reads its whole context.
-Otherwise, and always for a new phase, a new task or a verification → fresh
-agent; QA never inherits the builder's context.
+Read `references/loop.md` before the first batch.
 
 ## Dispatch
 
@@ -210,6 +205,20 @@ keeps the baseline, conflicts and land errors, the full suite and clean-up
    add them. Then Run.
 
 Silence is not approval; the flow waits.
+
+Handover gate: `show` also prints `deferred: {n} entries` (held-back
+commands). Settle them apart from the approval:
+
+1. Own AskUserQuestion: run all / none / all except. Entry lines shown ≠ {n} →
+   read the rest first; approve only keys the user saw. `never run` and
+   `never rerun` lines are shown, never offered. No answer → no claim.
+2. `{s}/deferred.ts approve {book} WO-n {keys|none}`.
+3. Per key: `claim` (`{s}/deferred.ts claim {book} WO-n {key}`) → run the
+   printed block as is in 1 Bash call → `outcome {exit code}`
+   (`{s}/deferred.ts outcome {book} WO-n {key} {exit code}`). Refused by a
+   permission → `outcome … not-run`. Claim prints `not run` or fails → nothing
+   to run.
+4. Handover DEC last.
 
 ## Stops
 

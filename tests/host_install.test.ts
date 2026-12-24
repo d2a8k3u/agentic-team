@@ -433,6 +433,7 @@ test("skill files land in flow dir and bundled without caches", () => {
     .map((path) => relative(flowDir, path));
   for (const expected of [
     "SKILL.md",
+    "references/loop.md",
     "scripts/paths.ts",
     "bundled/tone-of-voice/references/docs.md",
   ]) {

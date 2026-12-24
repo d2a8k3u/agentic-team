@@ -13,6 +13,9 @@ import { runNode, tempDir } from "./support.ts";
 const REPO_ROOT = dirname(import.meta.dirname);
 const FLOW_SKILL = join(REPO_ROOT, "skills", "agentic-team-flow");
 const SKILL_MD = join(FLOW_SKILL, "SKILL.md");
+const LOOP_MD = join(FLOW_SKILL, "references", "loop.md");
+const PROTOCOL_MD = join(FLOW_SKILL, "references", "protocol.md");
+const ROLES_MD = join(FLOW_SKILL, "references", "roles.md");
 const BOOK_SCRIPT = join(FLOW_SKILL, "scripts", "book.ts");
 const DRIVER = join(REPO_ROOT, "workflows", "team-flow.js");
 const AGENTS = join(REPO_ROOT, "agents");
@@ -203,12 +206,30 @@ function tableRow(text: string, firstCell: string): string {
   return rows[0]!;
 }
 
+function sectionOf(path: string, heading: string): string {
+  return textBefore(textAfter(read(path), `\n## ${heading}\n`), "\n## ");
+}
+
 function skillSection(heading: string): string {
-  return textBefore(textAfter(read(SKILL_MD), `\n## ${heading}\n`), "\n## ");
+  return sectionOf(SKILL_MD, heading);
 }
 
 function unwrapped(text: string): string {
   return text.replace(/\s+/g, " ");
+}
+
+function bulletsOf(section: string): string[] {
+  return section.split("\n- ").slice(1).map(unwrapped);
+}
+
+function bulletNaming(section: string, part: string): string {
+  const named = bulletsOf(section).filter((bullet) => bullet.includes(part));
+  assert.equal(named.length, 1, `bullets naming ${part}`);
+  return named[0]!;
+}
+
+function missingFrom(text: string, parts: readonly string[]): string[] {
+  return parts.filter((part) => !text.includes(part));
 }
 
 function bookNext(bookText: string, queue: readonly QueueEntry[] = []): string[] {
@@ -284,7 +305,12 @@ test("role map is stated once with the plugin name", () => {
   );
 
   assert.deepEqual(hits, {
-    "skills/agentic-team-flow/SKILL.md": [`${pluginName}:team-flow`, `${pluginName}:{role`],
+    "skills/agentic-team-flow/SKILL.md": [
+      `${pluginName}:flow-reader`,
+      `${pluginName}:team-flow`,
+      `${pluginName}:{role`,
+    ],
+    "skills/agentic-team-flow/references/protocol.md": [`${pluginName}:`],
     "skills/agentic-team-flow/scripts/guard_core.ts": [`${pluginName}:`],
     "workflows/team-flow.js": [`${pluginName}:`],
   });
@@ -405,7 +431,7 @@ test("skill md branches on tick verdict only", () => {
   for (const verdict of ["`relaunch`", "`wait until", "`ask user`", "`done`"]) {
     tableRow(run, verdict);
   }
-  assert.ok(!skillSection("Loop (fallback)").includes("| `idle` | Flow done"));
+  assert.ok(!read(LOOP_MD).includes("| `idle` | Flow done"));
   assert.ok(!unwrapped(text).includes("After `idle` the flow is over"));
 });
 
@@ -443,22 +469,113 @@ test("skill md hands a held flow to the user", () => {
 
 test("skill md passes the launch mark to tick", () => {
   const run = unwrapped(skillSection("Run"));
-  const loop = unwrapped(skillSection("Loop (fallback)"));
+  const loop = unwrapped(read(LOOP_MD));
 
   assert.ok(run.includes("--since {N:HEX} --returned"));
   assert.ok(run.includes("`mark` in line 1 of `next` in the launch JSON"));
   assert.ok(run.includes("without `--since`"));
-  assert.ok(tableRow(skillSection("Loop (fallback)"), "`idle`").includes("--since {newest mark}"));
+  assert.ok(tableRow(read(LOOP_MD), "`idle`").includes("--since {newest mark}"));
   assert.deepEqual(`${run} ${loop}`.match(UNMARKED_RETURN), null);
 });
 
 test("skill md keeps loop verification", () => {
-  const loop = unwrapped(skillSection("Loop (fallback)"));
+  const loop = unwrapped(read(LOOP_MD));
 
   assert.ok(tableRow(read(SKILL_MD), "Verify a run").includes("--since {N:HEX} --stop`"));
   assert.ok(loop.includes("`book.ts check {book} --since {N:HEX} --stop`"));
   assert.ok(loop.includes("`dispatcher entry written during an agent run`"));
   assert.ok(loop.includes("`run-stop`"));
+});
+
+test("loop text lives in one file", () => {
+  const loop = read(LOOP_MD);
+  const pointer = skillSection("Loop (fallback)");
+
+  assert.ok(loop.startsWith("# Loop (fallback)\n"));
+  assert.ok(tableRow(loop, "`hold · …`").includes("`{t} --since {newest mark} --returned queue`"));
+  assert.ok(tableRow(loop, "`hold · …`").includes("No dispatch"));
+  assert.ok(pointer.includes("`references/loop.md`"));
+  assert.deepEqual(pointer.match(/^\|/gm), null);
+  assert.ok(!read(SKILL_MD).includes("**Continue or fresh:**"));
+});
+
+test("skill md answers questions without writing", () => {
+  const during = skillSection("During a run");
+  const question = bulletNaming(during, "agentic-team:flow-reader");
+
+  assert.ok(unwrapped(during).includes("While a run or a dispatched agent is live"));
+  assert.deepEqual(missingFrom(question, ["`{s}/book.ts status {book}`", "show", "status.md"]), []);
+  assert.deepEqual(question.match(/\badd\b|\bdirective\b|queue\.ts/g), null);
+});
+
+test("skill md steers through a printed heredoc", () => {
+  const during = skillSection("During a run");
+  const required = ["`{s}/queue.ts steer {book} <<'{heredoc}'`", "</dev/null"];
+
+  assert.deepEqual(missingFrom(unwrapped(during), required), []);
+  assert.deepEqual(read(SKILL_MD).match(/<<'(?!\{heredoc\}')/g), null);
+});
+
+test("skill md resumes only on the user's words", () => {
+  const resume = bulletNaming(skillSection("During a run"), "queue.ts resume");
+
+  assert.deepEqual(
+    missingFrom(resume, ["user's own words", "wake line", "task notification", "new session"]),
+    [],
+  );
+});
+
+test("skill md shows applied entries and stops on paused", () => {
+  const run = unwrapped(skillSection("Run"));
+  const required = ["`applied`", "offer to pause", "`paused`", "no `{t}`"];
+
+  assert.deepEqual(missingFrom(run, required), []);
+});
+
+test("skill md settles deferred commands apart from the handover", () => {
+  const gate = unwrapped(skillSection("Gate (`WO-n → user`)"));
+  const ordered = [
+    "`deferred: {n} entries`",
+    "`{s}/deferred.ts approve {book} WO-n {keys|none}`",
+    "`claim`",
+    "`outcome {exit code}`",
+    "Handover DEC last",
+  ];
+  const positions = ordered.map((part) => gate.indexOf(part));
+
+  assert.deepEqual(missingFrom(gate, [...ordered, "`outcome … not-run`", "`not run`"]), []);
+  assert.deepEqual(
+    positions,
+    positions.toSorted((left, right) => left - right),
+  );
+  assert.ok(gate.includes("≠ {n}"));
+});
+
+test("protocol keeps queue and deferred for the dispatcher", () => {
+  const rules = sectionOf(PROTOCOL_MD, "Rules");
+  const owner = bulletNaming(rules, "queue.json");
+  const denial = bulletNaming(rules, "agentic-team: nothing in this call ran");
+
+  assert.deepEqual(
+    missingFrom(owner, ["`queue.ts`", "`deferred.ts`", "`deferred/`", "dispatcher only"]),
+    [],
+  );
+  assert.deepEqual(
+    missingFrom(denial, ["`Deferred`", "`Not recorded`", "not the permission denial"]),
+    [],
+  );
+  assert.deepEqual(missingFrom(sectionOf(PROTOCOL_MD, "Start"), ["--start", "`hold · …`"]), []);
+  assert.deepEqual(
+    missingFrom(sectionOf(PROTOCOL_MD, "Formats"), ["`withdrawn · steering WO-n`", "`By: cto`"]),
+    [],
+  );
+});
+
+test("cto charter covers the steering work order", () => {
+  const charter = unwrapped(sectionOf(ROLES_MD, "cto"));
+  const required = ["Steering WO", "`queue-n`", "§User directives", "withdrawn, never approved"];
+
+  assert.deepEqual(missingFrom(charter, required), []);
 });
 
 test("no runtime script writes a settings file", () => {

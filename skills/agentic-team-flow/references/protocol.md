@@ -4,7 +4,7 @@ Every agent. Read once, fully, before work.
 
 ## Start
 
-0. First `node {skill}/scripts/book.ts check {book} --since {mark}` (`{mark}` from prompt; none → no `--since`). Not `ok` → change nothing, stop. Prompt says `Fix book` → skip the `--since` check; run plain `check {book}` after the fix.
+0. First `node {skill}/scripts/book.ts check {book} --since {mark} --start` (`{mark}` from prompt; none → no `--since`). Line `hold · …` → change nothing, return it. Else not `ok` → change nothing, stop. Prompt says `Fix book` → `check {book} --start` first (only `hold · …` stops you), plain `check {book}` after the fix.
 1. Prompt gives: role, work item (`WO-n` or `Answer Q-n`), book path, project root, branch. `{skill}` = protocol.md path in your prompt minus `/references/protocol.md`; `{plugin}` = `{skill}` minus `/skills/agentic-team-flow`.
 2. Charter: only your section of `roles.md` (`grep -n '^## ' roles.md` → Read offset/limit).
 3. Book: `grep -n -A5 '^## {id} ' {book}` for your item and each id it cites. Never whole book, never all headers.
@@ -26,6 +26,9 @@ Every agent. Read once, fully, before work.
 - Destructive, irreversible, outward-facing (push, deploy, prod data, live runs) → Q user first. Never assumed approved.
 - Live run needing approval → one Q user covering your run AND its QA re-run; log excerpt in `{flow dir}/evidence/` until QA done (no personal data), then remove.
 - Never mutate security guard code (auth, Host/CORS checks, redaction, permission checks), not even to see a test fail: evidence = negative tests on the guard + static argument. RED anyway → new tests vs pre-change source in scratch copy (`git archive {base sha}`). Denied → no retry, static argument suffices.
+- `queue.ts`, `deferred.ts`, `queue.json`, `deferred/` = dispatcher only: an agent never runs or edits them.
+- A delete goes alone in its Bash call, literal paths, no variables.
+- Denial starting `agentic-team: nothing in this call ran` = flow guard, not the permission denial of the next rule. `Deferred` → go on, no Q, no other way to the same result. Reason says split or send alone → do that. Else `git push` or `Not recorded` → Q user.
 - Permission / auto-mode denial → Q user for that case. Never propose, add or work around permission rules; never retry same outcome another way.
 
 ## Style
@@ -87,6 +90,8 @@ Header: `## {KIND}-{n} · {YYYY-MM-DD HH:MM} · {author}[ → {assignee}] · {ti
 | Q | Blocks (WO id), Ask, Options, Recommend | — |
 | DEC | Decision, Why, By (`user` / role), Answers (Q id / `none`; WO id only in dispatcher DEC = closes it) | — |
 | DONE | Closes (WO id), Result, Evidence, Next (WO ids / `none`) | Out of scope (path:line + finding, `;`-separated, ≤3) · extra Evidence line |
+
+Superseded by steering → DEC `withdrawn · steering WO-n` as `Decision:`, `By: cto`, `Answers:` = open WOs + their Qs; only while that Steering WO is open.
 
 Evidence = path:line · `cmd` → numbers · sha · RED reason · mutation (line broken → test red). "Looks good", "tests pass" → rejected by next agent.
 

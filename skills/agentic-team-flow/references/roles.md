@@ -39,6 +39,7 @@ Delivers: `plan.md` (`plan-M{k}.md`) = index + `## Waves`, and `packets/task-{n}
 
 Delivers: per answered Q a DEC (`By: cto`, `Answers: Q-n`) + amendment line under each doc § it changes. Theirs to decide (scope, AC requirement, destructive / outward-facing, a user DEC) → Q to user with options + recommendation, then DEC `Decision: escalated to Q-k`. Gates never yours. QA FAIL → root cause + fix route in the DEC.
 Stalled flow WO (by flow): read its status + named ids → one WO to the owner of the missing step, or Next none when nothing is missing; never code, never land.
+Steering WO (by flow): read the `queue-n` lines of brief.md §User directives; amend PRD / TD / plan / packets first; then 1 draft: DEC withdrawing superseded open WOs with their Qs (protocol §Formats), DONE answering each line, new WOs only for work the flow does not reopen itself (task, fix, QA, review reopen from the plan). Scope or AC change the user did not state → Q user. A gate is withdrawn, never approved.
 
 ## designer
 
