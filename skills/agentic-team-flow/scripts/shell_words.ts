@@ -10,6 +10,7 @@ type Closer = ")" | "`" | null;
 interface Heredoc {
   readonly delimiter: string;
   readonly stripsTabs: boolean;
+  readonly expandsBody: boolean;
 }
 
 const NO_ARITHMETIC = 0;
@@ -40,25 +41,27 @@ const DROPPED_KEYWORDS: ReadonlySet<string> = new Set([
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/u;
 const DESCRIPTOR = /^[0-9]+$/u;
 const LEADING_TABS = /^\t+/u;
+const QUOTED_DELIMITER = /^[\w.-]*['"\\][\w.'"\\-]*$/u;
 
 export function isAssignment(word: string): boolean {
   return ASSIGNMENT.test(word);
 }
 
 export function simpleCommands(source: string): readonly SimpleCommand[] {
-  const scanner = new ShellScanner(source);
-  scanner.scanList(0, null);
-  return scanner.commands;
+  const commands: SimpleCommand[] = [];
+  new ShellScanner(source, commands).scanList(0, null);
+  return commands;
 }
 
 class ShellScanner {
-  readonly commands: SimpleCommand[] = [];
   private readonly source: string;
+  private readonly commands: SimpleCommand[];
   private position = 0;
   private pendingHeredocs: Heredoc[] = [];
 
-  constructor(source: string) {
+  constructor(source: string, commands: SimpleCommand[]) {
     this.source = source;
+    this.commands = commands;
   }
 
   scanList(depth: number, closer: Closer): void {
@@ -81,7 +84,7 @@ class ShellScanner {
       } else if (char === "\n") {
         endCommand();
         this.advance(1);
-        this.skipHeredocBodies();
+        this.scanHeredocBodies(depth);
       } else if (char === "#") {
         this.skipComment();
       } else if (char === closer && (closer === "`" || openSubshells === 0)) {
@@ -112,6 +115,14 @@ class ShellScanner {
       }
     }
     endCommand();
+  }
+
+  scanExpansions(depth: number): void {
+    while (!this.atEnd()) {
+      if (this.peek() === "\\") this.advance(2);
+      else if (this.atSubstitution()) this.substitution(depth);
+      else this.advance(1);
+    }
   }
 
   private emit(words: readonly string[], writes: boolean): void {
@@ -151,13 +162,21 @@ class ShellScanner {
     this.advance(2);
     const stripsTabs = this.peek() === "-";
     if (stripsTabs) this.advance(1);
+    this.skipBlanks();
+    const wordStart = this.position;
     const delimiter = this.readTarget(depth, closer);
-    if (delimiter !== null) this.pendingHeredocs.push({ delimiter, stripsTabs });
+    if (delimiter === null) return;
+    const expandsBody = !QUOTED_DELIMITER.test(this.source.slice(wordStart, this.position));
+    this.pendingHeredocs.push({ delimiter, stripsTabs, expandsBody });
   }
 
   private readTarget(depth: number, closer: Closer): string | null {
-    while (!this.atEnd() && BLANKS.includes(this.peek())) this.advance(1);
+    this.skipBlanks();
     return this.atWordEnd(closer) ? null : this.readWord(depth, closer);
+  }
+
+  private skipBlanks(): void {
+    while (!this.atEnd() && BLANKS.includes(this.peek())) this.advance(1);
   }
 
   private readWord(depth: number, closer: Closer): string {
@@ -287,21 +306,27 @@ class ShellScanner {
     this.position = lineEnd === -1 ? this.source.length : lineEnd;
   }
 
-  private skipHeredocBodies(): void {
+  private scanHeredocBodies(depth: number): void {
     const heredocs = this.pendingHeredocs;
     this.pendingHeredocs = [];
-    for (const heredoc of heredocs) this.skipHeredocBody(heredoc);
+    for (const heredoc of heredocs) {
+      const body = this.heredocBody(heredoc);
+      if (heredoc.expandsBody) new ShellScanner(body, this.commands).scanExpansions(depth);
+    }
   }
 
-  private skipHeredocBody(heredoc: Heredoc): void {
+  private heredocBody(heredoc: Heredoc): string {
+    const bodyStart = this.position;
     while (!this.atEnd()) {
-      const lineEnd = this.source.indexOf("\n", this.position);
+      const lineStart = this.position;
+      const lineEnd = this.source.indexOf("\n", lineStart);
       const end = lineEnd === -1 ? this.source.length : lineEnd;
-      const line = this.source.slice(this.position, end);
+      const line = this.source.slice(lineStart, end);
       this.position = Math.min(end + 1, this.source.length);
       if ((heredoc.stripsTabs ? line.replace(LEADING_TABS, "") : line) === heredoc.delimiter)
-        return;
+        return this.source.slice(bodyStart, lineStart);
     }
+    return this.source.slice(bodyStart);
   }
 
   private atSubstitution(): boolean {

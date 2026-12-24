@@ -56,13 +56,20 @@ const WRAPPINGS: readonly ((command: string) => string)[] = [
   (command) => `bash +e -c "${command}"`,
   (command) => `sudo ${command}`,
   (command) => `sudo -u u ${command}`,
+  (command) => `sudo -nu u ${command}`,
   (command) => `env A=1 ${command}`,
+  (command) => `env -iu A ${command}`,
   (command) => `timeout 5 ${command}`,
   (command) => `timeout -k 1 5 ${command}`,
+  (command) => `timeout -vk 1 5 ${command}`,
   (command) => `nohup ${command}`,
   (command) => `rtk ${command}`,
   (command) => `rtk proxy ${command}`,
   (command) => `xargs ${command}`,
+  (command) => `xargs -rn 1 ${command}`,
+  (command) => `xargs -0I {} ${command}`,
+  (command) => `xargs -Is ${command}`,
+  (command) => `xargs -iI ${command}`,
   (command) => `/usr/bin/${command}`,
 ];
 
@@ -159,10 +166,16 @@ test("push is never deferred", () => {
     ["git push", PUSH],
     ["git -C p push -f", PUSH],
     ["git -c k=v --no-pager --git-dir=g --work-tree w push", PUSH],
+    ["git --config-env k=E push", PUSH],
+    ["git --namespace n push", PUSH],
+    ["git --attr-source HEAD push", PUSH],
     ["sudo git push", PUSH],
+    ["sudo -nu root git push", PUSH],
     ['bash -c "git push"', PUSH],
     ["find . -exec git push ';'", PUSH],
+    ["cat <<EOF\n$(git push)\nEOF", PUSH],
     ["rm -rf x && git push", SPLIT_PUSH],
+    ["cat <<EOF\n`git push`\nEOF\nrm -rf x", SPLIT_PUSH],
     ['echo "git push"', NONE],
   ]);
 });
@@ -240,7 +253,7 @@ test("inline shells nested in substitutions stay bounded", () => {
 });
 
 test("long input stays linear", () => {
-  const units = ["a ", '"', "$(", ";rm -rf x", "find -exec "];
+  const units = ["a ", '"', "$(", ";rm -rf x", "find -exec ", "cat <<E\n$(\n"];
 
   const timings = units.map((unit) => {
     const input = (bytes: number) => `rm -r x\n${unit.repeat(Math.floor(bytes / unit.length))}`;

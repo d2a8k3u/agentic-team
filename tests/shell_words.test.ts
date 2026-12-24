@@ -8,6 +8,8 @@ import {
 
 type WordsCase = readonly [source: string, words: readonly (readonly string[])[]];
 
+const NESTED_HEREDOCS = 20_000;
+
 function wordsOf(source: string): readonly (readonly string[])[] {
   return simpleCommands(source).map((command) => command.words);
 }
@@ -63,6 +65,9 @@ test("heredoc bodies are not commands", () => {
   assertWords([
     ["cat <<EOF\nrm -rf x\nEOF\nls", [["cat"], ["ls"]]],
     ["cat <<'EOF'\n$(rm -rf x) don't\nEOF\nls", [["cat"], ["ls"]]],
+    ['cat <<"EOF"\n$(rm -rf x)\nEOF\nls', [["cat"], ["ls"]]],
+    ["cat <<\\EOF\n`rm -rf x`\nEOF\nls", [["cat"], ["ls"]]],
+    ["cat <<EOF\n\\$(rm -rf x) \\`git push\\`\nEOF\nls", [["cat"], ["ls"]]],
     ["cat <<-EOF\n\trm -rf x\n\tEOF\nls", [["cat"], ["ls"]]],
     ["cat <<A <<B | grep x\nrm one\nA\nrm two\nB\nls", [["cat"], ["grep", "x"], ["ls"]]],
     ["cat <<< rm; ls", [["cat"], ["ls"]]],
@@ -105,6 +110,16 @@ test("command substitutions are commands", () => {
       ],
     ],
     ["echo '$(ls a) `pwd`'", [["echo", "$(ls a) `pwd`"]]],
+    [
+      "cat <<EOF\ndon't $(rm -rf x) `git push`\nEOF\nls",
+      [["cat"], ["rm", "-rf", "x"], ["git", "push"], ["ls"]],
+    ],
+    ["cat <<-EOF\n\t$(ls a)\n\tEOF\npwd", [["cat"], ["ls", "a"], ["pwd"]]],
+    [
+      "cat <<$(echo 'E')\n$(ls a)\n$(echo 'E')\npwd",
+      [["echo", "E"], ["cat"], ["ls", "a"], ["pwd"]],
+    ],
+    ["cat <<EOF\n$(ls a\nEOF\npwd", [["cat"], ["ls", "a"], ["pwd"]]],
     ["echo $( (cd x; ls) ); pwd", [["cd", "x"], ["ls"], ["echo", "$( (cd x; ls) )"], ["pwd"]]],
     [`git commit -m "${message}"`, [["cat"], ["git", "commit", "-m", message]]],
   ]);
@@ -161,7 +176,19 @@ test("odd input never throws", () => {
     ["echo a\0b", [["echo", "a\0b"]]],
     ["cat <<EOF\nrm -rf x", [["cat"]]],
   ]);
-  for (const source of ["$(", "`", '"$(', "<<", ">", "<", "&>", "2>", "$(`$(`"]) {
+  const heredocsNestedInSubstitutions = "cat <<A\n$(".repeat(NESTED_HEREDOCS);
+  for (const source of [
+    "$(",
+    "`",
+    '"$(',
+    "<<",
+    ">",
+    "<",
+    "&>",
+    "2>",
+    "$(`$(`",
+    heredocsNestedInSubstitutions,
+  ]) {
     assert.doesNotThrow(() => simpleCommands(source), source);
   }
 });

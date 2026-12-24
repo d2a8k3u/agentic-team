@@ -18,8 +18,12 @@ export type Ruling =
 
 type Effect = DeferredForm | "push" | "other";
 
-interface Wrapper {
+interface OptionTable {
   readonly valueOptions: ReadonlySet<string>;
+  readonly attachedValueOptions: ReadonlySet<string>;
+}
+
+interface Wrapper extends OptionTable {
   readonly operands: number;
 }
 
@@ -60,6 +64,11 @@ const REPLAYABLE: ReadonlySet<string> = new Set([
   "grep",
 ]);
 const NO_VALUE_OPTIONS: ReadonlySet<string> = new Set();
+const COMMAND_PREFIX: Wrapper = {
+  valueOptions: NO_VALUE_OPTIONS,
+  attachedValueOptions: NO_VALUE_OPTIONS,
+  operands: 0,
+};
 const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   [
     "sudo",
@@ -87,14 +96,29 @@ const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
         "--type",
         "--user",
       ]),
+      attachedValueOptions: NO_VALUE_OPTIONS,
       operands: 0,
     },
   ],
-  ["env", { valueOptions: new Set(["-C", "-P", "-u", "--chdir", "--unset"]), operands: 0 }],
-  ["timeout", { valueOptions: new Set(["-k", "-s", "--kill-after", "--signal"]), operands: 1 }],
-  ["nohup", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
-  ["rtk", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
-  ["rtk proxy", { valueOptions: NO_VALUE_OPTIONS, operands: 0 }],
+  [
+    "env",
+    {
+      valueOptions: new Set(["-C", "-P", "-u", "--chdir", "--unset"]),
+      attachedValueOptions: NO_VALUE_OPTIONS,
+      operands: 0,
+    },
+  ],
+  [
+    "timeout",
+    {
+      valueOptions: new Set(["-k", "-s", "--kill-after", "--signal"]),
+      attachedValueOptions: NO_VALUE_OPTIONS,
+      operands: 1,
+    },
+  ],
+  ["nohup", COMMAND_PREFIX],
+  ["rtk", COMMAND_PREFIX],
+  ["rtk proxy", COMMAND_PREFIX],
   [
     "xargs",
     {
@@ -117,6 +141,7 @@ const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
         "--max-lines",
         "--max-procs",
       ]),
+      attachedValueOptions: new Set(["-e", "-i", "-l"]),
       operands: 0,
     },
   ],
@@ -125,7 +150,18 @@ const INLINE_SHELLS: ReadonlySet<string> = new Set(["bash", "sh"]);
 const SHELL_OPTION = /^[-+]./u;
 const SHELL_VALUE_CLUSTER = /^[-+][A-Za-z]*[oO]/u;
 const SHELL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--rcfile", "--init-file"]);
-const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(["-C", "-c", "--git-dir", "--work-tree"]);
+const GIT_GLOBAL_OPTIONS: OptionTable = {
+  valueOptions: new Set([
+    "-C",
+    "-c",
+    "--attr-source",
+    "--config-env",
+    "--git-dir",
+    "--namespace",
+    "--work-tree",
+  ]),
+  attachedValueOptions: NO_VALUE_OPTIONS,
+};
 const OPTIONS_END = "--";
 const FIND_DELETE = "-delete";
 const FIND_EXEC = "-exec";
@@ -219,7 +255,7 @@ function programNamed(path: string): string {
 function unwrapped(words: readonly string[]): readonly string[] {
   let start = 0;
   for (let use = wrapperUseAt(words, start); use !== null; use = wrapperUseAt(words, start)) {
-    start = afterOptions(words, use.optionsAt, use.wrapper.valueOptions) + use.wrapper.operands;
+    start = afterOptions(words, use.optionsAt, use.wrapper) + use.wrapper.operands;
     while (isAssignment(words[start] ?? "")) start += 1;
   }
   return words.slice(start);
@@ -233,20 +269,26 @@ function wrapperUseAt(words: readonly string[], start: number): WrapperUse | nul
   return plain === undefined ? null : { wrapper: plain, optionsAt: start + 1 };
 }
 
-function afterOptions(
-  words: readonly string[],
-  start: number,
-  valueOptions: ReadonlySet<string>,
-): number {
+function afterOptions(words: readonly string[], start: number, table: OptionTable): number {
   let index = start;
   while (index < words.length) {
     const option = words[index] ?? "";
     if (!option.startsWith("-")) break;
     index += 1;
     if (option === OPTIONS_END) break;
-    if (valueOptions.has(option)) index += 1;
+    if (takesNextWord(option, table)) index += 1;
   }
   return index;
+}
+
+function takesNextWord(option: string, table: OptionTable): boolean {
+  if (option.startsWith("--")) return table.valueOptions.has(option);
+  for (let at = 1; at < option.length; at += 1) {
+    const short = `-${option.charAt(at)}`;
+    if (table.valueOptions.has(short)) return at === option.length - 1;
+    if (table.attachedValueOptions.has(short)) return false;
+  }
+  return false;
 }
 
 function optionsOf(args: readonly string[]): readonly string[] {
@@ -272,7 +314,7 @@ function removesRecursively(words: readonly string[]): boolean {
 }
 
 function gitEffect(words: readonly string[]): Effect {
-  const subcommandAt = afterOptions(words, 1, GIT_VALUE_OPTIONS);
+  const subcommandAt = afterOptions(words, 1, GIT_GLOBAL_OPTIONS);
   const args = words.slice(subcommandAt + 1);
   const options = optionsOf(args);
   const forces = holdsOption(options, "--force", "f");
