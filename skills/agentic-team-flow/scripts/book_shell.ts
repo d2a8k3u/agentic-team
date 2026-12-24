@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -7,13 +6,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { readSmallFile, replaceFile } from "./atomic_file.ts";
 import {
   BAD_RUN_STOP,
   BRIEF_NAME,
@@ -107,9 +106,7 @@ const COMMAND_SHAPES: ReadonlyMap<string, CommandShape> = new Map([
 
 const USAGE = `usage: book.ts {${[...COMMAND_SHAPES.keys()].join(",")}} BOOK ...`;
 const PARSE_ARGS_ERROR_PREFIX = "ERR_PARSE_ARGS_";
-const STOP_TEMP_TOKEN_BYTES = 8;
-const STOP_FILE_MODE = 0o600;
-export const OPEN_WITHOUT_BLOCKING = constants.O_RDONLY | constants.O_NONBLOCK;
+const RUN_STOP_MAX_BYTES = 4_096;
 const OPEN_TO_APPEND_WITHOUT_FOLLOWING =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW;
 const SYMLINK_NOT_FOLLOWED_CODE = "ELOOP";
@@ -322,28 +319,12 @@ function stopFileOf(bookPath: string): string {
 function stopRun(stopPath: string, mark: Mark, lines: readonly string[], io: CliIo): number {
   printLines(io, lines);
   try {
-    replaceStop(stopPath, mark);
+    replaceFile(stopPath, `${mark.token}${MARK_LINE_END}`);
   } catch (error) {
     if (!isSystemError(error)) throw error;
     io.err(`${RUN_STOP_NOT_KEPT}: ${error.message}`);
   }
   return EXIT_INVALID_BOOK;
-}
-
-function replaceStop(stopPath: string, mark: Mark): void {
-  const tempPath = `${stopPath}.${randomBytes(STOP_TEMP_TOKEN_BYTES).toString("hex")}`;
-  const descriptor = openSync(tempPath, "wx", STOP_FILE_MODE);
-  try {
-    try {
-      writeSync(descriptor, `${mark.token}${MARK_LINE_END}`);
-    } finally {
-      closeSync(descriptor);
-    }
-    renameSync(tempPath, stopPath);
-  } catch (error) {
-    rmSync(tempPath, { force: true });
-    throw error;
-  }
 }
 
 export function standingStopLines(bookPath: string, text: string): string[] {
@@ -356,9 +337,10 @@ export function standingStopLines(bookPath: string, text: string): string[] {
 }
 
 function standingStop(stopPath: string): Mark | null {
-  const content = readStopFile(stopPath);
-  if (content === null) return null;
-  const token = decodedStopToken(content);
+  const stop = readSmallFile(stopPath, RUN_STOP_MAX_BYTES);
+  if (stop.kind === "absent") return null;
+  if (stop.kind === "refused") throw new UsageError(BAD_RUN_STOP);
+  const token = decodedStopToken(stop.bytes);
   try {
     return parseMark(token.endsWith(MARK_LINE_END) ? token.slice(0, -1) : token);
   } catch (error) {
@@ -373,26 +355,6 @@ function decodedStopToken(content: Uint8Array): string {
   } catch (error) {
     if (error instanceof TypeError) throw new UsageError(BAD_RUN_STOP);
     throw error;
-  }
-}
-
-function readStopFile(stopPath: string): Buffer | null {
-  let descriptor: number;
-  try {
-    descriptor = openSync(stopPath, OPEN_WITHOUT_BLOCKING);
-  } catch (error) {
-    if (!isSystemError(error)) throw error;
-    if (error.code === "ENOENT") return null;
-    throw new UsageError(BAD_RUN_STOP);
-  }
-  try {
-    if (!fstatSync(descriptor).isFile()) throw new UsageError(BAD_RUN_STOP);
-    return readFileSync(descriptor);
-  } catch (error) {
-    if (isSystemError(error)) throw new UsageError(BAD_RUN_STOP);
-    throw error;
-  } finally {
-    closeSync(descriptor);
   }
 }
 

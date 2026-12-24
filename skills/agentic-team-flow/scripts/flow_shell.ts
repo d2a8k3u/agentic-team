@@ -1,11 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   rmSync,
   statSync,
@@ -16,6 +13,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, normalize, posix, resolve } from "node:path";
 import { getSystemErrorMessage, type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { readSmallFile } from "./atomic_file.ts";
 import {
   AGENT_DOCS,
   type BookHeader,
@@ -47,14 +45,7 @@ import {
   LOCK_WAIT_LIMIT_MS,
   withBookLock,
 } from "./book_lock.ts";
-import {
-  BookSwapped,
-  loadRules,
-  OPEN_WITHOUT_BLOCKING,
-  stampOf,
-  standingStopLines,
-  withBookFile,
-} from "./book_shell.ts";
+import { BookSwapped, loadRules, stampOf, standingStopLines, withBookFile } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
   type Closure,
@@ -144,6 +135,7 @@ const FORCED: readonly string[] = ["--force"];
 const ENTRY_SEPARATOR = "\n\n";
 const APPEND_DEADLINE_SPENT = "append deadline";
 const GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const FLOW_DOCUMENT_MAX_BYTES = 1_048_576;
 const HOOKS_DISABLED: readonly string[] = ["-c", "core.hooksPath=/dev/null"];
 const LFS_SMUDGE_SKIPPED: GitEnv = { GIT_LFS_SKIP_SMUDGE: "1" };
 const OPEN_REF_PREFIX = "refs/flow/open/";
@@ -625,21 +617,13 @@ export function landWorkOrder(
 type FlowDocuments = (name: string, shown: string) => string | null;
 
 function readFlowDocument(flowDir: string, name: string, shown: string): string | null {
-  const path = contained(flowDir, name);
-  if (path === null) throw new FlowError(`${shown} is outside the flow directory`);
-  let descriptor: number;
-  try {
-    descriptor = openSync(path, OPEN_WITHOUT_BLOCKING);
-  } catch (error) {
-    if (isSystemError(error) && error.code === "ENOENT") return null;
-    throw error;
+  if (contained(flowDir, name) === null) {
+    throw new FlowError(`${shown} is outside the flow directory`);
   }
-  try {
-    if (!fstatSync(descriptor).isFile()) throw new FlowError(`${shown} is not a regular file`);
-    return decodeUtf8(readFileSync(descriptor), "keep");
-  } finally {
-    closeSync(descriptor);
-  }
+  const document = readSmallFile(resolve(flowDir, name), FLOW_DOCUMENT_MAX_BYTES);
+  if (document.kind === "absent") return null;
+  if (document.kind === "refused") throw new FlowError(`${shown} unreadable (${document.code})`);
+  return decodeUtf8(document.bytes, "keep");
 }
 
 function flowDocuments(book: string): FlowDocuments {

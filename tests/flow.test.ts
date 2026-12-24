@@ -1245,6 +1245,15 @@ describe("GitFlowTest", () => {
         `plan of record ${PLAN_NAME} is outside the flow directory\n`,
       ],
       [
+        "plan linked to a file inside the flow directory",
+        () => {
+          unlinkSync(join(flowDir, PLAN_NAME));
+          writeFileSync(join(flowDir, "plan-copy.md"), planOfTasks(2));
+          symlinkSync(join(flowDir, "plan-copy.md"), join(flowDir, PLAN_NAME));
+        },
+        `plan of record ${PLAN_NAME} unreadable (ELOOP)\n`,
+      ],
+      [
         "plan missing",
         () => unlinkSync(join(flowDir, PLAN_NAME)),
         `plan of record ${PLAN_NAME} not found\n`,
@@ -3045,7 +3054,7 @@ describe("append landing", () => {
       },
     );
 
-    const refusal = `error: plan of record ${MILESTONE_PLAN} is not a regular file\n`;
+    const refusal = `error: plan of record ${MILESTONE_PLAN} unreadable (not-regular)\n`;
     assert.deepEqual([status, stderr], [2, refusal]);
     assert.equal(f.readBook(), before);
   });

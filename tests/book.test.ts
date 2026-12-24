@@ -2221,6 +2221,7 @@ const FORGED_APPROVAL_LINES =
 const BAD_RUN_STOP_RUN: CliRun = [2, "", "bad run-stop token\n"];
 const MALFORMED_RUN_STOP = "garbage\n";
 const FLAGGING_RUN_STOP = "7:0000000000000000\n";
+const OVERSIZED_RUN_STOP_BYTES = 4_097;
 const DECOY = "decoy\n";
 const GATE_AWAITING_USER = PLANNING.slice(0, 5);
 
@@ -2410,6 +2411,21 @@ describe("RunStopTest", () => {
     execFileSync("mkfifo", [flow.stopPath]);
 
     assert.deepEqual(runBounded("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN);
+  });
+
+  test("run-stop symlink stops the book", () => {
+    const flow = runStopFlow();
+    writeFileSync(flow.decoyPath, `${flow.mark}\n`);
+    symlinkSync(flow.decoyPath, flow.stopPath);
+
+    assert.deepEqual(runCli("next", flow.bookPath, "--mark"), BAD_RUN_STOP_RUN);
+  });
+
+  test("oversized run-stop stops the book", () => {
+    const flow = runStopFlow();
+    writeFileSync(flow.stopPath, Buffer.alloc(OVERSIZED_RUN_STOP_BYTES, "0"));
+
+    assert.deepEqual(runCli("check", flow.bookPath), BAD_RUN_STOP_RUN);
   });
 
   test("stop flag without since is usage error", () => {
