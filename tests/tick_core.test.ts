@@ -327,6 +327,69 @@ test("death table", () => {
   }
 });
 
+const PASSED_CLOCK = "[engineer WO-1] failed: You've hit your session limit · resets 4am (UTC)";
+const PASSED_WEEKDAY =
+  "[engineer WO-1] failed: You've hit your weekly limit · resets Wed 4am (UTC)";
+const PASSED_DATE =
+  "[engineer WO-1] failed: You've hit your weekly limit · resets Dec 23 at 4am (UTC)";
+
+test("a reset passed since the launch relaunches", () => {
+  const book = bookOf(RUNNABLE);
+  const nextWindow = usageOf(used(3, LATER_RESET), null);
+  const launchClockAhead = { args: argsOf(factsOf(book)), at: NOW + 2 * HOUR };
+  const cases = [
+    ["clock form", PASSED_CLOCK, null, { deaths: 2 }, NOW, "launch fresh", null],
+    ["weekday form", PASSED_WEEKDAY, null, { deaths: 2 }, NOW, "launch fresh", null],
+    ["date form", PASSED_DATE, null, { deaths: 1 }, NOW, "launch fresh", null],
+    [
+      "usage of the next window",
+      PASSED_CLOCK,
+      nextWindow,
+      { deaths: 2 },
+      NOW,
+      "launch fresh",
+      null,
+    ],
+    [
+      "reset at the tick's clock",
+      SESSION_LIMIT,
+      null,
+      { deaths: 2 },
+      SESSION_RESET_FROM_TEXT,
+      "launch fresh",
+      null,
+    ],
+    [
+      "one second before the reset",
+      SESSION_LIMIT,
+      null,
+      { deaths: 2 },
+      SESSION_RESET_FROM_TEXT - 1,
+      "wait",
+      SESSION_RESET_FROM_TEXT,
+    ],
+    [
+      "launch clock ahead of the tick",
+      SESSION_LIMIT,
+      null,
+      { deaths: 2, launch: launchClockAhead },
+      NOW,
+      "wait",
+      SESSION_RESET_FROM_TEXT,
+    ],
+  ] as const;
+
+  for (const [name, failure, usage, overrides, nowSeconds, verdict, until] of cases) {
+    const facts = factsOf(book, { usage, nowSeconds });
+    const decision = decide(facts, ran("error", failure), launchedOn(book, overrides));
+    assert.deepEqual(
+      [verdictOf(decision), decision.state.waitUntil, decision.state.deaths],
+      [verdict, until, overrides.deaths + 1],
+      name,
+    );
+  }
+});
+
 test("failure text without a limit asks", () => {
   const book = bookOf(RUNNABLE);
   const cases = [

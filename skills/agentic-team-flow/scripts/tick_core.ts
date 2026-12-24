@@ -601,6 +601,14 @@ function limitReset(hit: LimitHit, usage: UsageRecord | null, nowSeconds: number
   return window?.resetsAt ?? hit.resetAt;
 }
 
+function resetPassed(hit: LimitHit, nowSeconds: number): boolean {
+  return hit.resetAt !== null && hit.resetAt <= nowSeconds;
+}
+
+function earliestDeathSeconds(state: TickState, nowSeconds: number): number {
+  return Math.min(state.launch?.at ?? nowSeconds, nowSeconds);
+}
+
 function deathDecision(
   facts: TickFacts,
   failure: string,
@@ -608,6 +616,7 @@ function deathDecision(
   state: TickState,
 ): Decision {
   const died = { ...state, deaths: state.deaths + 1 };
+  if (resetPassed(hit, facts.nowSeconds)) return launch(facts, died, "fresh", null);
   const reset = limitReset(hit, facts.usage, facts.nowSeconds);
   if (reset === null) {
     const unknown = { ...died, unknownResets: died.unknownResets + 1 };
@@ -624,7 +633,7 @@ function deathDecision(
 
 function failureDecision(facts: TickFacts, failure: string, state: TickState): Decision {
   if (failure.trim() === "") return ask(state, [FAILURE_NOT_PASSED], false);
-  const hit = limitHitOf(failure, facts.nowSeconds, facts.zone);
+  const hit = limitHitOf(failure, earliestDeathSeconds(state, facts.nowSeconds), facts.zone);
   if (hit === null) return ask(state, failureLines(failure), false);
   return deathDecision(facts, failure, hit, state);
 }
