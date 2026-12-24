@@ -12,6 +12,7 @@ Everything the flow knows is in that directory, not in the conversation. After a
 .agent-docs/<YYYY-MM-DD>-<slug>/
   brief.md               your request and your answers, word for word
   book.md                work orders, questions, decisions and results
+  book-M<k>.md           the entries of a finished milestone
   research-plan.md       the research questions
   research/<slice>.md    one answer per question
   research.md
@@ -24,17 +25,21 @@ Everything the flow knows is in that directory, not in the conversation. After a
   packets/task-<n>.md    one self-contained spec per task
   compliance-audit.md
   handover.md
+  retro/                 proposals from the retro
   logs/                  output of the git manager's commands
   tick.json              what the flow remembers between runs
+  restarts.json          the record behind `relaunches by hand`
   flow-active            present while a run is going or the flow waits, read by the wake monitor
   queue.json             what you steered, paused or resumed
   deferred/              delete commands set aside until the handover
   status.md              where the flow stands, generated
 ```
 
-When the request spans several milestones, `prd.md`, `technical-design.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
+When the request spans several milestones, `prd.md`, `technical-design.md`, `td-review.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
 
 Each task is built in its own git worktree in `.agent-docs/worktrees/`, and the agents keep their scratch files there. A `.gitignore` in that folder keeps it out of git in your checkout. At the end of each milestone and of the flow, the git manager removes the flow's scratch files and the worktree and branch of every task that landed. A task whose work did not land keeps its worktree and branch, and you are asked what to do with them.
+
+Agents commit after each working step on the task's branch. An agent that takes over a task continues there, and each task still lands as one commit.
 
 ## Several repositories
 
@@ -54,13 +59,14 @@ On Codex, start the session with the profile in [Start Codex in a folder of repo
 | Roadmap gate | Only for a request with several milestones: you approve `roadmap.md`, and each milestone then gets its own design gate and audit. |
 | Requirements | The product analyst writes `prd.md`. |
 | UI spec | The designer writes `ui-spec.md` when there are new screens. |
-| Technical design | The architect writes `technical-design.md`. A design that touches security, personal data, the schema, hot paths or LLM calls is reviewed before planning. |
+| Technical design | The architect writes `technical-design.md`. Every design then gets an independent review against the code before planning, by the reviewer for its main risk, who writes `td-review.md`. One wrong fact sends the design back to the architect, and a second failed review goes to the `cto` agent. |
 | Plan | The planner writes `plan.md` and one packet per task. |
 | Design gate | You read the requirements, the design and the plan, then approve or say what to change. |
 | Build and QA | Engineers build each task test first, as soon as the tasks it depends on have landed. When an agent records a finished task, the flow script tests and lands its commit, then opens what follows: QA, reviews of high-risk tasks, fixes and the next tasks. A failing test opens a fix, and the commit still lands. The git manager handles the baseline, landing conflicts and errors, the full test run and clean-up. |
 | Audit | The compliance auditor maps every requirement to code and tests. A gap within the requirements goes back to the role that owns it, a gap that adds a requirement becomes a question to you. |
 | Docs and handover | The tech writer updates the docs and writes `handover.md`. |
-| Handover gate | You approve `handover.md` and decide which [commands set aside](#commands-set-aside-until-the-handover) run. |
+| Handover gate | You approve `handover.md` and decide which [commands set aside](#commands-set-aside-until-the-handover) run. You also see the flow's [success numbers](#success-numbers-and-retro). |
+| Retro | In Claude Code, after you approve the handover, one agent writes [proposals](#success-numbers-and-retro) for a cheaper next flow. |
 
 In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most five at a time. One run covers one stage: the research, the design of a milestone up to its gate, its build, or its audit with docs and handover. When the flow reaches the next stage, or a run has started 40 agents, the run lets its agents finish and the dispatcher starts a new one without asking you. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step, without stage runs.
 
@@ -115,8 +121,11 @@ This guards against accidents. It is not a sandbox, and it does not catch:
 - shortened git options such as `--forc`, `git clean -f --excl -n`, `git clean -f -n --no-dry-run` and `git -c clean.requireForce=false clean -d`
 - commands after text that the check takes for a heredoc or a comment: `$[1<<2]`, `let y=1<<2`, backticks escaped inside backticks, `# …` inside backticks, `${x% #*}`, a heredoc end word split with `\`, and `$(cat <<EOF` with a body line that ends in `EOF)`
 - `git reset --hard`, `git checkout` or `git restore` of paths, and `git stash drop`
+- calls of agents still running after you `/clear` the session during a run
+- calls in a session you started in a folder above the project
+- what the `retro` agent runs when the check fails, crashes or times out: those commands follow your permission rules
 
-Your own session's commands and agents you use without a flow are not checked, and neither is anything on Codex and OpenCode. If the check itself fails, the command goes on to your normal permission rules. I checked on Claude Code 2.1.358 that such a refusal holds inside a flow's agents. Older versions are untested.
+Your own session's commands and agents you use without a flow are not checked, except the `retro` agent, whose Bash is held to [its list](#success-numbers-and-retro) in every Claude Code session. Nothing is checked on Codex and OpenCode. If the check itself fails, the command goes on to your normal permission rules. I checked on Claude Code 2.1.358 that such a refusal holds inside a flow's agents. Older versions are untested.
 
 ## Running unattended
 
@@ -127,7 +136,7 @@ Between runs, after your answers and when you resume, the dispatcher asks `tick.
 | `relaunch` | The next run starts. |
 | `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. |
 | `ask user` | A question, a gate or a problem needs you, the flow is [paused](#pause-and-resume), or [another session](#one-session-per-flow) may hold the flow. |
-| `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. |
+| `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. In Claude Code the [retro](#success-numbers-and-retro) runs first. |
 
 ### Usage limits
 
@@ -168,6 +177,32 @@ One checkout used from both the host and a container, or from two containers, is
 
 If nothing can run and you have not approved a handover, the flow adds one `Stalled flow` work order for the `cto` agent to find the missing step. If the flow is still unchanged after that, it asks you and names the ids that are stuck.
 
+## Success numbers and retro
+
+At the handover gate you see three numbers about the flow:
+
+- `relaunches by hand`: runs started after you approved the first design that needed a message from you, because of a stall, an error, a limit the flow could not wait out, a stop, or a new session over an unfinished run. Gates, questions, steering and pause are not counted, and neither is a message to a session that sat idle while holding a result.
+- `critical + moderate gaps`: the gaps of those two ratings that the audits found, closed ones included.
+- `second QA FAILs`: tasks or gap fixes that failed QA at least twice.
+
+`unknown (<reason>)` stands where a number cannot be read. It is never shown as 0. `relaunches by hand` is counted from `restarts.json` in the flow's folder, and deleting that file makes the number unknown.
+
+To print the numbers at any time, run this from a clone of this repository:
+
+```sh
+node skills/agentic-team-flow/scripts/book.ts metrics <book>
+```
+
+### Retro
+
+After you approve the handover, one `agentic-team:retro` agent reads the flow's books, audits and design reviews and writes what would have made the flow cheaper to `retro/<DEC-n>.md` in the flow's folder. `<DEC-n>` is the decision that records your approval. Nothing is applied: you decide what to change. Besides that file, the agent only adds its result to the book, and its Bash runs only `book.ts` with `check`, `next`, `show`, `status`, `ids` or `metrics`, and `retro.ts record`.
+
+The retro gets one try, and the flow is done whether it works or not. The dispatcher shows one of these:
+
+- the path of the proposals
+- `retro missing`, when the agent left no result, with `(usage reserve)` when your usage was too close to a limit to start it
+- `retro skipped: needs Claude Code`, on Codex and OpenCode
+
 ## Roles
 
 Each role runs as the agent `agentic-team:<role>`, with the tools and the model set in its file under `agents/`.
@@ -190,6 +225,7 @@ Each role runs as the agent `agentic-team:<role>`, with the tools and the model 
 | `cto` | fable | decisions on blocking technical questions, role conflicts and missing targets, and your [steering](#steer) worked into the documents |
 | `git-manager` | sonnet | baseline and full test runs, landing conflicts and errors, clean-up |
 | `tech-writer` | sonnet | repository docs and `handover.md` |
+| `retro` | opus | [proposals](#retro) for a cheaper next flow, after you approve the handover |
 | `flow-reader` | sonnet | answers to your questions [during a run](#during-a-run), read only |
 
 A work order can set another model in its `Model:` line and another reasoning effort in its `Effort:` line. Codex and OpenCode ignore both lines and the effort in the agent files, and run every agent on the model your host configuration sets.
@@ -204,4 +240,6 @@ You can call one role for a single review, design or change without a flow. The 
 
 ## The book
 
-Agents and the dispatcher add to `book.md` only through `book.ts`, `flow.ts` and `deferred.ts` in `skills/agentic-team-flow/scripts/`. `tick.ts` there adds only the `Stalled flow` work order and, when it applies your queue, a `Queue applied` decision with a `Steering` work order if you steered. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+Agents and the dispatcher add to `book.md` only through `book.ts`, `flow.ts`, `deferred.ts` and `retro.ts` in `skills/agentic-team-flow/scripts/`. `tick.ts` there adds only its own entries: the `Stalled flow` work order, a `Queue applied` decision when it applies your queue, with a `Steering` work order if you steered, the `Retro` work order and a `Retro missing` decision when the retro left no result. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+
+When a further milestone starts, the finished one's entries move from `book.md` to `book-M<k>.md` next to it. Open work orders and questions stay in `book.md`. Do not edit or delete the `book-M<k>.md` files: the flow then stops and names the file, and you restore it to go on.

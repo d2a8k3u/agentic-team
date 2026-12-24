@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0
+
+- Breaking: the flow needs Node 22.18 or newer as `node` on every host, in place of Python 3.11. On Codex and OpenCode, update your clone and run `node hosts/host_install.ts <host>`. See [Requirements](docs/install.md#requirements).
+- Breaking: finish every flow you started on 0.4.0 before you update. The new scripts check more of `book.md` and can refuse a book that 0.4.0 wrote.
+- Breaking: the plugin needs Claude Code 2.1.352 or newer.
+- Breaking: the update takes a restart. Restart Claude Code after it, so the plugin's new hooks and wake monitor load.
+- A flow runs unattended between your gates and questions: the dispatcher starts the next run itself. It can wait for a usage limit to reset and wake up afterwards. See [Running unattended](docs/flow.md#running-unattended).
+- While a flow runs you can ask about it, steer it, pause it and resume it, and `status.md` shows where it stands. See [During a run](docs/flow.md#during-a-run).
+- Several flows can run in parallel sessions, and a second session on the same flow asks you before it takes over. See [One session per flow](docs/flow.md#one-session-per-flow).
+- Every technical design gets an independent review against the code before planning, not only a risky one. One wrong fact sends it back.
+- Agents commit after each working step on the task's branch, and an agent that takes over continues there. One commit per task still lands.
+- The handover shows how often you had to restart the flow by hand, the gaps the audits found and the repeated QA failures. After you approve it, a retro writes proposals for a cheaper next flow and applies none. See [Success numbers and retro](docs/flow.md#success-numbers-and-retro).
+- A finished milestone moves out of `book.md` into `book-M<k>.md`. See [The book](docs/flow.md#the-book).
+- A flow's agents can no longer run the listed delete commands on their own: they are set aside until you approve them at the handover. Their `git push` is refused and comes to you as a question. See [Commands set aside until the handover](docs/flow.md#commands-set-aside-until-the-handover).
+- The status line can show your 5-hour and 7-day usage, and the flow reads it to wait before a limit. See [Show usage in the status line](docs/install.md#show-usage-in-the-status-line).
+- Only Claude Code sets delete commands aside, refuses a flow agent's push, runs a flow in stages, wakes it after a usage limit, has the status line and runs the retro. Steering, pause and questions during a run are untested on Codex and OpenCode.
+
 ## 0.4.0 (2026-12-16)
 
 - A flow can start in a folder that holds several repositories side by side. Every repository the change touches gets the same branch, work lands per repository in its own worktree, and your checkouts stay on their branches. See [Several repositories](docs/flow.md#several-repositories).

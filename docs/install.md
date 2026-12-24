@@ -5,7 +5,7 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 ## Requirements
 
 - macOS or Linux. The flow's scripts do not run on native Windows.
-- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `deferred.ts`, `flow.ts`, `queue.ts`, `stack.ts` and `tick.ts` with it, Claude Code runs the plugin's hooks with it and Codex and OpenCode run the installer with it. Check with `node --version`.
+- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `deferred.ts`, `flow.ts`, `queue.ts`, `retro.ts`, `stack.ts` and `tick.ts` with it, Claude Code runs the plugin's hooks with it and Codex and OpenCode run the installer with it. Check with `node --version`.
 - git. Engineers build each task in its own worktree, and the flow script lands it.
 - Claude Code 2.1.352 or newer for the plugin. Check with `claude --version`.
 
@@ -51,6 +51,14 @@ This is optional. With it the flow sees your 5-hour and 7-day usage, so it can [
 ```
 
 The plugin writes `statusline.mjs` when a session starts. The script stores only the usage percentages, their reset times and the time of writing, in `usage.json` next to it.
+
+Instead of the figures the status line can show one of these:
+
+- `usage: no data`: Claude Code sent no usage figures.
+- `usage: off · {reason}`: the script did not run the plugin's code and stored nothing. `session can write the plugin` means the plugin is inside your project or an added directory, or one of them is inside the plugin. `session dirs unknown` means Claude Code did not say which directories the session has. Any other reason is a file system error code.
+- `usage not saved: {code}`: the script could not write `usage.json`, so the flow does not see the new figures.
+
+At session start the plugin removes `statusline.mjs` when it is loaded from your project or a linked worktree. Uninstalling the plugin runs none of its scripts, so remove the `statusLine` setting yourself.
 
 ### Resume by hand
 
@@ -138,8 +146,9 @@ node hosts/host_install.ts opencode --uninstall
 ## Differences on Codex and OpenCode
 
 - The flow runs without the Claude Code workflow tool. The dispatcher follows the loop written in the skill instead and runs at most five agents at once.
-- [Steering, pause and `status.md`](flow.md#during-a-run) go through that loop. The `agentic-team:flow-reader` agent is not installed.
+- [Steering, pause and `status.md`](flow.md#during-a-run) go through that loop. The `agentic-team:flow-reader` and `agentic-team:retro` agents are not installed.
 - No hook runs, so no delete command is [set aside](flow.md#commands-set-aside-until-the-handover) and the flow refuses no `git push`.
+- No [retro](flow.md#success-numbers-and-retro) runs. After you approve the handover the flow says `retro skipped: needs Claude Code`.
 - The `Model:` line of a work order has no effect. Every agent runs on the model your host configuration sets.
 - There is no status line, stage runs or wake after a usage limit. Resume a stopped flow yourself.
 
