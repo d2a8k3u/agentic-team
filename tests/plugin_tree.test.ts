@@ -525,6 +525,13 @@ test("skill md resumes only on the user's words", () => {
   );
 });
 
+test("skill md resumes a paused flow in a new session when the user asks", () => {
+  const resume = unwrapped(skillSection("Resume"));
+  const required = ["`paused` and the user asked to resume → `queue.ts resume` first"];
+
+  assert.deepEqual(missingFrom(resume, required), []);
+});
+
 test("skill md shows applied entries and stops on paused", () => {
   const run = unwrapped(skillSection("Run"));
   const required = ["`applied`", "offer to pause", "`paused`", "no `{t}`"];

@@ -16,7 +16,7 @@ Skill path: `${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow` (below: `{skill}`).
 Every role runs as this plugin's agent of the same name, which
 brings its expertise, tools and the preloaded `agent-contract`. Agents read
 `{skill}/references/protocol.md` and their section of
-`{skill}/references/roles.md`. The dispatcher needs only this file.
+`{skill}/references/roles.md`. The dispatcher reads neither.
 
 ## Files
 
@@ -233,8 +233,8 @@ commands). Settle them apart from the approval:
 ## Resume
 
 New session or compacted context: `book.ts status {book}`, then Run, also when
-`status` exits 1. The book is the whole state; no history needed. Agents from
-before a session resume can't be continued (SendMessage: no transcript) —
-dispatch fresh. A flow without `packets/` → WO planner: packets for the open tasks before the next
+`status` exits 1. It says `paused` and the user asked to resume →
+`queue.ts resume` first. Agents from before a session resume can't be
+continued (SendMessage: no transcript) — dispatch fresh. A flow without `packets/` → WO planner: packets for the open tasks before the next
 build WO. A book that names a renamed role resumes through `RENAMED_ROLES` in
 `book.ts`: `next` prints the current agent.
