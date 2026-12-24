@@ -31,6 +31,7 @@ import {
   launchOf,
   MARK_PREFIX,
   markOf,
+  returnedFrom,
   runnableLines,
   runTick,
   SESSION_PID_ENV,
@@ -43,6 +44,7 @@ import {
 } from "./tick_support.ts";
 
 const BOOK_SCRIPT = join(SKILL_DIR, "scripts", "book.ts");
+const RETRO_SCRIPT = join(SKILL_DIR, "scripts", "retro.ts");
 const NOW = new Date(2026, 9, 2, 12, 0);
 const MS_PER_SECOND = 1_000;
 const NOW_SECONDS = NOW.getTime() / MS_PER_SECOND;
@@ -873,6 +875,208 @@ test("tick records the relaunches a user message caused", () => {
 
     assert.equal(shown(verdicts.at(-1)!)[0], "relaunch", name);
     assert.deepEqual(recordedCauses(flow), causes, name);
+  }
+});
+
+const RETRO_LINE = "WO-2 → retro · Retro";
+const RETRO_ENTRY = [
+  "",
+  `## WO-2 · ${TICK_STAMP} · flow → retro · Retro`,
+  "- Read: DEC-1; book*.md; compliance-audit*.md; td-review*.md",
+  "- Do: candidate fixes from what cost restarts, FAILs, gaps, Qs → retro.ts record",
+  "- Done when: retro.ts record printed the DONE id",
+  "",
+].join("\n");
+const MISSING_RETRO_ENTRY = [
+  "",
+  `## DEC-2 · ${TICK_STAMP} · flow · Retro missing`,
+  "- Decision: retro missing",
+  "- Why: WO-2 has no DONE after its run",
+  "- By: flow",
+  "- Answers: WO-2",
+  "",
+].join("\n");
+
+function acceptedFlow(): Flow {
+  const flow = newFlow(HANDOVER_GATE);
+  tick(flow);
+  appendEntries(flow, HANDOVER_APPROVAL);
+  return flow;
+}
+
+function hookedTick(flow: Flow, call: Partial<Call> = {}): Verdict {
+  return tick(flow, { sessionId: SESSION_ID, ...call });
+}
+
+function doneLines(flow: Flow, retro: string): readonly string[] {
+  return [
+    "done",
+    `say handover ${flow.dir}/handover.md accepted by DEC-1`,
+    `say retro ${retro}`,
+    NO_DATA_DIR,
+  ];
+}
+
+function bookText(flow: Flow): string {
+  return readFileSync(flow.book, "utf8");
+}
+
+function assertValidBook(flow: Flow, name: string): void {
+  const { status, stdout } = runNode(BOOK_SCRIPT, ["check", flow.book]);
+  assert.deepEqual([status, stdout], [0, "ok\n"], name);
+}
+
+test("retro runs once per accepted handover", () => {
+  const flow = acceptedFlow();
+  const accepted = bookText(flow);
+
+  const launched = hookedTick(flow);
+  const recorded = runNode(RETRO_SCRIPT, ["record", flow.book, "WO-2"], {
+    input: "No candidates: every work order closed on its first run\n",
+  });
+  const finished = hookedTick(flow, returnedFrom(launched, "idle"));
+  const afterFinish = bookText(flow);
+  const later = hookedTick(flow);
+
+  assert.deepEqual(runnableLines(launched), [RETRO_LINE]);
+  assert.ok(afterFinish.startsWith(accepted + RETRO_ENTRY), afterFinish);
+  assert.deepEqual([recorded.status, recorded.stdout], [0, "DONE-1\n"]);
+  assert.deepEqual(shown(finished), doneLines(flow, `${flow.dir}/retro/DEC-1.md`));
+  assert.deepEqual(shown(later), shown(finished));
+  assert.equal(bookText(flow), afterFinish);
+  assert.equal(storedState(flow).phase, "done");
+});
+
+test("retro needs the hooks of claude code", () => {
+  const flow = acceptedFlow();
+  const accepted = bookText(flow);
+
+  const finished = tick(flow);
+
+  assert.deepEqual(shown(finished), doneLines(flow, "skipped: needs Claude Code"));
+  assert.equal(bookText(flow), accepted);
+});
+
+test("kill between the retro entry and the state", () => {
+  const flow = acceptedFlow();
+  const stateBefore = readFileSync(flow.state);
+  hookedTick(flow);
+  const bookAfterAppend = bookText(flow);
+  writeFileSync(flow.state, stateBefore);
+  rmSync(flow.marker);
+
+  const relaunched = hookedTick(flow);
+
+  assert.deepEqual(runnableLines(relaunched), [RETRO_LINE]);
+  assert.equal(bookText(flow), bookAfterAppend);
+  assert.deepEqual(storedState(flow).retro, { accepted: "DEC-1", runs: 1 });
+});
+
+test("steering after a missing retro starts no retro", () => {
+  const rows: readonly (readonly [string, (flow: Flow, launched: Verdict) => Verdict])[] = [
+    [
+      "steered after done",
+      (flow, launched) => {
+        const finished = hookedTick(flow, returnedFrom(launched, "idle"));
+        assert.deepEqual(shown(finished), doneLines(flow, "missing"));
+        queue(flow, steer(1, "use postgres"));
+        return hookedTick(flow);
+      },
+    ],
+    [
+      "steered during the retro run",
+      (flow, launched) => {
+        queue(flow, steer(1, "use postgres"));
+        return hookedTick(flow, returnedFrom(launched, "queue"));
+      },
+    ],
+  ];
+
+  for (const [name, steered] of rows) {
+    const flow = briefed(acceptedFlow());
+    const launched = hookedTick(flow);
+
+    const relaunched = steered(flow, launched);
+
+    assert.deepEqual(runnableLines(relaunched), ["WO-3 → cto · Steering"], name);
+    assert.equal(bookText(flow).split("· Retro missing\n").length, 2, name);
+    assertValidBook(flow, name);
+  }
+});
+
+test("missing retro is no relaunch by hand", () => {
+  const rows: readonly (readonly [string, (launched: Verdict) => Partial<Call>])[] = [
+    ["idle", (launched) => returnedFrom(launched, "idle")],
+    ["run error", (launched) => returnedFrom(launched, "error", "[retro WO-2] failed: boom")],
+    ["usage limit", (launched) => returnedFrom(launched, "error", FIVE_HOUR_DEATH)],
+    ["lost run", () => ({})],
+  ];
+
+  for (const [name, returned] of rows) {
+    const flow = acceptedFlow();
+    const accepted = bookText(flow);
+    const recordsBefore = readFileSync(restartsOf(flow), "utf8");
+    const launched = hookedTick(flow);
+
+    const finished = hookedTick(flow, returned(launched));
+
+    assert.deepEqual(shown(finished), doneLines(flow, "missing"), name);
+    assert.equal(bookText(flow), accepted + RETRO_ENTRY + MISSING_RETRO_ENTRY, name);
+    assert.equal(readFileSync(restartsOf(flow), "utf8"), recordsBefore, name);
+    const status = readFileSync(statusOf(flow), "utf8").split("\n");
+    assert.ok(!status.includes("- WO-2 → retro · Retro"), name);
+    assertValidBook(flow, name);
+  }
+});
+
+test("paused retro is closed after the resume", () => {
+  const flow = acceptedFlow();
+  const launched = hookedTick(flow);
+  const bookAfterLaunch = bookText(flow);
+  queue(flow, pause(1));
+
+  const paused = hookedTick(flow, returnedFrom(launched, "queue"));
+  const bookWhilePaused = bookText(flow);
+  queue(flow, resume(2));
+  const resumed = hookedTick(flow);
+
+  assert.ok(shown(paused).includes("paused"));
+  assert.equal(bookWhilePaused, `${bookAfterLaunch}\n${queueDecision(2, "1-1", 0, "paused")}\n`);
+  assert.deepEqual(shown(resumed), [
+    ...doneLines(flow, "missing").slice(0, -1),
+    "applied queue-2 · resume",
+    NO_DATA_DIR,
+  ]);
+  assert.ok(bookText(flow).endsWith(MISSING_RETRO_ENTRY.replace("DEC-2", "DEC-4")), bookText(flow));
+});
+
+test("retro stays open while the book needs the user", () => {
+  const rows: readonly (readonly [string, (flow: Flow) => void, string])[] = [
+    [
+      "dispatcher entry during the run",
+      (flow) => appendEntries(flow, DISPATCHER_NOTE.replace("DEC-1", "DEC-2")),
+      DISPATCHER_RUN_LINE.replace("DEC-1", "DEC-2"),
+    ],
+    [
+      "packet nobody can fix",
+      (flow) => {
+        mkdirSync(join(flow.dir, "packets"));
+        writeFileSync(join(flow.dir, "packets", "task-1.md"), PACKET.replace("engineer", "ghost"));
+      },
+      "say packets/task-1.md: unknown owner ghost",
+    ],
+  ];
+
+  for (const [name, plant, line] of rows) {
+    const flow = acceptedFlow();
+    const launched = hookedTick(flow);
+    plant(flow);
+    const planted = bookText(flow);
+
+    const asked = hookedTick(flow, returnedFrom(launched, "idle"));
+
+    assert.deepEqual(shown(asked), ["ask user", line, NO_DATA_DIR], name);
+    assert.equal(bookText(flow), planted, name);
   }
 });
 

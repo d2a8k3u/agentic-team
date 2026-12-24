@@ -17,11 +17,13 @@ import {
   parseState,
   pidOf,
   problemsAdded,
+  type RetroOutcome,
   type Returned,
   type RunStop,
   renderMarker,
   renderState,
   reserveWait,
+  retroToClose,
   type Snapshot,
   sessionIdOf,
   type TickFacts,
@@ -108,6 +110,7 @@ function factsOf(text: string, overrides: Partial<TickFacts> = {}): TickFacts {
     statePresent: true,
     roles: ROLES,
     pausedAt: null,
+    hooksRun: true,
     ...overrides,
   };
 }
@@ -136,12 +139,13 @@ function launchedOn(text: string, overrides: Partial<TickState> = {}): TickState
     stall: null,
     fixRun: false,
     session: null,
+    retro: null,
     ...overrides,
   };
 }
 
-function withoutSession(state: TickState): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(state).filter(([key]) => key !== "session"));
+function withoutKey(state: TickState, omitted: keyof TickState): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(state).filter(([key]) => key !== omitted));
 }
 
 function ran(stop: RunStop, failure = ""): Returned {
@@ -151,7 +155,7 @@ function ran(stop: RunStop, failure = ""): Returned {
 function verdictOf(decision: Decision): string {
   switch (decision.kind) {
     case "launch":
-      return `launch ${decision.mode}`;
+      return decision.retro ? "launch retro" : `launch ${decision.mode}`;
     case "wait":
       return decision.far ? "wait far" : "wait";
     case "ask":
@@ -579,7 +583,7 @@ test("AC-4 done table", () => {
     ["landing awaited", [buildWorkOrder(2), done(1, 2), ...accepted], {}, "launch fresh"],
     ["unverified", accepted, { unverified: ["WO-7"] }, "launch fresh"],
     ["accepted w/o state", accepted, { statePresent: false }, "ask"],
-    ["accepted", accepted, {}, "done"],
+    ["accepted", accepted, { hooksRun: false }, "done"],
   ] as const;
 
   for (const [name, texts, overrides, verdict] of cases) {
@@ -588,8 +592,172 @@ test("AC-4 done table", () => {
   }
   const missing = decide(factsOf(bookOf(...accepted), { statePresent: false }), NOT_RETURNED, null);
   assert.deepEqual(missing.kind === "ask" ? missing.lines : null, ["tick state missing"]);
-  const finished = decide(factsOf(bookOf(...accepted)), NOT_RETURNED, null);
-  assert.deepEqual(finished.kind === "done" ? finished.lines : null, ["DEC-1"]);
+});
+
+const HANDOVER = workOrder(1, "tech-writer", "user", "Handover", "handover.md §Summary");
+const ACCEPTED = [HANDOVER, decision(1, "approved", 1)];
+const ACCEPTED_AND_RUN = { accepted: "DEC-1", runs: 1 } as const;
+const RETRO_ORDER = workOrder(2, "flow", "retro", "Retro", "DEC-1; book*.md");
+const RETRO_CLOSED_BY_FLOW = [
+  "## DEC-2 · 2026-10-01 13:00 · flow · Retro missing",
+  "- Decision: retro missing",
+  "- Why: WO-2 has no DONE after its run",
+  "- By: flow",
+  "- Answers: WO-2",
+].join("\n");
+
+test("retro table", () => {
+  const atReserve = usageOf(used(90, NEAR_RESET), null);
+  const opened = [...ACCEPTED, RETRO_ORDER];
+  const missing = [...opened, RETRO_CLOSED_BY_FLOW];
+  const recorded = [...opened, done(1, 2)];
+  const hookless = { hooksRun: false };
+  const otherAcceptance = { accepted: "DEC-9", runs: 1 } as const;
+  const failed = ran("error", "boom");
+  const cases = [
+    ["no order", ACCEPTED, {}, null, NOT_RETURNED, "launch retro", "Retro", 1],
+    ["order open after a kill", opened, {}, null, NOT_RETURNED, "launch retro", null, 1],
+    [
+      "runs of another acceptance",
+      ACCEPTED,
+      {},
+      otherAcceptance,
+      ran("user"),
+      "launch retro",
+      "Retro",
+      1,
+    ],
+    ["before a run error", ACCEPTED, {}, null, failed, "launch retro", "Retro", 1],
+    ["no order, no hooks", ACCEPTED, hookless, null, NOT_RETURNED, "done skipped", null, 0],
+    ["order open, no hooks", opened, hookless, null, NOT_RETURNED, "done skipped", null, 0],
+    [
+      "no order at reserve",
+      ACCEPTED,
+      { usage: atReserve },
+      null,
+      NOT_RETURNED,
+      "done reserve",
+      null,
+      1,
+    ],
+    [
+      "order open at reserve",
+      opened,
+      { usage: atReserve },
+      null,
+      NOT_RETURNED,
+      "done reserve",
+      null,
+      1,
+    ],
+    [
+      "no order after a reserve skip",
+      ACCEPTED,
+      {},
+      ACCEPTED_AND_RUN,
+      NOT_RETURNED,
+      "done missing",
+      null,
+      1,
+    ],
+    ["closed by the flow", missing, {}, ACCEPTED_AND_RUN, failed, "done missing", null, 1],
+    [
+      "closed by the flow, no state of it",
+      missing,
+      hookless,
+      null,
+      NOT_RETURNED,
+      "done missing",
+      null,
+      0,
+    ],
+    ["recorded", recorded, {}, ACCEPTED_AND_RUN, ran("idle"), "done recorded", null, 1],
+    ["recorded, no hooks", recorded, hookless, null, NOT_RETURNED, "done recorded", null, 0],
+  ] as const;
+
+  for (const [name, texts, overrides, retro, returned, verdict, opens, runs] of cases) {
+    const text = bookOf(...texts);
+    const state = launchedOn(text, { retro, phase: "waiting", waitUntil: NEAR_RESET });
+    const decided = decide(factsOf(text, overrides), returned, state);
+
+    const shownVerdict = decided.kind === "done" ? `done ${decided.retro}` : verdictOf(decided);
+    const openedWork = decided.kind === "launch" ? decided.opens : null;
+    assert.deepEqual(
+      [shownVerdict, openedWork?.title ?? null, decided.state.retro, decided.state.waitUntil],
+      [verdict, opens, { accepted: "DEC-1", runs }, null],
+      name,
+    );
+    if (decided.kind === "done") assert.equal(decided.accepted, "DEC-1", name);
+  }
+
+  const first = decide(factsOf(bookOf(...ACCEPTED)), NOT_RETURNED, null);
+  assert.deepEqual(first.kind === "launch" ? first.opens : null, {
+    title: "Retro",
+    assignee: "retro",
+    read: "DEC-1; book*.md; compliance-audit*.md; td-review*.md",
+    work: "candidate fixes from what cost restarts, FAILs, gaps, Qs → retro.ts record",
+    doneWhen: "retro.ts record printed the DONE id",
+  });
+});
+
+test("no retro without a settled acceptance", () => {
+  const steering = workOrder(2, "flow", "cto", "Steering");
+  const problems = [problemBy("engineer")];
+  const cases = [
+    ["amended", [HANDOVER, decision(1, "amend: add usage", 1)], {}, "launch fresh"],
+    ["rejected", [HANDOVER, decision(1, "rejected", 1)], {}, "launch fresh"],
+    ["steering open", [...ACCEPTED, steering], {}, "launch fresh"],
+    ["unverified", ACCEPTED, { unverified: ["WO-7"] }, "launch fresh"],
+    ["problems", ACCEPTED, { problems }, "launch fix"],
+    ["question open", [...ACCEPTED, question(1, 1)], {}, "ask"],
+    ["no tick state", ACCEPTED, { statePresent: false }, "ask"],
+  ] as const;
+
+  for (const [name, texts, overrides, verdict] of cases) {
+    const decided = decide(factsOf(bookOf(...texts), overrides), NOT_RETURNED, null);
+    assert.deepEqual([verdictOf(decided), decided.state.retro], [verdict, null], name);
+  }
+});
+
+test("a retro without a result is closed once", () => {
+  const opened = bookOf(...ACCEPTED, RETRO_ORDER);
+  const cases = [
+    ["ran", opened, ACCEPTED_AND_RUN, "WO-2"],
+    ["not run yet", opened, { accepted: "DEC-1", runs: 0 }, null],
+    ["another acceptance", opened, { accepted: "DEC-9", runs: 1 }, null],
+    ["never accepted", opened, null, null],
+    ["no order", bookOf(...ACCEPTED), ACCEPTED_AND_RUN, null],
+    ["recorded", bookOf(...ACCEPTED, RETRO_ORDER, done(1, 2)), ACCEPTED_AND_RUN, null],
+    ["closed", bookOf(...ACCEPTED, RETRO_ORDER, RETRO_CLOSED_BY_FLOW), ACCEPTED_AND_RUN, null],
+  ] as const;
+
+  for (const [name, text, retro, workOrderId] of cases) {
+    const { entries } = parseBook(text);
+    assert.equal(retroToClose(entries, launchedOn(text, { retro })), workOrderId, name);
+  }
+  assert.equal(retroToClose(parseBook(opened).entries, null), null);
+});
+
+test("state without retro reads as none", () => {
+  const plain = launchedOn(bookOf(RUNNABLE));
+  const states = [
+    plain,
+    { ...plain, retro: ACCEPTED_AND_RUN },
+    { ...plain, retro: { accepted: "DEC-1", runs: 0 } },
+  ] as const;
+
+  assert.deepEqual(states.map(renderState).map(parseState), states);
+  assert.deepEqual(parseState(JSON.stringify(withoutKey(plain, "retro"))), plain);
+  const corrupt = [
+    { accepted: "DEC-1", runs: 2 },
+    { accepted: "WO-1", runs: 1 },
+    { accepted: "DEC-1" },
+    { accepted: "DEC-1", runs: 1, at: NOW },
+    "DEC-1",
+  ];
+  for (const retro of corrupt) {
+    assert.equal(parseState(JSON.stringify({ ...plain, retro })), null, JSON.stringify(retro));
+  }
 });
 
 const STALLED_ON_FIRST: Snapshot = {
@@ -600,7 +768,7 @@ const STALLED_ON_FIRST: Snapshot = {
 };
 
 function diagnosticOf(decided: Decision): string | null {
-  return decided.kind === "launch" ? decided.diagnostic : null;
+  return decided.kind === "launch" ? (decided.opens?.work ?? null) : null;
 }
 
 test("stall twice asks", () => {
@@ -664,6 +832,7 @@ test("paused table", () => {
     stall: null,
     fixRun: false,
     session: null,
+    retro: null,
   };
   const cases = [
     ["returned none", book, {}, NOT_RETURNED, launchedOn(book, counted)],
@@ -798,7 +967,7 @@ test("progress clears stall", () => {
     const decided = decide(factsOf(bookOf(...texts)), returned, state);
     assert.equal(verdictOf(decided), verdict, name);
     if (decided.kind === "launch") {
-      assert.deepEqual([decided.diagnostic, decided.state.stall], [null, null], name);
+      assert.deepEqual([decided.opens, decided.state.stall], [null, null], name);
     }
   }
 });
@@ -851,7 +1020,7 @@ test("state + marker round trip", () => {
   ];
 
   assert.deepEqual(states.map(renderState).map(parseState), states);
-  assert.deepEqual(parseState(JSON.stringify(withoutSession(plain))), plain);
+  assert.deepEqual(parseState(JSON.stringify(withoutKey(plain, "session"))), plain);
   assert.throws(() => renderState({ ...plain, deaths: -1 }), RangeError);
   assert.throws(() => renderState({ ...plain, session: 0 }), RangeError);
   assert.deepEqual(markers.map(renderMarker).map(parseMarker), markers);
@@ -991,7 +1160,17 @@ test("tick lines", () => {
   const many = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);
   const twoApplied = ["applied queue-3 · steer · use postgres", "applied queue-4 · pause"];
   const manyApplied = many.map((_, index) => `applied queue-${index + 1} · resume`);
-  const relaunch: Decision = { kind: "launch", mode: "fresh", diagnostic: null, state };
+  const relaunch: Decision = { kind: "launch", mode: "fresh", opens: null, retro: false, state };
+  const doneWith = (retro: RetroOutcome): Decision => ({
+    kind: "done",
+    accepted: "DEC-1",
+    retro,
+    state,
+  });
+  const doneHead = [
+    "done",
+    "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1",
+  ] as const;
   const appliedCases = [
     [
       "paused, then applied",
@@ -1020,12 +1199,7 @@ test("tick lines", () => {
       ["ask user", USER_QUESTION_LINE],
       twoApplied,
     ],
-    [
-      "applied on done",
-      { kind: "done", lines: ["DEC-1"], state },
-      ["done", "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1"],
-      twoApplied,
-    ],
+    ["applied on done", doneWith("missing"), [...doneHead, "say retro missing"], twoApplied],
     [
       "applied lines beside capped say lines",
       askWith(many),
@@ -1037,11 +1211,7 @@ test("tick lines", () => {
     assert.deepEqual(linesOf(decided, args, applied), [...head, ...applied, ...tail], name);
   }
   const cases = [
-    [
-      "relaunch",
-      { kind: "launch", mode: "fresh", diagnostic: null, state },
-      ["relaunch", `launch ${JSON.stringify(args)}`],
-    ],
+    ["relaunch", relaunch, ["relaunch", `launch ${JSON.stringify(args)}`]],
     [
       "wait",
       { kind: "wait", until: NEAR_RESET, far: false, state },
@@ -1072,9 +1242,15 @@ test("tick lines", () => {
     ],
     ["say line clipped", askWith(["x".repeat(300)]), ["ask user", `say ${"x".repeat(196)}`]],
     [
-      "done",
-      { kind: "done", lines: ["DEC-1"], state },
-      ["done", "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1"],
+      "retro recorded",
+      doneWith("recorded"),
+      [...doneHead, "say retro /repo/.agent-docs/demo/retro/DEC-1.md"],
+    ],
+    ["retro at reserve", doneWith("reserve"), [...doneHead, "say retro missing (usage reserve)"]],
+    [
+      "retro without hooks",
+      doneWith("skipped"),
+      [...doneHead, "say retro skipped: needs Claude Code"],
     ],
     [
       "control chars never split a user line",
@@ -1114,7 +1290,7 @@ test("tick lines", () => {
   for (const [name, decided, head] of cases) {
     assert.deepEqual(linesOf(decided), [...head, ...tail], name);
   }
-  assert.throws(() => linesOf({ kind: "done", lines: ["DEC-1"], state }, null), RangeError);
+  assert.throws(() => linesOf(doneWith("recorded"), null), RangeError);
 });
 
 test("user lines ask, mixed lines relaunch", () => {

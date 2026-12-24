@@ -596,6 +596,37 @@ test("protocol keeps queue and deferred for the dispatcher", () => {
   );
 });
 
+test("protocol keeps work in progress", () => {
+  const rules = sectionOf(PROTOCOL_MD, "Rules");
+  const kept = bulletNaming(rules, "green behaviour");
+  const required = [
+    "after each green behaviour",
+    "commit on your WO branch",
+    "Conventional Commits subject",
+    "green only",
+    "never push",
+    "never `--no-verify`",
+    "leave it uncommitted",
+    "`git log {base}..HEAD`",
+    "`git status`",
+    "continue what is there",
+    "never reset",
+    "never recreate",
+    "`flow.ts open {book} WO-n`",
+  ];
+
+  assert.deepEqual(missingFrom(kept, required), []);
+  assert.deepEqual(missingFrom(bulletNaming(rules, "Squash ="), ["WO = one commit"]), []);
+  assert.deepEqual(
+    missingFrom(bulletNaming(sectionOf(join(AGENTS, "engineer.md"), "Bar"), "green behaviour"), [
+      "commit on your WO branch",
+      "never push",
+      "never `--no-verify`",
+    ]),
+    [],
+  );
+});
+
 test("cto charter covers the steering work order", () => {
   const charter = unwrapped(sectionOf(ROLES_MD, "cto"));
   const required = [

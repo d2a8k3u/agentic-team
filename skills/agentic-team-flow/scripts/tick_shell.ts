@@ -19,6 +19,7 @@ import {
   parseHeader,
   parseMark,
   problemsAt,
+  RETRO_MISSING,
   type Rules,
   renderEntry,
   runProblems,
@@ -61,9 +62,10 @@ import { dateOf, stampOf } from "./stamp.ts";
 import { refreshStatusOrWarn } from "./status_shell.ts";
 import { utf8OrNull } from "./text.ts";
 import {
+  BOOK_NAME,
   type Decision,
-  DIAGNOSTIC_TITLE,
   decide,
+  type FlowWork,
   fixLines,
   isNumberingTail,
   type LaunchArgs,
@@ -80,6 +82,7 @@ import {
   type RunStop,
   renderMarker,
   renderState,
+  retroToClose,
   TICK_STATE_MAX_BYTES,
   TICK_STATE_NAME,
   type TickState,
@@ -118,10 +121,7 @@ const OPTIONS = {
 const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed", "queue"];
 const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID] [--woken]`;
 const SKILL_DIR = dirname(import.meta.dirname);
-const BOOK_NAME = "book.md";
 const MARKER_NAME = "flow-active";
-const DIAGNOSTIC_ASSIGNEE = "cto";
-const DIAGNOSTIC_DONE_WHEN = "Done when: DONE names the owner's WO or Next none";
 const FAILURE_TEXT_MAX_BYTES = 1_048_576;
 const BRIEF_MAX_BYTES = 1_048_576;
 const STDIN_DESCRIPTOR = 0;
@@ -200,6 +200,13 @@ interface ExtendedBook extends ParsedBook {
 interface JudgedBook extends ParsedBook {
   readonly kind: "judged";
   readonly problems: readonly string[];
+}
+
+interface FlowEntry {
+  readonly kind: "WO" | "DEC";
+  readonly assignee: string | null;
+  readonly title: string;
+  readonly fields: readonly string[];
 }
 
 interface ChangedBook {
@@ -374,13 +381,16 @@ function settled(
       : queueStep(step, asRead, rules);
   if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
   if (queue.kind === "changed") return changedAsk(step, queue.text, []);
-  const view = bookView(queue.book.text, queue.book.entries);
   const problems = [
     ...problemsAt(queue.book.problems, shownLine),
     ...packetsProblems(dirname(site.book), rules.roles),
   ];
-  const { pausedAt } = queuePosition(view.entries);
+  const { pausedAt } = queuePosition(queue.book.entries);
   const planUnused = pausedAt !== null || problems.length > 0;
+  const appendable = !planUnused && runLines.length === 0;
+  const judged = appendable ? closedRetro(step, queue.book, state, rules) : queue.book;
+  if (judged.kind === "changed") return changedAsk(step, judged.text, queue.applied);
+  const view = bookView(judged.text, judged.entries);
   const plan = planUnused ? NO_PLAN : planRead(view.entries, site.book);
   if (plan.kind === "refused") return shellAsk(site, [plan.line], queue.applied);
   const decision = decide(
@@ -398,11 +408,12 @@ function settled(
       statePresent: state !== null,
       roles: rules.roles,
       pausedAt,
+      hooksRun: step.host.sessionId !== null,
     },
     returnedOf(command.run, step.failure),
     state,
   );
-  const final = viewAfterDiagnostic(step, decision, queue.book, view, rules);
+  const final = viewAfterOpening(step, decision, judged, view, rules);
   if (final.kind === "changed") return changedAsk(step, final.text, queue.applied);
   if (launchesIdleFlow(decision, command.run, state)) sealBook(site.book, step.host.err);
   const enactedNow = enacted(step, header, rules, decision, { view: final.view, problems });
@@ -410,7 +421,7 @@ function settled(
 }
 
 function launchesIdleFlow(decision: Decision, run: ReturnedRun, prior: TickState | null): boolean {
-  if (decision.kind !== "launch" || decision.mode !== "fresh") return false;
+  if (decision.kind !== "launch" || decision.mode !== "fresh" || decision.retro) return false;
   return run.kind === "marked" || prior?.phase !== "launched";
 }
 
@@ -561,19 +572,17 @@ function returnedOf(run: ReturnedRun, failure: string): Returned {
   return run.kind === "marked" ? { kind: "run", stop: run.stop, failure } : { kind: "none" };
 }
 
-function viewAfterDiagnostic(
+function viewAfterOpening(
   step: Step,
   decision: Decision,
   judged: ParsedBook,
   view: BookView,
   rules: Rules,
 ): ViewedBook | ChangedBook {
-  if (decision.kind !== "launch" || decision.diagnostic === null) return { kind: "viewed", view };
-  const stamp = stampOf(step.now);
-  const diagnosed = appendDiagnostic(step.site.book, judged, decision.diagnostic, stamp, rules);
-  if (diagnosed.kind === "changed") return diagnosed;
-  refreshStatusOrWarn(step.site.book, diagnosed.text, step.now, step.host.err);
-  return { kind: "viewed", view: bookView(diagnosed.text, diagnosed.entries) };
+  if (decision.kind !== "launch" || decision.opens === null) return { kind: "viewed", view };
+  const extended = appendFlowWork(step, judged, decision.opens, rules);
+  if (extended.kind === "changed") return extended;
+  return { kind: "viewed", view: bookView(extended.text, extended.entries) };
 }
 
 function enacted(
@@ -640,22 +649,53 @@ function placeMarker(markerPath: string, marker: Marker | null): void {
   }
 }
 
-function appendDiagnostic(
-  book: string,
+function appendFlowWork(
+  step: Step,
   judged: ParsedBook,
-  diagnostic: string,
-  stamp: string,
+  work: FlowWork,
   rules: Rules,
 ): ExtendedBook | ChangedBook {
-  const number = (highestNumbers(judged.entries).get("WO") ?? 0) + 1;
-  const parties = { author: FLOW, assignee: DIAGNOSTIC_ASSIGNEE };
-  const fields = [`Read: ${BOOK_NAME}`, `Do: ${diagnostic}`, DIAGNOSTIC_DONE_WHEN];
-  const entry = renderEntry("WO", number, stamp, parties, DIAGNOSTIC_TITLE, fields);
+  const { title, assignee, read } = work;
+  const fields = [`Read: ${read}`, `Do: ${work.work}`, `Done when: ${work.doneWhen}`];
+  return appendFlowEntry(step, judged, { kind: "WO", assignee, title, fields }, rules);
+}
+
+function closedRetro(
+  step: Step,
+  judged: JudgedBook,
+  state: TickState | null,
+  rules: Rules,
+): JudgedBook | ExtendedBook | ChangedBook {
+  const workOrder = retroToClose(judged.entries, state);
+  if (workOrder === null) return judged;
+  const fields = [
+    `Decision: ${RETRO_MISSING}`,
+    `Why: ${workOrder} has no DONE after its run`,
+    `By: ${FLOW}`,
+    `Answers: ${workOrder}`,
+  ];
+  const entry = { kind: "DEC", assignee: null, title: "Retro missing", fields } as const;
+  return appendFlowEntry(step, judged, entry, rules);
+}
+
+function appendFlowEntry(
+  step: Step,
+  judged: ParsedBook,
+  { kind, assignee, title, fields }: FlowEntry,
+  rules: Rules,
+): ExtendedBook | ChangedBook {
+  const number = (highestNumbers(judged.entries).get(kind) ?? 0) + 1;
+  const parties = { author: FLOW, assignee };
+  const entry = renderEntry(kind, number, stampOf(step.now), parties, title, fields);
   const { addition, problems } = checkedAddition(judged.text, entry, rules);
   if (problems.length > 0) {
-    throw new RangeError(`diagnostic work order rejected: ${problems.join("; ")}`);
+    throw new RangeError(`flow entry '${title}' rejected: ${problems.join("; ")}`);
   }
-  return appendToJudged(book, judged.text, addition);
+  const extended = appendToJudged(step.site.book, judged.text, addition);
+  if (extended.kind === "extended") {
+    refreshStatusOrWarn(step.site.book, extended.text, step.now, step.host.err);
+  }
+  return extended;
 }
 
 function bookView(text: string, entries: readonly Entry[]): BookView {

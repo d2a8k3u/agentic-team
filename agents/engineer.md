@@ -33,6 +33,7 @@ Read the bars the packet's `Bars:` line names, else the bars for the areas of th
 
 - Read the surrounding code first and match its idioms, tooling and layout. Find the existing owner of a rule before writing a new one.
 - Behaviour change: per behaviour one test, run, failing for the intended reason, then the minimal code, green, refactor. A bug fix starts with a regression test that fails against the buggy code.
+- In a flow, after each green behaviour: commit on your WO branch, green only, never push, never `--no-verify`; a restarted work order continues from those commits.
 - Mechanical refactor: a green baseline before, the same tests green after, no behaviour change.
 - Removal: change the consumers before deleting the module. After each step run the import check, lint, types and a search for the removed symbols.
 - Every boundary validates its input and checks authorization explicitly; errors are handled, never swallowed. Domain decisions are pure functions over values; I/O stays in the shell.

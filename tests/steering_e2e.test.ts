@@ -5,17 +5,21 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import {
-  type Entry,
   highestNumbers,
   type Kind,
-  parseBook,
-  parseMark,
   resolvers,
 } from "../skills/agentic-team-flow/scripts/book_core.ts";
 import { stampOf } from "../skills/agentic-team-flow/scripts/stamp.ts";
-import { type AgentCall, runDriver } from "./driver_support.ts";
+import {
+  assertHealthy,
+  type CrewRun,
+  crewRun,
+  entriesOf,
+  printed,
+  script,
+} from "./crew_support.ts";
 import { agentCall, guard, SESSION_ID } from "./guard_support.ts";
-import { gitRepo, runNode, tempDir } from "./support.ts";
+import { gitRepo, tempDir } from "./support.ts";
 import {
   appendEntries,
   at,
@@ -23,12 +27,10 @@ import {
   entry,
   type Flow,
   flowWith,
-  launchJson,
   markOf,
   returnedFrom,
   runnableLines,
   runTick,
-  SKILL_DIR,
   shown,
   type Verdict,
   written,
@@ -44,8 +46,6 @@ const STEER_APPLIED = "applied queue-1 · steer · use postgres\\nkeep the old i
 const APPLIES_LATER = "applies when the next agent finishes";
 const HOLD = "hold · queue 1 waiting";
 const QUEUE_EMPTY = '{"version":1,"entries":[]}\n';
-const BOOK_CALL = /`node \S+\/book\.ts ([^`]+)`/gu;
-const LINES_BEFORE_WORK = 2;
 const QUEUE_RANGE = /^queue (?<first>\d+)-(?<last>\d+) · /u;
 const DEFERRED_LINE = /^deferred (?<key>[0-9a-f]{32}) · /u;
 const RECORD_NAME = /^[0-9a-f]{32}\.json$/u;
@@ -60,23 +60,6 @@ const AFTER_RESET_STEP = 5;
 const FIRST_TO_FINISH = "WO-4";
 const STEERING_LINE = "WO-12 → cto · Steering";
 const GATE = "WO-18";
-
-interface ScriptRun {
-  readonly status: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-interface CrewRun {
-  readonly stop: string;
-  readonly items: readonly string[];
-  readonly started: readonly string[];
-  readonly nextAfter: ReadonlyMap<string, readonly string[]>;
-  readonly dispatcherEntries: number;
-}
-
-type Work = (workOrders: readonly string[]) => Promise<string> | string;
-type Crew = Readonly<Record<string, Work>>;
 
 function buildOrder(flow: Flow, id: string, title: string, ...extraFields: string[]): string {
   return entry(
@@ -171,25 +154,6 @@ function userFiles(flow: Flow): readonly (string | null)[] {
   return [flow.book, briefOf(flow), queueOf(flow)].map(textOf);
 }
 
-function entriesOf(flow: Flow): readonly Entry[] {
-  return parseBook(readFileSync(flow.book, "utf8")).entries;
-}
-
-function script(name: string, args: readonly string[], input = ""): ScriptRun {
-  return runNode(join(SKILL_DIR, "scripts", name), args, { input });
-}
-
-function printed(name: string, args: readonly string[], input?: string): readonly string[] {
-  const { status, stdout, stderr } = script(name, args, input);
-  assert.deepEqual({ status, stderr }, { status: 0, stderr: "" }, `${name} ${args[0]}: ${stdout}`);
-  return stdout.trimEnd().split("\n");
-}
-
-function assertHealthy(flow: Flow): void {
-  assert.deepEqual(printed("book.ts", ["check", flow.book]), ["ok"]);
-  assert.equal(existsSync(flow.runStop), false);
-}
-
 function tickAt(flow: Flow, step: number, call: Partial<Call> = {}): Verdict {
   return runTick(flow, { now: at(step), sessionId: SESSION_ID, ...call });
 }
@@ -208,50 +172,6 @@ function meetingOf(size: number): () => Promise<void> {
     arrived += 1;
     if (arrived === size) open();
     return everyoneArrived;
-  };
-}
-
-async function agentResult({ prompt, options }: AgentCall, crew: Crew) {
-  const [role = "", ...ids] = options.label.split(/,? /u);
-  const work = crew[role];
-  assert.ok(work !== undefined, `agent nobody expected: ${options.label}`);
-  const [start = [], finish = [], next = []] = [...prompt.matchAll(BOOK_CALL)].map(
-    ([, args = ""]) => args.split(" "),
-  );
-  assert.deepEqual(printed("book.ts", start), ["ok"], options.label);
-  const handedTo = await work(ids);
-  return {
-    reply: ids.map((id) => `${id} done → ${handedTo}`).join("\n"),
-    check: printed("book.ts", finish).join("\n"),
-    next: printed("book.ts", next).join("\n"),
-  };
-}
-
-async function crewRun(flow: Flow, launched: Verdict, crew: Crew): Promise<CrewRun> {
-  const nextAfter = new Map<string, readonly string[]>();
-  const args: Record<string, string> = JSON.parse(launchJson(launched));
-  let failRun = (_error: unknown) => {};
-  const failedAgent = new Promise<never>((_resolve, reject) => {
-    failRun = reject;
-  });
-  const driven = runDriver(args, async (call) => {
-    try {
-      const returned = await agentResult(call, crew);
-      nextAfter.set(call.options.label, returned.next.split("\n").slice(LINES_BEFORE_WORK));
-      return returned;
-    } catch (error) {
-      failRun(error);
-      throw error;
-    }
-  });
-  const { result, calls } = await Promise.race([driven, failedAgent]);
-  const writtenDuringRun = entriesOf(flow).slice(parseMark(markOf(launched)).entries);
-  return {
-    stop: result.stop,
-    items: result.items,
-    started: calls.map((call) => call.options.label),
-    nextAfter,
-    dispatcherEntries: writtenDuringRun.filter(({ author }) => author === "dispatcher").length,
   };
 }
 
@@ -476,6 +396,15 @@ function lastRun(flow: Flow, launched: Verdict): Promise<CrewRun> {
   });
 }
 
+function retroRun(flow: Flow, launched: Verdict): Promise<CrewRun> {
+  return crewRun(flow, launched, {
+    retro: ([workOrder = ""]) => {
+      printed("retro.ts", ["record", flow.book, workOrder], "No candidates: clean run\n");
+      return "none";
+    },
+  });
+}
+
 function dataDirWithReset(resetStep: number): string {
   const data = tempDir();
   const resetsAt = at(resetStep).getTime() / MS_PER_SECOND;
@@ -629,7 +558,9 @@ test("steering, deferral and pause through to an accepted handover", async () =>
   assertHealthy(flow);
 
   acceptHandover(flow);
-  const finished = tickAt(flow, AFTER_RESET_STEP);
+  const retro = tickAt(flow, AFTER_RESET_STEP);
+  const fourth = await retroRun(flow, retro);
+  const finished = tickAt(flow, AFTER_RESET_STEP, returnedFrom(retro, fourth.stop));
   const status = readFileSync(join(flow.dir, "status.md"), "utf8").split("\n");
 
   assert.equal(shown(finished)[0], "done");
@@ -638,8 +569,8 @@ test("steering, deferral and pause through to an accepted handover", async () =>
   assertHealthy(flow);
   assert.deepEqual(appliedSeqs(flow), [1, 2, 3]);
   assert.deepEqual(
-    [first, second, third].map(({ dispatcherEntries }) => dispatcherEntries),
-    [0, 0, 0],
+    [first, second, third, fourth].map(({ dispatcherEntries }) => dispatcherEntries),
+    [0, 0, 0, 0],
   );
 });
 

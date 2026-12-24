@@ -70,7 +70,7 @@ export function logAfter(log: RestartLog, step: TickStep): RestartLog {
     case "wait":
       return verdict.far ? withPending(log, "stop") : log;
     case "launch":
-      return afterLaunch(log, step);
+      return verdict.retro ? log : afterLaunch(log, step);
     case "done":
     case "held":
       return log;

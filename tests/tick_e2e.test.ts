@@ -146,6 +146,14 @@ const HANDOVER_APPROVAL = entry(
   "Answers: WO-8",
 );
 
+const RETRO_RESULT = entry(
+  written(6, "DONE-7", "retro", "Retro recorded"),
+  "Closes: WO-9",
+  "Result: 1 candidates",
+  "Evidence: retro/DEC-3.md",
+  "Next: none",
+);
+
 test("design gate to accepted handover", () => {
   const flow = flowWith(HEADER, DESIGN);
   const tickAt = (step: number, call: Partial<Call> = {}): Verdict =>
@@ -162,12 +170,14 @@ test("design gate to accepted handover", () => {
   appendEntries(flow, ...RUN_UNTIL_HANDOVER_GATE);
   const handoverGate = tickAt(5, returnedFrom(diagnosed, "user"));
   appendEntries(flow, HANDOVER_APPROVAL);
-  const finished = tickAt(6);
+  const retro = tickAt(6);
+  appendEntries(flow, RETRO_RESULT);
+  const finished = tickAt(6, returnedFrom(retro, "idle"));
 
-  const verdicts = [designGate, build, afterDeath, diagnosed, handoverGate, finished];
+  const verdicts = [designGate, build, afterDeath, diagnosed, handoverGate, retro, finished];
   assert.deepEqual(
     verdicts.map((verdict) => shown(verdict)[0]),
-    ["ask user", "relaunch", "relaunch", "relaunch", "ask user", "done"],
+    ["ask user", "relaunch", "relaunch", "relaunch", "ask user", "relaunch", "done"],
   );
   assert.equal(shown(designGate)[1], "WO-2 → user · Plan gate");
   assert.equal(launchOf(build).stage, "build-1");
@@ -182,6 +192,7 @@ test("design gate to accepted handover", () => {
   assert.equal(storedState(flow).deaths, 1);
   assert.deepEqual(runnableLines(diagnosed), ["WO-5 → cto · Stalled flow"]);
   assert.equal(shown(handoverGate)[1], "WO-8 → user · Handover gate");
+  assert.deepEqual(runnableLines(retro), ["WO-9 → retro · Retro"]);
   assert.equal(shown(finished)[1], `say handover ${flow.dir}/handover.md accepted by DEC-3`);
   assert.equal(readFileSync(flow.book, "utf8").match(DIAGNOSTIC_HEADER)?.length, 1);
   assert.equal(existsSync(flow.marker), false);

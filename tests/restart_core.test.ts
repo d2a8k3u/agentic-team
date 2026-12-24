@@ -16,7 +16,8 @@ const NOW = 1_798_000_000;
 const ENTRIES = 10;
 const APPROVED_AT = 4;
 const RESTARTS_MAX_BYTES = 65_536;
-const LAUNCH: Verdict = { kind: "launch", mode: "fresh", diagnostic: null };
+const LAUNCH: Verdict = { kind: "launch", mode: "fresh", opens: null, retro: false };
+const RETRO_LAUNCH: Verdict = { ...LAUNCH, retro: true };
 const NEAR_WAIT: Verdict = { kind: "wait", until: NOW + 60, far: false };
 const FAR_WAIT: Verdict = { kind: "wait", until: NOW + 200_000, far: true };
 const PAUSED: Verdict = { kind: "ask", lines: [], runStop: false, paused: true, cause: "user" };
@@ -79,9 +80,15 @@ test("each cause counts once", () => {
       "held and done",
       [
         step({ kind: "held", pid: 1, seen: true }, { priorPhase: "launched" }),
-        step({ kind: "done", lines: [] }, AFTER_RUN),
+        step({ kind: "done", accepted: "DEC-1", retro: "recorded" }, AFTER_RUN),
       ],
       [],
+    ],
+    ["retro after a passed wait", [step(RETRO_LAUNCH, { priorPhase: "waiting" })], []],
+    [
+      "retro between an ask and its relaunch",
+      [step(asked("failure")), step(RETRO_LAUNCH), step(LAUNCH)],
+      ["failure"],
     ],
   ];
 

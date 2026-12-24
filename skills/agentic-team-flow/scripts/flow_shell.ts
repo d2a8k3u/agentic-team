@@ -409,6 +409,9 @@ export function openWorkOrder(
   } else {
     ignoreInMainCheckout(dirname(worktree));
     const git = gitAt(flow.root, [], deadlineAt);
+    if (worktreeBranches(flow.root, deadlineAt).has(resolvePath(worktree))) {
+      git.output("worktree", "remove", worktree);
+    }
     if (branchExists(flow.root, branch, deadlineAt)) {
       git.output("worktree", "add", "--quiet", worktree, branch);
     } else {

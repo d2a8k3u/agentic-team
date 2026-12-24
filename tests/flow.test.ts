@@ -14,6 +14,7 @@ import {
   realpathSync,
   renameSync,
   rmdirSync,
+  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -909,6 +910,45 @@ describe("GitFlowTest", () => {
 
     const expected = [0, f.promptLine("WO-1"), ""];
     assert.deepEqual([first, second], [expected, expected]);
+  });
+
+  test("reopened work order continues where it stopped", async () => {
+    const f = new GitFlowFixture();
+    const opened = await f.flow("open", "WO-1");
+    const worktree = f.worktree("WO-1");
+    commitFile(worktree, "app/first.py", "ON = 1\n", "feat(app): first");
+    const tip = commitFile(worktree, "app/second.py", "ON = 1\n", "feat(app): second");
+    writeFileSync(join(worktree, "app", "third.py"), "ON = 1\n");
+
+    const reopened = await f.flow("open", "WO-1");
+
+    assert.deepEqual(reopened, opened);
+    assert.deepEqual(reopened, [0, f.promptLine("WO-1"), ""]);
+    assert.equal(git(worktree, "branch", "--show-current"), `flow/${SLUG}-WO-1`);
+    assert.equal(git(worktree, "rev-parse", "--short", "HEAD"), tip);
+    assert.equal(git(worktree, "rev-list", "--count", `${FLOW_BRANCH}..HEAD`), "2");
+    assert.equal(readFileSync(join(worktree, "app", "third.py"), "utf8"), "ON = 1\n");
+  });
+
+  test("deleted worktree folder comes back with its commits", async () => {
+    const f = new GitFlowFixture();
+    for (const workOrder of ["WO-1", "WO-2", "WO-3"]) await f.flow("open", workOrder);
+    const tip = commitFile(f.worktree("WO-1"), "app/first.py", "ON = 1\n", "feat(app): first");
+    const registered = (): readonly string[] =>
+      git(f.root, "worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree "))
+        .sort();
+    const before = registered();
+    for (const workOrder of ["WO-1", "WO-3"]) rmSync(f.worktree(workOrder), { recursive: true });
+
+    const reopened = await f.flow("open", "WO-1");
+
+    assert.deepEqual(reopened, [0, f.promptLine("WO-1"), ""]);
+    assert.equal(git(f.worktree("WO-1"), "branch", "--show-current"), `flow/${SLUG}-WO-1`);
+    assert.equal(git(f.worktree("WO-1"), "rev-parse", "--short", "HEAD"), tip);
+    assert.deepEqual(registered(), before);
+    assert.equal(existsSync(f.worktree("WO-3")), false);
   });
 
   test("two flows in one repository keep their own refs", async () => {

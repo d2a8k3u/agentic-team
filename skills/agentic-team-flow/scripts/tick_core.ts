@@ -1,18 +1,25 @@
 import { dirname } from "node:path";
 import {
+  CTO,
   type Entry,
   FLOW,
   IDLE,
+  kindOf,
   LINE_CHAR_CAP,
   landedRecordOf,
   MARK_PATTERN,
+  openEntries,
   parseMark,
+  RETRO_MISSING,
+  RETRO_ROLE,
+  RETRO_TITLE,
   referenceTokens,
   resolvers,
   USER,
   unfinishedWorkIds,
 } from "./book_core.ts";
 import { formatInZone, type LimitHit, limitHitOf } from "./reset_core.ts";
+import { RETRO_DIR_NAME, retroFileName, retroOrderOf } from "./retro_core.ts";
 import { acceptedHandover, STAGE_PATTERN } from "./stage_core.ts";
 import {
   fieldsOf,
@@ -28,6 +35,7 @@ export const SEVEN_DAY_RESERVE_PERCENT = 95;
 export const DEATHS_RELAUNCHED_PER_STAGE = 2;
 export const FAR_RESET_SECONDS = 86_400;
 export const DIAGNOSTIC_TITLE = "Stalled flow";
+export const BOOK_NAME = "book.md";
 export const TICK_STATE_NAME = "tick.json";
 export const TICK_STATE_MAX_BYTES = 65_536;
 export const MARKER_MAX_BYTES = 4_096;
@@ -48,6 +56,7 @@ const NO_IDS = "none";
 const IDS_SHOWN_PER_LIST = 6;
 const DIAGNOSTIC_MAX_CHARS = 190;
 const DIAGNOSTIC_ASK = "name the owner's missing step";
+const DIAGNOSTIC_DONE_WHEN = "DONE names the owner's WO or Next none";
 const SAY_PREFIX = "say ";
 const LINE_BREAKING_CHAR = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const SAY_LINES_MAX = 20;
@@ -65,7 +74,10 @@ const PID_MAX = 2_147_483_647;
 const SESSION_ID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
 const HELD_PHASES: ReadonlySet<TickState["phase"]> = new Set(["launched", "waiting"]);
-const SESSION_KEY = "session";
+const STATE_KEYS_ADDED_LATER = ["session", "retro"];
+const RETRO_KEYS = ["accepted", "runs"];
+const RETRO_SOURCES = "book*.md; compliance-audit*.md; td-review*.md";
+const DECISION_ID = /^DEC-[1-9]\d*$/u;
 const STATE_KEYS = [
   "version",
   "phase",
@@ -114,6 +126,18 @@ export interface TickState {
   readonly stall: Snapshot | null;
   readonly fixRun: boolean;
   readonly session: number | null;
+  readonly retro: RetroRun | null;
+}
+
+interface RetroRun {
+  readonly accepted: string;
+  readonly runs: 0 | 1;
+}
+
+interface SettledAcceptance {
+  readonly accepted: string;
+  readonly ordered: boolean;
+  readonly closedBy: string | null;
 }
 
 export interface Marker {
@@ -142,7 +166,18 @@ export interface TickFacts {
   readonly statePresent: boolean;
   readonly roles: ReadonlySet<string>;
   readonly pausedAt: string | null;
+  readonly hooksRun: boolean;
 }
+
+export interface FlowWork {
+  readonly title: string;
+  readonly assignee: string;
+  readonly read: string;
+  readonly work: string;
+  readonly doneWhen: string;
+}
+
+export type RetroOutcome = "recorded" | "missing" | "reserve" | "skipped";
 
 type LaunchMode = "fresh" | "fix";
 
@@ -152,7 +187,8 @@ export type Decision =
   | {
       readonly kind: "launch";
       readonly mode: LaunchMode;
-      readonly diagnostic: string | null;
+      readonly opens: FlowWork | null;
+      readonly retro: boolean;
       readonly state: TickState;
     }
   | {
@@ -169,7 +205,12 @@ export type Decision =
       readonly cause: AskCause;
       readonly state: TickState;
     }
-  | { readonly kind: "done"; readonly lines: readonly string[]; readonly state: TickState };
+  | {
+      readonly kind: "done";
+      readonly accepted: string;
+      readonly retro: RetroOutcome;
+      readonly state: TickState;
+    };
 
 type WithoutState<Decided> = Decided extends unknown ? Omit<Decided, "state"> : never;
 
@@ -242,6 +283,7 @@ function freshState(stage: string): TickState {
     stall: null,
     fixRun: false,
     session: null,
+    retro: null,
   };
 }
 
@@ -259,14 +301,15 @@ function launch(
   facts: TickFacts,
   state: TickState,
   mode: LaunchMode,
-  diagnostic: string | null,
+  opens: FlowWork | null,
 ): Decision {
   const reserveReset = reserveWait(facts.usage, facts.nowSeconds);
   if (reserveReset !== null) return wait(state, reserveReset, facts.nowSeconds);
   return {
     kind: "launch",
     mode,
-    diagnostic,
+    opens,
+    retro: false,
     state: { ...state, phase: "launched", waitUntil: null },
   };
 }
@@ -373,6 +416,16 @@ function stallLists(snapshot: Snapshot, shownMax: number): string {
   ].join(" · ");
 }
 
+function diagnosticWork(snapshot: Snapshot): FlowWork {
+  return {
+    title: DIAGNOSTIC_TITLE,
+    assignee: CTO,
+    read: BOOK_NAME,
+    work: diagnosticText(snapshot),
+    doneWhen: DIAGNOSTIC_DONE_WHEN,
+  };
+}
+
 function diagnosticText(snapshot: Snapshot): string {
   const textWith = (shownMax: number): string =>
     `stalled flow: ${stallLists(snapshot, shownMax)} · landed ${snapshot.landed}; ${DIAGNOSTIC_ASK}`;
@@ -394,8 +447,8 @@ function stallDecision(
     return ask(state, [`stalled flow: ${stallLists(snapshot, IDS_SHOWN_PER_LIST)}`], "stall");
   }
   const diagnosticOpen = [...diagnostics].some((id) => !resolved.has(id));
-  const diagnostic = diagnosticOpen ? null : diagnosticText(snapshot);
-  return launch(facts, { ...state, stall: snapshot }, "fresh", diagnostic);
+  const opens = diagnosticOpen ? null : diagnosticWork(snapshot);
+  return launch(facts, { ...state, stall: snapshot }, "fresh", opens);
 }
 
 function markTokenOf(next: string): string | null {
@@ -425,24 +478,67 @@ function progressed(facts: TickFacts, state: TickState, diagnostics: ReadonlySet
     .some((entry) => !isDiagnosticWork(entry, diagnostics));
 }
 
-function idleDecision(
-  facts: TickFacts,
-  state: TickState,
-  diagnostics: ReadonlySet<string>,
-): Decision {
-  const accepting = acceptedHandover(facts.entries);
-  const unfinished = unfinishedWorkIds(facts.entries, resolvers(facts.entries));
-  if (accepting !== null && unfinished.size === 0 && facts.unverified.length === 0) {
-    if (!facts.statePresent) return ask(state, [STATE_MISSING], "failure");
-    return { kind: "done", lines: [accepting.id], state: { ...state, phase: "done" } };
-  }
-  return stallDecision(facts, state, diagnostics);
+function settledAcceptance(facts: TickFacts): SettledAcceptance | null {
+  const { entries, problems, unverified } = facts;
+  const accepting = acceptedHandover(entries);
+  if (accepting === null || problems.length > 0 || unverified.length > 0) return null;
+  const resolved = resolvers(entries);
+  if (openEntries(entries, "Q", resolved).length > 0) return null;
+  const order = retroOrderOf(entries, accepting.id);
+  const unfinished = [...unfinishedWorkIds(entries, resolved)];
+  if (unfinished.some((id) => id !== order?.id)) return null;
+  const closedBy = order === null ? null : (resolved.get(order.id) ?? null);
+  return { accepted: accepting.id, ordered: order !== null, closedBy };
+}
+
+function retroWork(accepted: string): FlowWork {
+  return {
+    title: RETRO_TITLE,
+    assignee: RETRO_ROLE,
+    read: `${accepted}; ${RETRO_SOURCES}`,
+    work: "candidate fixes from what cost restarts, FAILs, gaps, Qs → retro.ts record",
+    doneWhen: "retro.ts record printed the DONE id",
+  };
+}
+
+function retroDecision(facts: TickFacts, state: TickState): Decision | null {
+  const settled = settledAcceptance(facts);
+  if (settled === null || !facts.statePresent) return null;
+  const { accepted, ordered, closedBy } = settled;
+  const runs = state.retro?.accepted === accepted ? state.retro.runs : 0;
+  const done = (retro: RetroOutcome, runsAfter: RetroRun["runs"] = runs): Decision => ({
+    kind: "done",
+    accepted,
+    retro,
+    state: { ...state, phase: "done", retro: { accepted, runs: runsAfter } },
+  });
+  if (closedBy !== null) return done(kindOf(closedBy) === "DONE" ? "recorded" : "missing");
+  if (!facts.hooksRun) return done("skipped");
+  if (runs === 1) return done("missing");
+  if (reserveWait(facts.usage, facts.nowSeconds) !== null) return done("reserve", 1);
+  return {
+    kind: "launch",
+    mode: "fresh",
+    opens: ordered ? null : retroWork(accepted),
+    retro: true,
+    state: { ...state, phase: "launched", retro: { accepted, runs: 1 } },
+  };
+}
+
+export function retroToClose(entries: readonly Entry[], state: TickState | null): string | null {
+  const retro = state?.retro ?? null;
+  if (retro === null || retro.runs === 0) return null;
+  const order = retroOrderOf(entries, retro.accepted);
+  return order === null || resolvers(entries).has(order.id) ? null : order.id;
 }
 
 function bookDecision(facts: TickFacts, returnedRun: boolean, state: TickState): Decision {
+  if (!facts.statePresent && settledAcceptance(facts) !== null) {
+    return ask(state, [STATE_MISSING], "failure");
+  }
   const diagnostics = diagnosticIds(facts.entries);
   const next = nextLines(facts.next);
-  if (next.length === 1 && next[0] === IDLE) return idleDecision(facts, state, diagnostics);
+  if (next.length === 1 && next[0] === IDLE) return stallDecision(facts, state, diagnostics);
   const lines = next.filter((line) => !diagnostics.has(lineId(line)));
   if (lines.length > 0 && lines.every(isUserLine)) return ask(state, lines, "user");
   if (returnedRun && !progressed(facts, state, diagnostics)) {
@@ -492,6 +588,19 @@ function askLines(lines: readonly string[]): readonly string[] {
   return lines.length > 0 && lines.every(isUserLine) ? lines : sayLines(lines);
 }
 
+function retroText(outcome: RetroOutcome, recordedPath: string): string {
+  switch (outcome) {
+    case "recorded":
+      return `retro ${recordedPath}`;
+    case "missing":
+      return RETRO_MISSING;
+    case "reserve":
+      return `${RETRO_MISSING} (usage reserve)`;
+    case "skipped":
+      return "retro skipped: needs Claude Code";
+  }
+}
+
 function verdictLines(
   verdict: Verdict,
   args: LaunchArgs | null,
@@ -510,10 +619,12 @@ function verdictLines(
       return ["ask user", ...askLines(verdict.lines), ...(verdict.paused ? [PAUSED_KEYWORD] : [])];
     case "done": {
       const flowDir = dirname(requiredArgs(args, verdict.kind).book);
-      const accepted = verdict.lines.map(
-        (id) => `handover ${flowDir}/${HANDOVER_NAME} accepted by ${id}`,
-      );
-      return ["done", ...sayLines(accepted)];
+      const { accepted, retro } = verdict;
+      return [
+        "done",
+        sayLine(`handover ${flowDir}/${HANDOVER_NAME} accepted by ${accepted}`),
+        sayLine(retroText(retro, `${flowDir}/${RETRO_DIR_NAME}/${retroFileName(accepted)}`)),
+      ];
     }
     case "held": {
       const sighting = verdict.seen ? HELD_SEEN : HELD_UNSEEN;
@@ -573,7 +684,16 @@ export function renderState(state: TickState): string {
   assertState(state);
   const { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun } = state;
   const fields = { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
-  return `${JSON.stringify({ ...fields, session: state.session })}\n`;
+  return `${JSON.stringify({ ...fields, session: state.session, retro: state.retro })}\n`;
+}
+
+function retroFrom(value: unknown): RetroRun | null | undefined {
+  if (value === null) return null;
+  const fields = fieldsOf(value);
+  if (fields === null || !hasExactKeys(fields, RETRO_KEYS)) return undefined;
+  const { accepted, runs } = fields;
+  if (typeof accepted !== "string" || !DECISION_ID.test(accepted)) return undefined;
+  return runs === 0 || runs === 1 ? { accepted, runs } : undefined;
 }
 
 function idsFrom(value: unknown): readonly string[] | null {
@@ -632,14 +752,16 @@ export function parseState(text: string): TickState | null {
   const fields = fieldsOf(parsedJson(text));
   if (fields === null) return null;
   const { session = null } = fields;
-  const keys = fields.session === undefined ? STATE_KEYS : [...STATE_KEYS, SESSION_KEY];
-  if (!hasExactKeys(fields, keys) || !(session === null || isPid(session))) return null;
+  const added = STATE_KEYS_ADDED_LATER.filter((key) => fields[key] !== undefined);
+  if (!hasExactKeys(fields, [...STATE_KEYS, ...added])) return null;
+  if (!(session === null || isPid(session))) return null;
+  const retro = retroFrom(fields.retro ?? null);
   const { version, waitUntil, stage, deaths, unknownResets, fixRun } = fields;
   const phase = PHASES.find((candidate) => candidate === fields.phase);
   const launch = launchFrom(fields.launch);
   const stall = snapshotFrom(fields.stall);
   if (version !== STATE_VERSION || phase === undefined) return null;
-  if (launch === undefined || stall === undefined) return null;
+  if (launch === undefined || stall === undefined || retro === undefined) return null;
   if (!(waitUntil === null || isEpoch(waitUntil)) || (phase === "waiting" && waitUntil === null)) {
     return null;
   }
@@ -656,6 +778,7 @@ export function parseState(text: string): TickState | null {
     stall,
     fixRun,
     session,
+    retro,
   };
 }
 
@@ -821,6 +944,8 @@ export function decide(facts: TickFacts, returned: Returned, state: TickState | 
   if (facts.pausedAt !== null) {
     return pausedAsk(state ?? freshState(facts.stage), facts.pausedAt, facts.slug);
   }
+  const retro = retroDecision(facts, { ...start, fixRun: false, waitUntil: null });
+  if (retro !== null) return retro;
   if (facts.problems.length > 0) return problemsDecision(facts, returned, start);
   const settled = { ...start, fixRun: false };
   const failure = failureOf(returned);

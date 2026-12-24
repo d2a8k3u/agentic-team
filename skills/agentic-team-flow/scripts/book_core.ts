@@ -25,6 +25,7 @@ const PLANNER = "planner";
 const PRODUCT_ANALYST = "product-analyst";
 export const QA_VERIFIER = "qa-verifier";
 export const COMPLIANCE_AUDITOR = "compliance-auditor";
+export const RETRO_ROLE = "retro";
 export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]);
 export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
 export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
@@ -657,7 +658,7 @@ export function parseBook(text: string): {
   return { entries, problems: allProblems };
 }
 
-function kindOf(entryId: string): string {
+export function kindOf(entryId: string): string {
   const dash = entryId.lastIndexOf("-");
   return dash === -1 ? entryId : entryId.slice(0, dash);
 }
@@ -805,9 +806,37 @@ function resolutionProblems(entries: readonly Entry[]): string[] {
   return problems;
 }
 
-function workOrderClosureProblems(entries: readonly Entry[]): string[] {
+export function isRetroOrder(entry: Entry): boolean {
+  return (
+    entry.kind === "WO" &&
+    entry.author === FLOW &&
+    entry.assignee === RETRO_ROLE &&
+    entry.title === RETRO_TITLE
+  );
+}
+
+function closesMissingRetro(entry: Entry, byId: ReadonlyMap<string, Entry>): boolean {
+  if (entry.kind !== "DEC" || entry.author !== FLOW) return false;
+  if (decisionText(entry) !== RETRO_MISSING) return false;
+  const [answer, ...others] = fieldTokens(entry, "Answers");
+  if (answer === undefined || others.length > 0) return false;
+  const [, answeredId] = answer;
+  const answered = byId.get(answeredId);
+  return answered !== undefined && isRetroOrder(answered) && answered.line < entry.line;
+}
+
+function workOrderClosureProblems(
+  entries: readonly Entry[],
+  byId: ReadonlyMap<string, Entry>,
+): string[] {
   return entries
-    .filter((entry) => entry.kind === "DEC" && entry.author !== DISPATCHER && !isWithdrawal(entry))
+    .filter(
+      (entry) =>
+        entry.kind === "DEC" &&
+        entry.author !== DISPATCHER &&
+        !isWithdrawal(entry) &&
+        !closesMissingRetro(entry, byId),
+    )
     .flatMap((entry) =>
       fieldTokens(entry, "Answers")
         .filter(([, token]) => token !== NO_REFERENCE && kindOf(token) === "WO")
@@ -1466,6 +1495,7 @@ function landedProblems(entries: readonly Entry[], byId: ReadonlyMap<string, Ent
   const landed = new Set<string>();
   for (const entry of entries) {
     if (entry.kind !== "DEC" || entry.author !== FLOW) continue;
+    if (closesMissingRetro(entry, byId)) continue;
     for (const [line, token] of fieldTokens(entry, "Answers")) {
       if (token === NO_REFERENCE) continue;
       problems.push(problem(line, `Answers: ${token}; a flow decision answers none`, entry));
@@ -1592,7 +1622,7 @@ export function checkBook(
   problems.push(
     ...numberingProblems(entries),
     ...resolutionProblems(entries),
-    ...workOrderClosureProblems(entries),
+    ...workOrderClosureProblems(entries, context.byId),
     ...withdrawalProblems(entries, context.byId),
     ...blockedClosureProblems(entries, clocks),
     ...landedProblems(entries, context.byId),

@@ -55,6 +55,25 @@ test("stage change stops spawning", async () => {
   assert.equal(result.next, lastNext);
 });
 
+test("retro line counts into the cap of 40", async () => {
+  const retroLine = `WO-${AGENT_CAP} → retro · Retro`;
+  const runEndingWith = (...afterRetro: string[]) =>
+    runDriver(stageArgs(nextText(1, STAGE, "WO-1 → engineer · Step")), async (_call, index) => {
+      const finished = index + 1;
+      const upcoming =
+        finished + 1 === AGENT_CAP ? retroLine : `WO-${finished + 1} → engineer · Step`;
+      const lines = finished === AGENT_CAP ? afterRetro : [upcoming];
+      return done(`WO-${finished}`, nextText(finished + 1, STAGE, ...lines));
+    });
+
+  const closed = await runEndingWith("idle");
+  const capped = await runEndingWith(`WO-${AGENT_CAP + 1} → engineer · Step`);
+
+  assert.equal(closed.calls.at(-1)?.options.agentType, "agentic-team:retro");
+  assert.deepEqual([closed.calls.length, closed.result.stop], [AGENT_CAP, "idle"]);
+  assert.deepEqual([capped.calls.length, capped.result.stop], [AGENT_CAP, "cap"]);
+});
+
 test("cap 40 stops the run", async () => {
   const { result, calls } = await runDriver(
     stageArgs(nextText(1, STAGE, "WO-1 → engineer · Step")),

@@ -1564,6 +1564,57 @@ describe("ScriptEntriesTest", () => {
     ]);
   });
 
+  test("only the flow closes a missing retro", () => {
+    const rolesWithRetro = new Set([...ROLES, "retro"]);
+    const matrix = buildMatrix(parseHandoffs(HANDOFFS_TEXT).rows, rolesWithRetro);
+    const order = (number: number, assignee = "retro", title = "Retro"): string =>
+      `## WO-${number} · ${AFTER_HANDOFF_CUTOFF} 09:0${number} · flow → ${assignee} · ${title}\n` +
+      "- Read: DEC-1; book*.md\n" +
+      "- Do: candidate fixes\n" +
+      "- Done when: recorded";
+    const missing = (answers: string, author = "flow", verdict = "retro missing"): string =>
+      `## DEC-1 · ${AFTER_HANDOFF_CUTOFF} 10:00 · ${author} · Retro missing\n` +
+      `- Decision: ${verdict}\n` +
+      "- Why: WO-1 has no DONE after its run\n" +
+      `- By: ${author}\n` +
+      `- Answers: ${answers}`;
+    const closes = (line: number, id: string, author = "flow"): string =>
+      `line ${line}: DEC-1 (${author}) Answers: ${id} — only dispatcher decisions close work orders`;
+    const answersNone = (line: number, id: string): string =>
+      `line ${line}: DEC-1 (flow) Answers: ${id}; a flow decision answers none`;
+    const wantsLanded = (line: number): string =>
+      `line ${line}: DEC-1 (flow) Decision: want 'landed WO-k · {sha[,sha]|nothing}` +
+      " ({ff|picked|already|nothing}) · tasks {n[,m]|none} · tests {green|red|none}'";
+    const refused = [closes(13, "WO-1"), answersNone(13, "WO-1"), wantsLanded(10)];
+    const cases = [
+      ["the flow's own decision", [order(1), missing("WO-1")], []],
+      ["another title", [order(1, "retro", "Steering"), missing("WO-1")], refused],
+      ["another assignee", [order(1, "cto"), missing("WO-1")], refused],
+      ["another author", [order(1), missing("WO-1", "cto")], [closes(13, "WO-1", "cto")]],
+      ["another text", [order(1), missing("WO-1", "flow", "retro missing · late")], refused],
+      [
+        "two work orders",
+        [order(1), order(2), missing("WO-1, WO-2")],
+        [
+          closes(18, "WO-1"),
+          closes(18, "WO-2"),
+          answersNone(18, "WO-1"),
+          answersNone(18, "WO-2"),
+          wantsLanded(15),
+        ],
+      ],
+      [
+        "a later work order",
+        [missing("WO-1"), order(1)],
+        [closes(8, "WO-1"), answersNone(8, "WO-1"), wantsLanded(5)],
+      ],
+    ] as const;
+
+    for (const [name, entries, problems] of cases) {
+      assert.deepEqual(checkBook(book(...entries), rolesWithRetro, matrix, null), problems, name);
+    }
+  });
+
   test("landed Why names an earlier DONE closing that WO", () => {
     const otherTask = scriptWorkOrder(2, "engineer", "packets/task-4.md");
     const closesOther = { why: "DONE-2 closes WO-1 · tested on abc1234" };

@@ -1,4 +1,4 @@
-import { ID_PATTERN } from "./book_core.ts";
+import { DOCUMENT_SUFFIX, type Entry, ID_PATTERN, isRetroOrder, readTargets } from "./book_core.ts";
 
 interface NumberedLine {
   readonly number: number;
@@ -14,6 +14,8 @@ interface Sections {
   readonly stray: readonly NumberedLine[];
   readonly blocks: readonly CandidateBlock[];
 }
+
+export const RETRO_DIR_NAME = "retro";
 
 const CANDIDATE_CAP = 20;
 const FIELD_KEYS = ["Evidence", "Observed", "Expected", "Fix"] as const;
@@ -51,6 +53,16 @@ const WRONG_FIELDS = `candidate wants ${FIELD_KEYS.join(", ")} once each, in tha
 const WRONG_FIX = "want '- Fix: {file} → {change}'";
 const NO_EVIDENCE_ID = "Evidence names no book id";
 const UNKNOWN_EVIDENCE_ID = "Evidence names an id the book does not hold";
+
+export function retroFileName(acceptingId: string): string {
+  return `${acceptingId}${DOCUMENT_SUFFIX}`;
+}
+
+export function retroOrderOf(entries: readonly Entry[], acceptingId: string): Entry | null {
+  const isOwn = (entry: Entry): boolean =>
+    isRetroOrder(entry) && readTargets(entry)[0] === acceptingId;
+  return entries.find(isOwn) ?? null;
+}
 
 export function retroProblems(text: string, knownIds: ReadonlySet<string>): readonly string[] {
   const lines = numberedLines(text);

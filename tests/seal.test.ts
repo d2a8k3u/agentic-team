@@ -34,6 +34,7 @@ import {
   launchOf,
   markOf,
   returnedFrom,
+  runnableLines,
   runTick,
   SKILL_DIR,
   shown,
@@ -290,6 +291,61 @@ test("returned run seals the milestone it finished", () => {
   const relaunched = tick(flow, returnedFrom(launched, "stage"));
 
   assert.equal(shown(relaunched)[0], "relaunch");
+  assert.deepEqual(bookFiles(flow), [FIRST_PART, "book.md"]);
+});
+
+const HANDOVER_ACCEPTED = [
+  entry(
+    "DEC-4 · 2026-10-01 11:50 · dispatcher · Store chosen",
+    "Decision: A",
+    "Why: asked",
+    "By: user",
+    "Answers: Q-1",
+  ),
+  entry(
+    "DONE-3 · 2026-10-01 11:55 · engineer · Long task done",
+    "Closes: WO-2",
+    "Result: built",
+    "Evidence: abc1234 · 1/1",
+    "Next: none",
+  ),
+  entry(
+    "DONE-4 · 2026-10-01 12:00 · product-analyst · PRD written",
+    "Closes: WO-5",
+    "Result: prd-M2.md",
+    "Evidence: prd-M2.md §Summary",
+    "Next: none",
+  ),
+  entry(
+    "WO-6 · 2026-10-01 12:10 · tech-writer → user · Accept handover",
+    "Read: handover.md",
+    "Do: approve → none · amend → tech-writer",
+    "Done when: handover accepted or amended",
+  ),
+  entry(
+    "DEC-5 · 2026-10-01 12:20 · dispatcher · Handover accepted",
+    "Decision: approved",
+    "Why: gate read",
+    "By: user",
+    "Answers: WO-6",
+  ),
+];
+
+test("retro launch never seals", (t) => {
+  const flow = flowWith(HEADER, [
+    ...FIRST_MILESTONE,
+    SECOND_DESIGN,
+    ...HANDOVER_ACCEPTED.slice(0, -1),
+  ]);
+  const gate = tick(flow);
+  appendEntries(flow, ...HANDOVER_ACCEPTED.slice(-1));
+
+  const launched = tick(flow, { sessionId: "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b" });
+
+  assert.equal(shown(gate)[0], "ask user");
+  assert.deepEqual(runnableLines(launched), ["WO-7 → retro · Retro"]);
+  assert.deepEqual(bookFiles(flow), ["book.md"]);
+  sealBook(flow.book, (line) => t.diagnostic(line));
   assert.deepEqual(bookFiles(flow), [FIRST_PART, "book.md"]);
 });
 

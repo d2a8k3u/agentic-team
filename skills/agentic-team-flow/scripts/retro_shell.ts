@@ -3,18 +3,15 @@ import { readUpTo, replaceFile } from "./atomic_file.ts";
 import {
   checkBook,
   checkedAddition,
-  DOCUMENT_SUFFIX,
   type Entry,
   EXIT_INVALID_BOOK,
   EXIT_OK,
   EXIT_USAGE,
-  FLOW,
   highestNumbers,
   NO_HANDOFF,
   parseBook,
   problemsAt,
-  RETRO_TITLE,
-  readTargets,
+  RETRO_ROLE,
   renderEntry,
   resolvers,
   UsageError,
@@ -26,7 +23,13 @@ import { type CliIo, wantsHelp } from "./cli.ts";
 import { WORK_ORDER_PATTERN } from "./deferred_core.ts";
 import { folderKind, ignoreEverything, makeFolder } from "./own_folder.ts";
 import { isSystemError } from "./paths.ts";
-import { candidateCount, retroProblems } from "./retro_core.ts";
+import {
+  candidateCount,
+  RETRO_DIR_NAME,
+  retroFileName,
+  retroOrderOf,
+  retroProblems,
+} from "./retro_core.ts";
 import { acceptedHandover } from "./stage_core.ts";
 import { stampOf } from "./stamp.ts";
 import { utf8OrNull } from "./text.ts";
@@ -50,8 +53,6 @@ interface BookStep {
   readonly result: Recorded;
 }
 
-const RETRO_ROLE = "retro";
-const RETRO_DIR_NAME = "retro";
 const RECORD_COMMAND = "record";
 const USAGE = `usage: retro.ts ${RECORD_COMMAND} BOOK WO-n`;
 const STDIN_DESCRIPTOR = 0;
@@ -122,7 +123,7 @@ function recorded(
   const problems = retroProblems(candidates, new Set(entries.map((entry) => entry.id)));
   if (problems.length > 0)
     return { addition: "", result: { exit: EXIT_INVALID_BOOK, lines: problems } };
-  const fileName = `${accepting.id}${DOCUMENT_SUFFIX}`;
+  const fileName = retroFileName(accepting.id);
   const number = (highestNumbers(entries).get("DONE") ?? 0) + 1;
   const result = renderEntry(
     "DONE",
@@ -145,18 +146,9 @@ function recorded(
 }
 
 function acceptingDecisionOf(entries: readonly Entry[], workOrderId: string): Entry {
-  const workOrder = entries.find((entry) => entry.id === workOrderId);
   const accepting = acceptedHandover(entries);
-  const isOpenRetroOrder =
-    workOrder !== undefined &&
-    accepting !== null &&
-    workOrder.kind === "WO" &&
-    workOrder.author === FLOW &&
-    workOrder.assignee === RETRO_ROLE &&
-    workOrder.title === RETRO_TITLE &&
-    readTargets(workOrder)[0] === accepting.id &&
-    !resolvers(entries).has(workOrder.id);
-  if (!isOpenRetroOrder) {
+  const order = accepting === null ? null : retroOrderOf(entries, accepting.id);
+  if (accepting === null || order?.id !== workOrderId || resolvers(entries).has(workOrderId)) {
     throw new UsageError(`retro refused: ${workOrderId} is not the open retro work order`);
   }
   return accepting;
