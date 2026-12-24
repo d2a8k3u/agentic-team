@@ -2600,6 +2600,124 @@ describe("BookFileTest", () => {
   });
 });
 
+const STATUS_NAME = "status.md";
+const QUEUE_PAUSED = landedEntry(1, 1, {
+  decision: "queue 1-1 · steer 0 · paused",
+  why: "queue.json, steering verbatim in brief.md",
+});
+const TWO_WAITING: readonly QueueEntry[] = [2, 3].map((seq) => ({
+  seq,
+  kind: "steer",
+  text: "drop the export",
+  at: 1_790_000_000,
+}));
+
+function statusOf(bookPath: string): string {
+  return readFileSync(join(dirname(bookPath), STATUS_NAME), "utf8");
+}
+
+function deferOneCommand(flowDir: string): void {
+  const at = Math.floor(FIXED_NOW.getTime() / 1_000);
+  const command = "git clean -fd";
+  recordDeferred(flowDir, { command, cwd: flowDir, role: "engineer", workOrder: null, at });
+}
+
+describe("StatusFileTest", () => {
+  test("add and directive refresh the status file", () => {
+    const bookPath = queuedBook(book(...PLANNING));
+    const flowDir = dirname(bookPath);
+    writeFileSync(join(flowDir, "brief.md"), "# Brief\n");
+    const head = `# Status\nWritten ${FIXED_STAMP}\nStage design-1\nNot paused\nQueued 1\n`;
+
+    assert.equal(runCli("add", bookPath, ...DOCS_WORK_ORDER)[0], 0);
+
+    const added = statusOf(bookPath);
+    assert.ok(added.startsWith(`${head}Deferred 0\n`), added);
+    assert.ok(added.includes("\n- WO-5 → architect · Export docs\n"), added);
+
+    deferOneCommand(flowDir);
+    assert.equal(runCli("directive", bookPath, "Q-1", "B, per workspace")[0], 0);
+
+    assert.equal(statusOf(bookPath), added.replace("Deferred 0", "Deferred 1"));
+  });
+
+  test("status file that cannot be written never fails the add", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+    mkdirSync(join(dirname(bookPath), STATUS_NAME));
+
+    const added = runCli("add", bookPath, ...DOCS_WORK_ORDER);
+
+    assert.deepEqual(added, [0, "WO-5\n", "status.md not written (EISDIR)\n"]);
+    assert.ok(readFileSync(bookPath, "utf8").includes("\n## WO-5 · "));
+    assert.deepEqual(readdirSync(dirname(bookPath)).sort(), ["book.md", STATUS_NAME]);
+  });
+
+  test("status, show and next leave the book alone", () => {
+    const bookPath = queuedBook(book(...PLANNING));
+    const flowDir = dirname(bookPath);
+    writeFileSync(join(flowDir, "brief.md"), "# Brief\n");
+    const files = (): readonly (readonly [string, string])[] =>
+      readdirSync(flowDir).map((name) => [name, readFileSync(join(flowDir, name), "utf8")]);
+    const before = files();
+
+    const exits = [["status"], ["show", "WO-4"], ["next"], ["next", "--mark"]].map(
+      ([name = "", ...rest]) => runCli(name, bookPath, ...rest)[0],
+    );
+
+    assert.deepEqual(exits, [0, 0, 0, 0]);
+    assert.deepEqual(files(), before);
+  });
+
+  test("status line counts live", () => {
+    const progress = "WO 0/1 closed · open 1 WO, 0 Q · no user decision yet";
+    const bookPath = newBookPath();
+    const flowDir = dirname(bookPath);
+    writeFileSync(bookPath, book(SUPERSEDED_WORK));
+
+    assert.deepEqual(runCli("status", bookPath), [0, `${progress} · queued 0 · deferred 0\n`, ""]);
+
+    writeFileSync(bookPath, book(SUPERSEDED_WORK, QUEUE_PAUSED));
+    writeQueue(flowDir, TWO_WAITING);
+    deferOneCommand(flowDir);
+
+    assert.deepEqual(runCli("status", bookPath), [
+      0,
+      `${progress} · queued 2 · deferred 1 · paused\n`,
+      "",
+    ]);
+
+    corruptQueueBeside(bookPath);
+    writeFileSync(join(flowDir, "deferred", `${"a".repeat(32)}.json`), "garbage");
+
+    assert.deepEqual(runCli("status", bookPath), [
+      0,
+      `${progress} · queued unreadable · deferred unreadable · paused\n`,
+      "",
+    ]);
+
+    rmSync(join(flowDir, "deferred"), { recursive: true });
+    writeFileSync(join(flowDir, "deferred"), "no folder");
+
+    assert.deepEqual(runCli("status", bookPath), [
+      0,
+      `${progress} · queued unreadable · deferred unreadable · paused\n`,
+      "",
+    ]);
+  });
+
+  test("refused write leaves status alone", () => {
+    const bookPath = newBookPath();
+    writeFileSync(bookPath, book(...PLANNING));
+    writeFileSync(join(dirname(bookPath), STATUS_NAME), "earlier\n");
+
+    const refused = runCli("add", bookPath, "WO", "--author=dispatcher", "--title=No assignee");
+
+    assert.equal(refused[0], 1);
+    assert.equal(statusOf(bookPath), "earlier\n");
+  });
+});
+
 describe("RunMarkTest", () => {
   test("role entries after mark pass", () => {
     const current = book(...PLANNING, DONE_3_PLAN, WO_5_HANDOFF);

@@ -1542,6 +1542,20 @@ describe("GitFlowTest", () => {
         "- Done when: Test line green\n",
     );
     assert.equal(git(f.worktree("WO-2"), "rev-parse", "--abbrev-ref", "HEAD"), `flow/${SLUG}-WO-2`);
+    const status = readFileSync(join(dirname(f.bookPath), "status.md"), "utf8");
+    assert.ok(status.includes("\n- WO-2 → engineer · Task 1\n"), status);
+    assert.ok(status.includes("\n- DONE-1 · git-manager · wave 1 open\n"), status);
+  });
+
+  test("status file that cannot be written never fails the append", async () => {
+    const f = new GitFlowFixture();
+    f.startWaveBook();
+    mkdirSync(join(dirname(f.bookPath), "status.md"));
+
+    const result = await f.append(waveDraft(f.worktree("WO-a")));
+
+    assert.deepEqual(result, [0, "DONE-1 WO-2\n", "status.md not written (EISDIR)\n"]);
+    assert.ok(f.readBook().includes("\n## WO-2 · "));
   });
 
   test("append refuses the old branch form", async () => {

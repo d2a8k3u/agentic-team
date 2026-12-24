@@ -1,4 +1,4 @@
-import { type Entry, fieldValue, markOf, nextAction, readTargets, USER } from "./book_core.ts";
+import { type Entry, fieldTextOf, markOf, nextAction, readTargets, USER } from "./book_core.ts";
 import { PLAN_NAME_PATTERN } from "./plan_core.ts";
 
 export type Phase = "research" | "design" | "build" | "audit";
@@ -34,8 +34,9 @@ export function gateKind(workOrder: Entry): GateKind | null {
 }
 
 function approvedByUser(entry: Entry): string | null {
-  if (entry.kind !== "DEC" || fieldValue(entry, "By") !== USER) return null;
-  return APPROVAL_PATTERN.test(fieldValue(entry, "Decision")) ? fieldValue(entry, "Answers") : null;
+  if (entry.kind !== "DEC" || fieldTextOf(entry, "By") !== USER) return null;
+  if (!APPROVAL_PATTERN.test(fieldTextOf(entry, "Decision"))) return null;
+  return fieldTextOf(entry, "Answers");
 }
 
 function stageAfterWorkOrder(stage: Stage | null, workOrder: Entry): Stage {

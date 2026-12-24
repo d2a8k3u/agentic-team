@@ -2,6 +2,7 @@ import {
   contentLines,
   type Entry,
   FLOW,
+  fieldTextOf,
   NO_REFERENCE,
   QUEUE_APPLIED_PATTERN,
   STEERING_TITLE,
@@ -103,10 +104,6 @@ function positionAfter(entry: Entry): QueuePosition | null {
     paused,
     pausedAt: paused ? entry.time : null,
   };
-}
-
-function fieldTextOf(entry: Entry, key: string): string {
-  return entry.fields.find((field) => field.key === key)?.value ?? "";
 }
 
 export function pendingOf(

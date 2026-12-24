@@ -63,6 +63,8 @@ import { holdLine } from "./queue_shell.ts";
 import { ROLES_PATH, rosterRoles } from "./roster.ts";
 import { gateKind, nextReport } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
+import { liveSuffix } from "./status_core.ts";
+import { liveCounts, refreshStatusOrWarn } from "./status_shell.ts";
 import { decodeUtf8 } from "./text.ts";
 
 export const HANDOFFS_PATH = join(dirname(ROLES_PATH), HANDOFFS_NAME);
@@ -127,17 +129,19 @@ interface CheckCommand {
   readonly start: boolean;
 }
 
+interface DirectiveCommand {
+  readonly name: "directive";
+  readonly book: string;
+  readonly source: string;
+  readonly answer: string;
+}
+
 type ReadingCommand =
   | CheckCommand
   | { readonly name: "next"; readonly book: string; readonly mark: boolean }
   | { readonly name: "ids" | "status"; readonly book: string }
   | { readonly name: "show"; readonly book: string; readonly entryId: string }
-  | {
-      readonly name: "directive";
-      readonly book: string;
-      readonly source: string;
-      readonly answer: string;
-    };
+  | DirectiveCommand;
 
 type BookCommand = ReadingCommand | AddCommand;
 
@@ -295,7 +299,7 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
     return EXIT_OK;
   }
   if (command.name === "directive") {
-    return appendDirective(command.book, command.source, command.answer, io);
+    return appendDirective(command, text, io);
   }
   const since =
     command.name === "check" && command.since !== null ? parseMark(command.since) : null;
@@ -331,7 +335,7 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
         : nextAction(entries),
     );
   } else if (command.name === "status") {
-    io.out(bookStatus(entries));
+    io.out(`${bookStatus(entries)}${liveSuffix(liveCounts(dirname(command.book), entries))}`);
   } else {
     io.out(VALID);
   }
@@ -451,6 +455,20 @@ export function withBookFile<Result>(
   }
 }
 
+export function appendWithStatus<Result>(
+  book: string,
+  now: Date,
+  warn: (line: string) => void,
+  work: (text: string) => { readonly addition: string; readonly result: Result },
+): Result {
+  const { result, written } = withBookFile(book, (text) => {
+    const { addition, result } = work(text);
+    return { addition, result: { result, written: addition === "" ? null : text + addition } };
+  });
+  if (written !== null) refreshStatusOrWarn(book, written, now, warn);
+  return result;
+}
+
 function openWithoutFollowing(book: string): number {
   try {
     return openSync(book, OPEN_TO_APPEND_WITHOUT_FOLLOWING);
@@ -475,8 +493,10 @@ function writeWhole(descriptor: number, text: string): void {
 }
 
 function addToBook(command: AddCommand, io: CliIo): number {
-  const stamp = stampOf(io.now());
-  const { exit, lines } = withBookFile(command.book, (text) => checkedEntry(command, text, stamp));
+  const now = io.now();
+  const { exit, lines } = appendWithStatus(command.book, now, io.err, (text) =>
+    checkedEntry(command, text, stampOf(now)),
+  );
   printLines(io, lines);
   return exit;
 }
@@ -505,17 +525,20 @@ function refusedAddition(lines: readonly string[]): {
   return { addition: "", result: { exit: EXIT_INVALID_BOOK, lines } };
 }
 
-function appendDirective(bookPath: string, source: string, answer: string, io: CliIo): number {
-  const brief = join(dirname(bookPath), BRIEF_NAME);
+function appendDirective(command: DirectiveCommand, bookText: string, io: CliIo): number {
+  const { book, source, answer } = command;
+  const brief = join(dirname(book), BRIEF_NAME);
   if (!isFile(brief)) {
     io.err(`brief not found: ${brief}`);
     return EXIT_USAGE;
   }
-  const directive = `- ${dateOf(io.now())} · ${source} · ${answer}\n`;
+  const now = io.now();
+  const directive = `- ${dateOf(now)} · ${source} · ${answer}\n`;
   withBookFile(brief, (text) => {
     const separator = text === "" || text.endsWith("\n") ? "" : "\n";
     return { addition: `${separator}${directive}`, result: null };
   });
+  refreshStatusOrWarn(book, bookText, now, io.err);
   io.out(VALID);
   return EXIT_OK;
 }

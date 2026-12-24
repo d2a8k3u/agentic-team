@@ -121,6 +121,10 @@ function briefOf(flow: Flow): string {
   return join(flow.dir, "brief.md");
 }
 
+function statusOf(flow: Flow): string {
+  return join(flow.dir, "status.md");
+}
+
 function queue(flow: Flow, ...entries: readonly Queued[]): void {
   writeFileSync(queueOf(flow), `${JSON.stringify({ version: 1, entries })}\n`);
 }
@@ -1024,6 +1028,41 @@ test("steering that would fill the brief past its cap asks", () => {
     NO_DATA_DIR,
   ]);
   assert.deepEqual(files.map(fileIdentity), identities);
+});
+
+test("tick that writes refreshes the status file", () => {
+  const steered = briefed(newFlow(step(1)));
+  queue(steered, steer(1, "use postgres"));
+  tick(steered);
+  const applied = readFileSync(statusOf(steered), "utf8");
+
+  assert.ok(applied.includes(`\nWritten ${TICK_STAMP}\n`), applied);
+  assert.ok(applied.includes("\nQueued 0\n"), applied);
+  assert.ok(applied.includes("\n- WO-2 → cto · Steering\n"), applied);
+
+  rmSync(statusOf(steered));
+  queue(steered, steer(1, "use postgres"));
+  tick(steered);
+
+  assert.equal(readFileSync(statusOf(steered), "utf8"), applied);
+
+  const stalled = stalledFlow();
+  tick(stalled);
+  const diagnosed = readFileSync(statusOf(stalled), "utf8");
+
+  assert.ok(diagnosed.includes("\n- WO-4 → cto · Stalled flow\n"), diagnosed);
+});
+
+test("status file that cannot be written never fails the tick", () => {
+  const flow = briefed(newFlow(step(1)));
+  queue(flow, steer(1, "use postgres"));
+  mkdirSync(statusOf(flow));
+
+  const verdict = tick(flow);
+
+  assert.deepEqual([verdict.exit, verdict.errLines], [0, ["status.md not written (EISDIR)"]]);
+  assert.equal(verdict.lines[0], "relaunch");
+  assert.deepEqual(queueDecisions(flow), ["1-1 · steer 1 · running"]);
 });
 
 test("forged queue decision drops neither steering nor pause", () => {

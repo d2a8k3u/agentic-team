@@ -453,6 +453,22 @@ describe("DeferredCommandTest", () => {
     assert.deepEqual(recordNames(flow), [`${other}.json`]);
   });
 
+  test("decisions refresh the status file", () => {
+    const flow = newFlow(handoverGate(1));
+    const key = recorded(flow, "git clean -fd");
+    recorded(flow, "rm -rf build");
+    const deferredCount = (): string | undefined =>
+      readFileSync(join(flow.dir, "status.md"), "utf8")
+        .split("\n")
+        .find((line) => line.startsWith("Deferred "));
+
+    deferred("approve", flow.book, "WO-1", key);
+    assert.equal(deferredCount(), "Deferred 2");
+
+    deferred("claim", flow.book, "WO-1", key);
+    assert.equal(deferredCount(), "Deferred 1");
+  });
+
   test("approve refuses a key that is not pending and writes nothing", () => {
     const flow = newFlow(handoverGate(1));
     const pending = recorded(flow, "git clean -fd");

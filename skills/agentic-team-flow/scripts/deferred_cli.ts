@@ -13,7 +13,7 @@ import {
   UsageError,
 } from "./book_core.ts";
 import { withBookLock } from "./book_lock.ts";
-import { loadRules, refusalLine, standingStopLines, withBookFile } from "./book_shell.ts";
+import { appendWithStatus, loadRules, refusalLine, standingStopLines } from "./book_shell.ts";
 import { type CliIo, wantsHelp } from "./cli.ts";
 import {
   APPROVAL_TITLE,
@@ -82,9 +82,9 @@ export function main(argv: readonly string[], io: CliIo): number {
   }
   try {
     const call = parseCall(argv);
-    const stamp = stampOf(io.now());
+    const now = io.now();
     const lines = withBookLock(call.book, () =>
-      withBookFile(call.book, (text) => bookStep(call, text, stamp)),
+      appendWithStatus(call.book, now, io.err, (text) => bookStep(call, text, stampOf(now))),
     );
     io.out(lines.join("\n"));
     return EXIT_OK;

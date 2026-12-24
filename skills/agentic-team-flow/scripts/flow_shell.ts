@@ -47,8 +47,8 @@ import {
   LOCK_WAIT_LIMIT_MS,
   withBookLock,
 } from "./book_lock.ts";
-import { BookSwapped, loadRules, standingStopLines, withBookFile } from "./book_shell.ts";
-import { type CliIo, wantsHelp } from "./cli.ts";
+import { appendWithStatus, BookSwapped, loadRules, standingStopLines } from "./book_shell.ts";
+import { type CliIo, processIo, wantsHelp } from "./cli.ts";
 import {
   branchOf,
   type Closure,
@@ -990,6 +990,7 @@ interface LandingRun {
   readonly now: Date;
   readonly cwd: string;
   readonly limits: LandLimits;
+  readonly warn: CliIo["err"];
   readonly deadlineAt: number;
   readonly rules: Rules;
   readonly documents: FlowDocuments;
@@ -1360,7 +1361,7 @@ function underBookLock<Result>(
     run.book,
     () => {
       const lockedAt = performance.now();
-      return [withBookFile(run.book, work), lockedAt] as const;
+      return [appendWithStatus(run.book, run.now, run.warn, work), lockedAt] as const;
     },
     waitLimitMs,
   );
@@ -1397,6 +1398,7 @@ async function settle(
   now: Date,
   cwd: string,
   limits: LandLimits,
+  warn: CliIo["err"],
 ): Promise<Refusable<SettledLines>> {
   const run: LandingRun = {
     book,
@@ -1405,6 +1407,7 @@ async function settle(
     now,
     cwd,
     limits,
+    warn,
     deadlineAt: performance.now() + limits.appendDeadlineMs,
     rules: loadRules(),
     documents: flowDocuments(book),
@@ -1428,8 +1431,9 @@ export async function appendDraft(
   now: Date,
   cwd: string,
   limits: LandLimits = DEFAULT_LAND_LIMITS,
+  warn: CliIo["err"] = processIo.err,
 ): Promise<readonly [number, string]> {
-  const settled = await settle(book, { kind: "draft", draft }, "session", now, cwd, limits);
+  const settled = await settle(book, { kind: "draft", draft }, "session", now, cwd, limits, warn);
   if (settled.kind === "refused") return settled.refusal;
   const { ids, landings } = settled.value;
   return [EXIT_OK, [ids.join(" "), ...landings].join("\n")];
@@ -1442,8 +1446,9 @@ export async function settleWorkOrder(
   now: Date,
   cwd: string,
   limits: LandLimits = DEFAULT_LAND_LIMITS,
+  warn: CliIo["err"] = processIo.err,
 ): Promise<readonly [number, string]> {
-  const settled = await settle(book, { kind: "closed", workOrder }, site, now, cwd, limits);
+  const settled = await settle(book, { kind: "closed", workOrder }, site, now, cwd, limits, warn);
   if (settled.kind === "refused") return settled.refusal;
   return [EXIT_OK, settled.value.landings.join("\n")];
 }
@@ -1520,7 +1525,14 @@ async function run(invocation: Invocation, io: CliIo): Promise<number> {
   }
   if (target === null) throw new RangeError(`${command} parsed without a target`);
   if (command === "append") {
-    const [code, output] = await appendDraft(book, readExisting(target, "draft"), io.now(), cwd);
+    const [code, output] = await appendDraft(
+      book,
+      readExisting(target, "draft"),
+      io.now(),
+      cwd,
+      DEFAULT_LAND_LIMITS,
+      io.err,
+    );
     io.out(output);
     return code;
   }
@@ -1530,7 +1542,15 @@ async function run(invocation: Invocation, io: CliIo): Promise<number> {
     io.out(openWorkOrder(flow, workOrder, worktreeOf(flow, workOrder)));
     return EXIT_OK;
   }
-  const [code, line] = await settleWorkOrder(book, workOrder, site, io.now(), cwd);
+  const [code, line] = await settleWorkOrder(
+    book,
+    workOrder,
+    site,
+    io.now(),
+    cwd,
+    DEFAULT_LAND_LIMITS,
+    io.err,
+  );
   io.out(line);
   return code;
 }

@@ -193,7 +193,37 @@ test("queueing leaves the book alone", () => {
     stdout: "ok\n",
     stderr: "",
   });
-  assert.deepEqual(readdirSync(flow.dir).sort(), ["book.md", "brief.md", "queue.json"]);
+  assert.deepEqual(readdirSync(flow.dir).sort(), [
+    "book.md",
+    "brief.md",
+    "queue.json",
+    "status.md",
+  ]);
+});
+
+test("queueing refreshes the status file", () => {
+  const flow = newFlow();
+
+  runQueue(["steer", flow.book], "go");
+  runQueue(["pause", flow.book]);
+
+  const status = readFileSync(join(flow.dir, "status.md"), "utf8");
+  assert.ok(status.includes("\nWritten 2026-12-24 18:00\n"), status);
+  assert.ok(status.includes("\nNot paused\nQueued 2\n"), status);
+});
+
+test("status file that cannot be written never fails the queueing", () => {
+  const flow = newFlow();
+  mkdirSync(join(flow.dir, "status.md"));
+
+  const answer = runQueue(["pause", flow.book]);
+
+  assert.deepEqual(answer, {
+    exit: 0,
+    out: [`queued 1 · pause · ${RUN_TICK}`],
+    err: ["status.md not written (EISDIR)"],
+  });
+  assert.deepEqual(storedQueue(flow), [queued(1, "pause")]);
 });
 
 test("queued says when it applies", () => {

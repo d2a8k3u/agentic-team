@@ -493,6 +493,10 @@ export function fieldValue(entry: Entry, key: string): string {
   return field.value;
 }
 
+export function fieldTextOf(entry: Entry, key: string): string {
+  return entry.fields.find((field) => field.key === key)?.value ?? "";
+}
+
 function problem(line: number, message: string, entry: Entry | null = null): string {
   const subject = entry === null ? "" : ` ${entry.id} (${entry.author})`;
   return `line ${line}:${subject} ${message}`;
@@ -616,7 +620,7 @@ export function resolvers(entries: readonly Entry[]): ReadonlyMap<string, string
   return resolved;
 }
 
-function currentRole(name: string): string {
+export function currentRole(name: string): string {
   return CURRENT_ROLES.get(name) ?? name;
 }
 
@@ -1385,7 +1389,7 @@ function addressed(entry: Entry): string {
   return `${entry.id} → ${currentRole(entry.assignee)} · ${entry.title}`;
 }
 
-function openEntries(
+export function openEntries(
   entries: readonly Entry[],
   kind: Kind,
   resolved: ReadonlyMap<string, string>,

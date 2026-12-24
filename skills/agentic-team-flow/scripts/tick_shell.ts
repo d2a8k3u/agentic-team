@@ -55,6 +55,7 @@ import { readQueue, writeQueue } from "./queue_shell.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
 import { dateOf, stampOf } from "./stamp.ts";
+import { refreshStatusOrWarn } from "./status_shell.ts";
 import { decodeUtf8, utf8OrNull } from "./text.ts";
 import {
   type Decision,
@@ -101,7 +102,7 @@ export interface TickIo extends CliIo {
 
 type ExistenceProbe = (pid: number, signal: typeof EXISTENCE_SIGNAL) => unknown;
 
-type Host = Pick<TickIo, "sessionPid" | "sessionId" | "tickPid" | "processExists">;
+type Host = Pick<TickIo, "err" | "sessionPid" | "sessionId" | "tickPid" | "processExists">;
 
 const OPTIONS = {
   data: { type: "string" },
@@ -403,7 +404,10 @@ function queueStep(step: Step, asRead: ParsedBook, rules: Rules): QueueStep {
       : judgedBook(asRead, rules);
   if (book.kind === "changed") return book;
   const kept = stored.entries.filter((entry) => !taken.includes(entry));
-  if (taken.length > 0) writeQueue(flowDir, kept);
+  if (taken.length > 0) {
+    writeQueue(flowDir, kept);
+    refreshStatusOrWarn(step.site.book, book.text, step.now, step.host.err);
+  }
   return { kind: "taken", book, applied: appliedLines(taken) };
 }
 
@@ -532,6 +536,7 @@ function viewAfterDiagnostic(
   const stamp = stampOf(step.now);
   const diagnosed = appendDiagnostic(step.site.book, judged, decision.diagnostic, stamp, rules);
   if (diagnosed.kind === "changed") return diagnosed;
+  refreshStatusOrWarn(step.site.book, diagnosed.text, step.now, step.host.err);
   return { kind: "viewed", view: bookView(diagnosed.text, diagnosed.entries) };
 }
 
