@@ -2458,6 +2458,17 @@ describe("DesignReviewTest", () => {
         [...PLANNED, { to: "engineer", by: DISPATCHER_NAME }, TO_ARCHITECT, TO_PLANNER],
         [],
       ],
+      [
+        "document defect fix fails its review",
+        [
+          ...PLANNED,
+          { to: "engineer", by: DISPATCHER_NAME },
+          TO_ARCHITECT,
+          REVIEW_FAILED,
+          TO_PLANNER,
+        ],
+        [unreviewed("WO-8 (code-reviewer)")],
+      ],
     ];
     for (const [name, hops, problems] of cases) {
       assert.deepEqual(problemsOf(hopEntries(hops)), problems, name);

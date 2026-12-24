@@ -628,6 +628,12 @@ test("finished design goes to a review, never to the planner", () => {
     designDone.filter((row) => row.targets.includes("planner")),
     [],
   );
+  assert.deepEqual(
+    designDone
+      .filter((row) => row.condition === "TD, no trigger")
+      .map(({ via, targets }) => [via, targets]),
+    [["WO", ["code-reviewer"]]],
+  );
 });
 
 test("protocol names every result shape the scripts judge", () => {
