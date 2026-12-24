@@ -15,6 +15,9 @@ const DRIVER = join(REPO_ROOT, "workflows", "team-flow.js");
 const AGENTS = join(REPO_ROOT, "agents");
 const PLUGIN_MANIFEST = join(REPO_ROOT, ".claude-plugin", "plugin.json");
 const SKILL_MD_MAX_BYTES = 12_252;
+const CI_WORKFLOW = join(REPO_ROOT, ".github", "workflows", "ci.yml");
+const SETTINGS_WRITE_TARGETS = /settings(?:\.local)?\.json|\bstatusLine\b/;
+const UNMARKED_RETURN = /(?<!--since \{[^}]+\} )--returned/g;
 const DRIVER_LIMITS = {
   MAX_RUNNING: "5",
   MAX_GIT_MANAGER: "1",
@@ -191,6 +194,14 @@ function tableRow(text: string, firstCell: string): string {
   return rows[0]!;
 }
 
+function skillSection(heading: string): string {
+  return textBefore(textAfter(read(SKILL_MD), `\n## ${heading}\n`), "\n## ");
+}
+
+function unwrapped(text: string): string {
+  return text.replace(/\s+/g, " ");
+}
+
 function bookNext(bookText: string): string[] {
   const book = join(tempDir(), "book.md");
   writeFileSync(book, bookText);
@@ -355,14 +366,74 @@ test("skill md stays within its m1 size", () => {
   assert.ok(statSync(SKILL_MD).size <= SKILL_MD_MAX_BYTES);
 });
 
-test("skill md names run stop", () => {
+test("skill md branches on tick verdict only", () => {
   const text = read(SKILL_MD);
-  const run = textBefore(textAfter(text, "\n## Run\n"), "\n## ");
-  const forgedEntryRow = tableRow(run, "`dispatcher entry written during an agent run`");
+  const run = skillSection("Run");
 
-  assert.ok(tableRow(text, "Verify a run").includes("--since {N:HEX} --stop`"));
-  assert.ok(run.includes("`book.ts check {book} --since {N:HEX} --stop`"));
-  assert.ok(forgedEntryRow.includes("`run-stop`"));
+  assert.ok(!text.includes("| Own output |"));
+  assert.ok(run.includes("tick.ts"));
+  for (const verdict of ["`relaunch`", "`wait until", "`ask user`", "`done`"]) {
+    tableRow(run, verdict);
+  }
+  assert.ok(!skillSection("Loop (fallback)").includes("| `idle` | Flow done"));
+  assert.ok(!unwrapped(text).includes("After `idle` the flow is over"));
+});
+
+test("skill md passes failure text through a tick heredoc", () => {
+  const run = skillSection("Run");
+  const required = [
+    `--data "\${CLAUDE_PLUGIN_DATA}"`,
+    "--returned error <<'",
+    "heredoc",
+    "</dev/null",
+  ];
+
+  assert.deepEqual(
+    required.filter((part) => !run.includes(part)),
+    [],
+  );
+  assert.ok(!read(SKILL_MD).includes("<<'TICK_EOF'"));
+});
+
+test("skill md passes the launch mark to tick", () => {
+  const run = unwrapped(skillSection("Run"));
+  const loop = unwrapped(skillSection("Loop (fallback)"));
+
+  assert.ok(run.includes("--since {N:HEX} --returned"));
+  assert.ok(run.includes("`mark` in line 1 of `next` in the launch JSON"));
+  assert.ok(run.includes("without `--since`"));
+  assert.ok(tableRow(skillSection("Loop (fallback)"), "`idle`").includes("--since {newest mark}"));
+  assert.deepEqual(`${run} ${loop}`.match(UNMARKED_RETURN), null);
+});
+
+test("skill md keeps loop verification", () => {
+  const loop = unwrapped(skillSection("Loop (fallback)"));
+
+  assert.ok(tableRow(read(SKILL_MD), "Verify a run").includes("--since {N:HEX} --stop`"));
+  assert.ok(loop.includes("`book.ts check {book} --since {N:HEX} --stop`"));
+  assert.ok(loop.includes("`dispatcher entry written during an agent run`"));
+  assert.ok(loop.includes("`run-stop`"));
+});
+
+test("no runtime script writes a settings file", () => {
+  const scripts = runtimeScripts();
+
+  assert.notDeepEqual(scripts, []);
+  assert.deepEqual(
+    scripts.filter((script) => SETTINGS_WRITE_TARGETS.test(read(script))).map(posixPath),
+    [],
+  );
+});
+
+test("manifest and ci pin the claude code version", () => {
+  const manifest: { engines?: unknown } = JSON.parse(read(PLUGIN_MANIFEST));
+  const installs = read(CI_WORKFLOW)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.includes("@anthropic-ai/claude-code@"));
+
+  assert.deepEqual(manifest.engines, { "claude-code": ">=2.1.352" });
+  assert.deepEqual(installs, ["- run: npm install --global @anthropic-ai/claude-code@2.1.357"]);
 });
 
 test("skill md names no renamed role and no worktree step", () => {

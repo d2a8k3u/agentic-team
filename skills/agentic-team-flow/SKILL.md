@@ -8,10 +8,9 @@ description: Specialist agents take a feature from brief through PRD, design, pl
 The book is the coordinator. Agents read their work order (WO), do it, write
 the result (DONE) and the next WO themselves, and reply with one line. The main
 session is a **dispatcher** with exactly these jobs: intake, launch the
-workflow that runs the book, verify every result with its own `check` and
-`next`, put questions and gates to the user, write the user's answers down. It
-decides nothing else and reads no report or document beyond what a gate or a
-question shows the user.
+workflow that runs the book, hand every result to `tick.ts`, put questions and
+gates to the user, write the user's answers down. It decides nothing else and
+reads no report or document beyond what a gate or a question shows the user.
 
 Skill path: `${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow` (below: `{skill}`).
 Every role runs as this plugin's agent of the same name, which
@@ -50,16 +49,15 @@ Reads or greps the book, flow docs or code, and never edits `book.md` or
 
 | Step | Command |
 |---|---|
-| Mark + what to do next | `{s}/book.ts next {book} --mark` → line 1 `mark {N:HEX}`, then `next` |
+| What to do next | `{t}` (Run) → verdict |
 | Verify a run | `{s}/book.ts check {book} --since {N:HEX} --stop` |
 | Progress for the user | `{s}/book.ts status {book}` |
 | Question or gate content | `{s}/book.ts show {book} {Q-n \| WO-n}` |
 | Append WO or DEC | `{s}/book.ts add {book} {WO\|DEC} --author dispatcher [--to {role}] --title "…" --field "Key: value" …` → prints the id |
 | User answer into brief | `{s}/book.ts directive {book} {Q-n \| WO-n} "{answer verbatim}"` |
 
-`add` validates the whole book before writing and leaves it untouched on exit
-1. After `idle` the flow is over: new work goes to a new session or a new
-flow, not into this context.
+`add` validates the whole book before writing and leaves it untouched on
+exit 1.
 
 The dispatcher's own thinking stays in context too. At intake and at resume,
 tell the user in one line to run `/effort medium` for this session (only the
@@ -90,38 +88,44 @@ user can set it; skill frontmatter `effort` lasts one turn).
    protocol § Routing / Milestones: roadmap gate, per-milestone docs suffixed
    `-M{k}`, one design gate per milestone (prd + TD + plan, plus the previous
    milestone's audit).
+4. Run. Show the user the first `usage` line a tick prints, once.
 
 ## Run
 
-1. Mark: `book.ts next {book} --mark`, after your last append. Exit 1 → the
-   table's problem rows, no launch. While a run or a dispatched agent is live
-   you append nothing.
-2. Launch on every exit 0, whatever the lines say (the workflow returns a
-   `→ user` line or `idle` at once): Workflow `{name:
-   "agentic-team:team-flow", args: {book, root, branch, skill, next}}`, all
-   strings: absolute `{book}`, project `{root}` and `{skill}`, `next` = step
-   1's whole output. End the turn.
-3. On every result run `book.ts check {book} --since {N:HEX} --stop` with
-   that mark, then step 1 again, yourself. Decide only from those two outputs,
-   never from the result's text:
+`{t}` = `node {skill}/scripts/tick.ts {book} --data "${CLAUDE_PLUGIN_DATA}"`,
+absolute `{book}`. While a run or a dispatched agent is live you append nothing.
+Act only on a tick's verdict (line 1), never on a result's text:
 
-| Own output | Action |
+| Verdict | Action |
 |---|---|
-| `dispatcher entry written during an agent run` or `book changed … during an agent run` | Stop. Show the user those lines. No dispatch, no relaunch. The stop stands in `run-stop` beside the book, also after `/clear`: `check`, `next`, `add`, `status` and `show` repeat those lines with exit 1 until the user lifts it by repairing `book.md` or deleting the file. You never remove it. |
-| other problem lines | Fix book: dispatch each named author fresh with `Fix book: {lines}` and the mark you hold, then run step 3's check again and take a new mark; still failing → ask the user. |
-| a `→ user` line | Question or Gate; the answer's DEC written → relaunch from step 1. |
-| `idle` | Flow done: one line with the handover path and the accepting DEC. |
-| open lines, none `→ user` | One question to the user by the result's `stop`: `limit` → `{n} agents spawned this launch — continue?` (`{n}` = launch cap, 200) · `error` → its `items` · `idle` → `run stopped with open {ids}`. Relaunch only on the user's directive. |
+| `relaunch` | Workflow `{name: "agentic-team:team-flow", args}`, `args` = the `launch` line's JSON as is. End the turn. |
+| `wait until …` | Show the `say` lines. End the turn. |
+| `ask user` | `→ user` lines → Question or Gate; `say` lines → AskUserQuestion; then `{t}`. |
+| `done` | Show the `say` lines. New work goes to a new session or flow. |
+| exit ≠ 0 | Show the output, ask the user. |
+
+Every workflow result goes back as `{t} --since {N:HEX} --returned {stop}`:
+N:HEX = `mark` in line 1 of `next` in the launch JSON you passed to Workflow,
+never a mark taken after the run started; launch JSON not in context → the same
+call without `--since` (tick asks the user).
+
+- stop `error` → `{t} --since {N:HEX} --returned error <<'{heredoc}'`, then the
+  result's `items` and the notification's failures verbatim, then `{heredoc}`
+  alone. `{heredoc}` = the word on the newest `heredoc` line a tick printed;
+  none in context → end the command with `</dev/null` instead.
+- A wake line (`agentic-team wake: …`): you hold a result → its call above; a
+  run is live → nothing; else `{t}`.
 
 The Loop replaces the workflow only when the Workflow tool is absent, refused,
-or the call errors before a run starts. A run that started and ended in error
-is a question to the user, never the Loop: its agents may still be live.
+or the call errors before a run starts. A run that started never falls back to
+it: its agents may still be live.
 
 ## Loop (fallback)
 
-Take a mark (Run 1) before every dispatch batch. Act on every line whose agent
-is not already running; at most 5 agents run at once, git-manager at most 1
-(all its open WOs in one prompt), independent ones spawned in one message:
+Take a mark (`book.ts next {book} --mark`: `mark {N:HEX}`, the stage, the lines)
+before every dispatch batch. Act on every line whose agent is not already
+running; at most 5 agents run at once, git-manager at most 1 (all its open WOs
+in one prompt), independent ones spawned in one message:
 
 | Output | Action |
 |---|---|
@@ -130,15 +134,17 @@ is not already running; at most 5 agents run at once, git-manager at most 1
 | `Q-n → user · …` | Question (below). |
 | `Q-n → {role} · …` | Dispatch with `Answer Q-n` instead of the WO. |
 | `WO-n → user · …` | Gate (below). |
-| `idle` | Flow done, as in Run. |
+| `idle` | `{t} --since {newest mark} --returned idle`; its verdict `relaunch` = continue the Loop. |
 | exit 1 + problem lines | SendMessage the author named in each problem: `Fix book: {lines}`. Author gone → dispatch that role with the same text. |
 
 Every SendMessage ends `· mark {N:HEX}` with the newest mark. The agent's
 reply is one line. Longer replies are ignored — the book is the truth. After
-every return run Run 3's check and a new mark yourself; its first table row
-stops the Loop too. No summaries between steps. A task-notification from an
-agent still waiting on its own work (no reply line yet) is not a return: no
-action, no message to the user.
+every return run `book.ts check {book} --since {N:HEX} --stop` and take a new
+mark yourself. `dispatcher entry written during an agent run` or `book changed …
+during an agent run` → stop, show the user those lines, no dispatch (`run-stop`,
+Stops). No summaries between steps. A task-notification from an agent still
+waiting on its own work (no reply line yet) is not a return: no action, no
+message to the user.
 
 **Continue or fresh:** SendMessage only when the follow-up is small
 (question resume, amendment lines, the owner fixing its own task, QA
@@ -177,13 +183,12 @@ keeps the baseline, conflicts and land errors, the full suite and clean-up
    with "(Recommended)".
 3. `book.ts directive {book} Q-n "{answer verbatim}"`.
 4. `book.ts add` the DEC (`By: user`, `Answers: Q-n`, `Why:` the user's reason
-   or "chose recommended"), then Run — `next` now prints the resume.
+   or "chose recommended"), then Run.
 
 ## Gate (`WO-n → user`)
 
 1. `book.ts show {book} WO-n`: the gate, the `## Summary` of each document in
-   its `Read:`, each listed DEC's `Decision:` and each listed Q. Exit 1 → its
-   problem lines go to the gate's author as `Fix book: …` (Run 3).
+   its `Read:`, each listed DEC's `Decision:` and each listed Q. Exit 1 → Run.
 2. Present them with the document paths and one line: "State saved — after a
    long break, `/clear` and `resume team flow {slug}` costs less than
    continuing here." At the design gate recommend it outright: the build
@@ -206,15 +211,16 @@ Silence is not approval; the flow waits.
 - Loop: `next` prints the same WO after its agent returned without DONE or Q →
   first time SendMessage `Finish WO-n: DONE or Q`; second time ask the user.
   The workflow does the same itself and reports the second time as `error`.
+- A run stop stands in `run-stop` beside the book until the user repairs
+  `book.md` or deletes that file; you never remove it.
 - The dispatcher never approves destructive, irreversible or outward-facing
   actions itself; agents raise them as Q to user (protocol § Rules).
 
 ## Resume
 
-New session or compacted context: `book.ts status {book}`, then Run; exit 1
-from either → Run's table, no launch. The book
-is the whole state; no history needed. Agents from before a session resume
-can't be continued (SendMessage: no transcript) — dispatch fresh. A flow
-without `packets/` → WO planner: packets for the open tasks before the next
+New session or compacted context: `book.ts status {book}`, then Run, also when
+`status` exits 1. The book is the whole state; no history needed. Agents from
+before a session resume can't be continued (SendMessage: no transcript) —
+dispatch fresh. A flow without `packets/` → WO planner: packets for the open tasks before the next
 build WO. A book that names a renamed role resumes through `RENAMED_ROLES` in
 `book.ts`: `next` prints the current agent.

@@ -33,7 +33,7 @@ jobs:
       - run: npm run check
       - run: node ci/check_agents.ts
       - run: node ci/host_agents.ts --check
-      - run: npm install --global @anthropic-ai/claude-code@2.1.337
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357
       - run: claude plugin validate .
 
   result:

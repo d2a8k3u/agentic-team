@@ -21,5 +21,8 @@
     "claude-code",
     "codex",
     "opencode"
-  ]
+  ],
+  "engines": {
+    "claude-code": ">=2.1.352"
+  }
 }
