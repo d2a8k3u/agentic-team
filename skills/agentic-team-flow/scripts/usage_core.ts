@@ -22,18 +22,18 @@ const UNKNOWN_PERCENT = "?";
 const RECORD_KEYS = ["fiveHour", "sevenDay", "writtenAt"];
 const WINDOW_KEYS = ["usedPercent", "resetsAt"];
 
-type Fields = Readonly<Record<string, unknown>>;
+export type Fields = Readonly<Record<string, unknown>>;
 
 function assertEpoch(name: string, seconds: number): void {
   if (!Number.isFinite(seconds)) throw new RangeError(`${name} ${seconds} is not an epoch`);
 }
 
-function fieldsOf(value: unknown): Fields | null {
+export function fieldsOf(value: unknown): Fields | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   return value as Fields;
 }
 
-function hasExactKeys(fields: Fields, keys: readonly string[]): boolean {
+export function hasExactKeys(fields: Fields, keys: readonly string[]): boolean {
   const own = Object.keys(fields);
   return own.length === keys.length && keys.every((key) => own.includes(key));
 }
@@ -92,7 +92,7 @@ function storedWindow(value: unknown): UsageWindow | null | undefined {
   return windowOf(fields.usedPercent, fields.resetsAt) ?? undefined;
 }
 
-function parsedJson(text: string): unknown {
+export function parsedJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {

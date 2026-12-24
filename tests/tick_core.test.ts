@@ -1,0 +1,605 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseBook } from "../skills/agentic-team-flow/scripts/book_core.ts";
+import { nextReport, stageName, stageOf } from "../skills/agentic-team-flow/scripts/stage_core.ts";
+import {
+  type Decision,
+  DIAGNOSTIC_TITLE,
+  decide,
+  fixLines,
+  type LaunchArgs,
+  launchedState,
+  type Marker,
+  markerOf,
+  parseMarker,
+  parseState,
+  type Returned,
+  type RunStop,
+  renderMarker,
+  renderState,
+  reserveWait,
+  type Snapshot,
+  type TickFacts,
+  type TickState,
+  tickLines,
+} from "../skills/agentic-team-flow/scripts/tick_core.ts";
+import type { UsageRecord, UsageWindow } from "../skills/agentic-team-flow/scripts/usage_core.ts";
+
+const NOW = 1_798_000_000;
+const HOUR = 3_600;
+const NEAR_RESET = NOW + HOUR;
+const LATER_RESET = NOW + 3 * HOUR;
+const ROLES: ReadonlySet<string> = new Set([
+  "architect",
+  "cto",
+  "engineer",
+  "planner",
+  "tech-writer",
+]);
+const NOT_RETURNED: Returned = { kind: "none" };
+
+function workOrder(
+  number: number,
+  author: string,
+  assignee: string,
+  title = `Step ${number}`,
+  read = "brief.md",
+): string {
+  return [
+    `## WO-${number} · 2026-10-01 10:00 · ${author} → ${assignee} · ${title}`,
+    `- Read: ${read}`,
+    "- Do: step",
+    "- Done when: step done",
+  ].join("\n");
+}
+
+function diagnosticWorkOrder(number: number): string {
+  return workOrder(number, "flow", "cto", DIAGNOSTIC_TITLE);
+}
+
+function done(number: number, closes: number): string {
+  return [
+    `## DONE-${number} · 2026-10-01 11:00 · engineer · Step ${closes} done`,
+    `- Closes: WO-${closes}`,
+    "- Result: step",
+    "- Evidence: abc1234 · 1/1",
+    "- Next: none",
+  ].join("\n");
+}
+
+function question(number: number, blocks: number): string {
+  return [
+    `## Q-${number} · 2026-10-01 10:30 · engineer → user · Choice ${number}`,
+    `- Blocks: WO-${blocks}`,
+    "- Ask: which",
+    "- Options: A / B",
+    "- Recommend: A",
+  ].join("\n");
+}
+
+function bookOf(...texts: readonly string[]): string {
+  return `${texts.join("\n\n")}\n`;
+}
+
+function factsOf(text: string, overrides: Partial<TickFacts> = {}): TickFacts {
+  const { entries, problems } = parseBook(text);
+  assert.deepEqual(problems, []);
+  return {
+    entries,
+    next: nextReport(text, entries),
+    stage: stageName(stageOf(entries)),
+    problems: [],
+    runLines: [],
+    unverified: [],
+    usage: null,
+    nowSeconds: NOW,
+    zone: "UTC",
+    slug: "demo",
+    statePresent: true,
+    roles: ROLES,
+    ...overrides,
+  };
+}
+
+function argsOf(facts: TickFacts): LaunchArgs {
+  return {
+    book: "/repo/.agent-docs/demo/book.md",
+    root: "/repo",
+    branch: "feat/demo",
+    skill: "/plugin/skills/agentic-team-flow",
+    stage: facts.stage,
+    next: facts.next,
+  };
+}
+
+function launchedOn(text: string, overrides: Partial<TickState> = {}): TickState {
+  const facts = factsOf(text);
+  return {
+    version: 1,
+    phase: "launched",
+    launch: { args: argsOf(facts), at: NOW - HOUR },
+    waitUntil: null,
+    stage: facts.stage,
+    deaths: 0,
+    unknownResets: 0,
+    stall: null,
+    fixRun: false,
+    ...overrides,
+  };
+}
+
+function ran(stop: RunStop, failure = ""): Returned {
+  return { kind: "run", stop, failure };
+}
+
+function verdictOf(decision: Decision): string {
+  switch (decision.kind) {
+    case "launch":
+      return `launch ${decision.mode}`;
+    case "wait":
+      return decision.far ? "wait far" : "wait";
+    case "ask":
+      return decision.runStop ? "ask run stop" : "ask";
+    case "done":
+      return "done";
+  }
+}
+
+function usageOf(fiveHour: UsageWindow | null, sevenDay: UsageWindow | null): UsageRecord {
+  return { fiveHour, sevenDay, writtenAt: NOW - 30 };
+}
+
+function used(usedPercent: number, resetsAt: number): UsageWindow {
+  return { usedPercent, resetsAt };
+}
+
+test("reserve thresholds", () => {
+  const cases = [
+    ["no usage", null, null],
+    ["five hour below", usageOf(used(89.9, NEAR_RESET), null), null],
+    ["five hour at", usageOf(used(90, NEAR_RESET), null), NEAR_RESET],
+    ["seven day below", usageOf(null, used(94.9, LATER_RESET)), null],
+    ["seven day at", usageOf(null, used(95, LATER_RESET)), LATER_RESET],
+    ["both reached", usageOf(used(100, NEAR_RESET), used(96, LATER_RESET)), LATER_RESET],
+    ["past window ignored", usageOf(used(100, NOW), used(10, LATER_RESET)), null],
+  ] as const;
+
+  for (const [name, usage, until] of cases) {
+    assert.equal(reserveWait(usage, NOW), until, name);
+  }
+});
+
+const FAR_RESET = NOW + 3 * 24 * HOUR;
+
+test("launch waits while usage is over reserve", () => {
+  const facts = factsOf(bookOf(workOrder(1, "planner", "engineer")));
+  const cases = [
+    ["five hour reserve", usageOf(used(90, NEAR_RESET), null), "wait", NEAR_RESET, "waiting"],
+    ["seven day reserve far", usageOf(null, used(95, FAR_RESET)), "wait far", FAR_RESET, "stopped"],
+  ] as const;
+
+  for (const [name, usage, verdict, until, phase] of cases) {
+    const decision = decide({ ...facts, usage }, NOT_RETURNED, null);
+    assert.equal(verdictOf(decision), verdict, name);
+    assert.deepEqual([decision.state.waitUntil, decision.state.phase], [until, phase], name);
+  }
+});
+
+const RUNNABLE = workOrder(1, "planner", "engineer");
+
+test("run lines ask w/ runStop", () => {
+  const book = bookOf(RUNNABLE);
+  const runLines = ["WO-2: dispatcher entry written during an agent run"];
+  const facts = factsOf(book, { runLines });
+  const cases = [
+    ["returned after launch", ran("idle"), launchedOn(book), "ask run stop"],
+    ["no launch record", ran("idle"), null, "launch fresh"],
+    ["not returned", NOT_RETURNED, launchedOn(book), "launch fresh"],
+  ] as const;
+
+  for (const [name, returned, state, verdict] of cases) {
+    const decision = decide(facts, returned, state);
+    assert.equal(verdictOf(decision), verdict, name);
+    if (decision.kind === "ask") assert.deepEqual(decision.lines, runLines, name);
+  }
+});
+
+function problemBy(author: string): string {
+  return `line 4: WO-1 (${author}) unknown assignee 'x'`;
+}
+
+test("fix once then ask", () => {
+  const book = bookOf(RUNNABLE);
+  const problems = [problemBy("engineer")];
+  const fixed = launchedOn(book, { fixRun: true });
+  const cases = [
+    ["problems", problems, NOT_RETURNED, null, "launch fix", true],
+    ["still problems after fix run", problems, ran("fixed"), fixed, "ask", true],
+    ["resumed after fix run", problems, NOT_RETURNED, fixed, "launch fix", true],
+    ["fixed", [], ran("fixed"), fixed, "launch fresh", false],
+  ] as const;
+
+  for (const [name, found, returned, state, verdict, fixRun] of cases) {
+    const decision = decide(factsOf(book, { problems: found }), returned, state);
+    assert.deepEqual([verdictOf(decision), decision.state.fixRun], [verdict, fixRun], name);
+    if (decision.kind === "ask") assert.deepEqual(decision.lines, problems, name);
+  }
+});
+
+test("unfixable author asks", () => {
+  const fixable = problemBy("engineer");
+  const cases = [
+    ["role", [fixable], `engineer: ${fixable}`],
+    ["dispatcher", [fixable, problemBy("dispatcher")], null],
+    ["flow", [problemBy("flow")], null],
+    ["user", [problemBy("user")], null],
+    ["unknown", [problemBy("ghost")], null],
+    ["no author", ["packets/task-1.md: unknown owner ghost"], null],
+  ] as const;
+
+  for (const [name, problems, lines] of cases) {
+    assert.equal(fixLines(problems, ROLES), lines, name);
+  }
+  const unfixable = [problemBy("dispatcher")];
+  const decision = decide(factsOf(bookOf(RUNNABLE), { problems: unfixable }), NOT_RETURNED, null);
+  assert.equal(verdictOf(decision), "ask");
+  assert.deepEqual(decision.kind === "ask" ? decision.lines : null, unfixable);
+});
+
+const SESSION_LIMIT = "[engineer WO-1] failed: You've hit your session limit · resets 5:26am (UTC)";
+const SESSION_RESET_FROM_TEXT = NOW + 3_560;
+const WEEKLY_LIMIT =
+  "[engineer WO-1] failed: You've hit your weekly limit · resets Dec 26 at 8pm (UTC)";
+const UNPARSED_LIMIT = "[engineer WO-1] failed: You've hit your Opus limit";
+const ITEM_LINE = "WO-7: book check: You've hit your weekly limit · resets Dec 16 at 8pm";
+
+test("death table", () => {
+  const book = bookOf(RUNNABLE);
+  const near = usageOf(used(10, NEAR_RESET), null);
+  const far = usageOf(null, used(10, FAR_RESET));
+  const cases = [
+    ["1st death relaunches", { deaths: 0 }, SESSION_LIMIT, near, "launch fresh", 1, 0, null],
+    ["2nd death relaunches", { deaths: 1 }, SESSION_LIMIT, near, "launch fresh", 2, 0, null],
+    ["3rd death waits", { deaths: 2 }, SESSION_LIMIT, near, "wait", 3, 0, NEAR_RESET],
+    ["reset from text", { deaths: 2 }, SESSION_LIMIT, null, "wait", 3, 0, SESSION_RESET_FROM_TEXT],
+    ["far 1st relaunches", { deaths: 0 }, WEEKLY_LIMIT, far, "launch fresh", 1, 0, null],
+    ["far 2nd waits far", { deaths: 1 }, WEEKLY_LIMIT, far, "wait far", 2, 0, FAR_RESET],
+    ["T null 1st relaunches", {}, UNPARSED_LIMIT, null, "launch fresh", 1, 1, null],
+    ["T null 2nd asks", { unknownResets: 1 }, UNPARSED_LIMIT, null, "ask", 1, 2, null],
+    [
+      "stage change zeroes",
+      { stage: "research", deaths: 2, unknownResets: 1 },
+      SESSION_LIMIT,
+      near,
+      "launch fresh",
+      1,
+      0,
+      null,
+    ],
+  ] as const;
+
+  for (const [name, counters, failure, usage, verdict, deaths, unknownResets, until] of cases) {
+    const facts = factsOf(book, { usage });
+    const decision = decide(facts, ran("error", failure), launchedOn(book, counters));
+    const { state } = decision;
+    assert.deepEqual(
+      [verdictOf(decision), state.deaths, state.unknownResets, state.waitUntil],
+      [verdict, deaths, unknownResets, until],
+      name,
+    );
+  }
+});
+
+test("failure text without a limit asks", () => {
+  const book = bookOf(RUNNABLE);
+  const cases = [
+    ["blank failure", " \n", ["run error · failure text not passed"]],
+    ["item line is not a limit", `${ITEM_LINE}\n`, ["run error · failure text:", ITEM_LINE]],
+  ] as const;
+
+  for (const [name, failure, lines] of cases) {
+    const decision = decide(factsOf(book), ran("error", failure), launchedOn(book, { deaths: 1 }));
+    assert.deepEqual(
+      [verdictOf(decision), decision.kind === "ask" ? decision.lines : null, decision.state.deaths],
+      ["ask", lines, 1],
+      name,
+    );
+  }
+});
+
+test("waiting holds until its reset", () => {
+  const book = bookOf(RUNNABLE);
+  const cases = [
+    ["before reset", NEAR_RESET, "wait", NEAR_RESET],
+    ["before far reset", FAR_RESET, "wait far", FAR_RESET],
+    ["reset passed", NOW, "launch fresh", null],
+  ] as const;
+
+  for (const [name, waitUntil, verdict, until] of cases) {
+    const state = launchedOn(book, { phase: "waiting", waitUntil });
+    const decision = decide(factsOf(book), NOT_RETURNED, state);
+    assert.deepEqual([verdictOf(decision), decision.state.waitUntil], [verdict, until], name);
+  }
+});
+
+function decision(number: number, verdict: string, answers: number): string {
+  return [
+    `## DEC-${number} · 2026-10-01 12:00 · dispatcher · Gate answer ${number}`,
+    `- Decision: ${verdict}`,
+    "- Why: gate read",
+    "- By: user",
+    `- Answers: WO-${answers}`,
+  ].join("\n");
+}
+
+function buildWorkOrder(number: number): string {
+  return [
+    `## WO-${number} · 2026-10-01 10:00 · git-manager → engineer · Task ${number}`,
+    "- Read: packets/task-1.md",
+    `- Do: impl · Project /repo/wt · branch flow/WO-${number}`,
+    "- Done when: green",
+  ].join("\n");
+}
+
+test("AC-4 done table", () => {
+  const gate = workOrder(1, "tech-writer", "user", "Handover", "handover.md §Summary");
+  const accepted = [gate, decision(1, "approved", 1)];
+  const cases = [
+    ["no gate", [RUNNABLE, done(1, 1)], {}, "launch fresh"],
+    ["gate open", [gate], {}, "ask"],
+    ["gate amended", [gate, decision(1, "amend: add usage", 1)], {}, "launch fresh"],
+    [
+      "earlier milestone",
+      [
+        ...accepted,
+        workOrder(2, "planner", "user", "Plan", "plan-M2.md"),
+        decision(2, "approved", 2),
+      ],
+      {},
+      "launch fresh",
+    ],
+    ["landing awaited", [buildWorkOrder(2), done(1, 2), ...accepted], {}, "launch fresh"],
+    ["unverified", accepted, { unverified: ["WO-7"] }, "launch fresh"],
+    ["accepted w/o state", accepted, { statePresent: false }, "ask"],
+    ["accepted", accepted, {}, "done"],
+  ] as const;
+
+  for (const [name, texts, overrides, verdict] of cases) {
+    const decided = decide(factsOf(bookOf(...texts), overrides), NOT_RETURNED, null);
+    assert.equal(verdictOf(decided), verdict, name);
+  }
+  const missing = decide(factsOf(bookOf(...accepted), { statePresent: false }), NOT_RETURNED, null);
+  assert.deepEqual(missing.kind === "ask" ? missing.lines : null, ["tick state missing"]);
+  const finished = decide(factsOf(bookOf(...accepted)), NOT_RETURNED, null);
+  assert.deepEqual(finished.kind === "done" ? finished.lines : null, ["DEC-1"]);
+});
+
+const STALLED_ON_FIRST: Snapshot = {
+  open: ["WO-1"],
+  unfinished: ["WO-1"],
+  unverified: [],
+  landed: 0,
+};
+
+function diagnosticOf(decided: Decision): string | null {
+  return decided.kind === "launch" ? decided.diagnostic : null;
+}
+
+test("stall twice asks", () => {
+  const book = bookOf(RUNNABLE);
+  const first = decide(factsOf(book), ran("idle"), launchedOn(book));
+  const second = decide(factsOf(book), ran("idle"), first.state);
+
+  assert.equal(
+    diagnosticOf(first),
+    "stalled flow: open WO-1 · unfinished WO-1 · unverified none · landed 0; name the owner's missing step",
+  );
+  assert.deepEqual(first.state.stall, STALLED_ON_FIRST);
+  assert.equal(verdictOf(second), "ask");
+  assert.deepEqual(second.kind === "ask" ? second.lines : null, [
+    "stalled flow: open WO-1 · unfinished WO-1 · unverified none",
+  ]);
+
+  const diagnosed = bookOf(RUNNABLE, diagnosticWorkOrder(2));
+  const rediagnosed = decide(factsOf(diagnosed), ran("idle"), launchedOn(diagnosed));
+  assert.deepEqual([verdictOf(rediagnosed), diagnosticOf(rediagnosed)], ["launch fresh", null]);
+  assert.deepEqual(rediagnosed.state.stall?.open, ["WO-1"]);
+
+  const crowded = bookOf(
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => workOrder(n, "planner", "engineer")),
+  );
+  const unverified = [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008].map((n) => `WO-${n}`);
+  const capped = diagnosticOf(
+    decide(factsOf(crowded, { unverified }), ran("idle"), launchedOn(crowded)),
+  );
+  assert.ok(capped !== null && capped.length <= 190, capped ?? "no diagnostic");
+  assert.ok(
+    capped.startsWith("stalled flow: open WO-1, WO-2, WO-3, WO-4, +4 · unfinished"),
+    capped,
+  );
+});
+
+test("progress clears stall", () => {
+  const launchedBook = bookOf(RUNNABLE);
+  const state = launchedOn(launchedBook, { stall: STALLED_ON_FIRST });
+  const cases = [
+    ["new entry", [RUNNABLE, workOrder(2, "planner", "engineer")], ran("idle"), "launch fresh"],
+    ["diagnostic only", [RUNNABLE, diagnosticWorkOrder(2), done(1, 2)], ran("idle"), "ask"],
+    ["not returned", [RUNNABLE], NOT_RETURNED, "launch fresh"],
+  ] as const;
+
+  for (const [name, texts, returned, verdict] of cases) {
+    const decided = decide(factsOf(bookOf(...texts)), returned, state);
+    assert.equal(verdictOf(decided), verdict, name);
+    if (decided.kind === "launch") {
+      assert.deepEqual([decided.diagnostic, decided.state.stall], [null, null], name);
+    }
+  }
+});
+
+test("marker per phase", () => {
+  const book = bookOf(RUNNABLE);
+  const earlier = launchedOn(book, { phase: "asked" });
+  const relaunched = launchedState(earlier, argsOf(factsOf(book)), NOW);
+  const waiting = launchedOn(book, { phase: "waiting", waitUntil: NEAR_RESET });
+  const marker = (wakeAt: number | null, since: number) => ({
+    slug: "demo",
+    wakeAt,
+    since,
+    root: "/repo",
+  });
+  const cases = [
+    ["launched", relaunched, marker(null, NOW)],
+    ["waiting", waiting, marker(NEAR_RESET, NOW - HOUR)],
+    ["waiting w/o launch", { ...waiting, launch: null }, marker(NEAR_RESET, NOW)],
+    ["asked", earlier, null],
+    ["stopped", { ...waiting, phase: "stopped" }, null],
+    ["done", { ...earlier, phase: "done" }, null],
+  ] as const;
+
+  assert.deepEqual(relaunched.launch?.at, NOW);
+  for (const [name, state, expected] of cases) {
+    assert.deepEqual(markerOf(state, "demo", "/repo", NOW), expected, name);
+  }
+});
+
+test("state + marker round trip", () => {
+  const book = bookOf(RUNNABLE);
+  const plain = launchedOn(book);
+  const launchArgs = plain.launch?.args ?? argsOf(factsOf(book));
+  const states: readonly TickState[] = [
+    plain,
+    launchedOn(book, { phase: "waiting", waitUntil: NEAR_RESET, deaths: 2, unknownResets: 1 }),
+    {
+      ...plain,
+      launch: { args: { ...launchArgs, fix: "engineer: line 4" }, at: NOW },
+      fixRun: true,
+    },
+    { ...plain, phase: "asked", launch: null, stall: STALLED_ON_FIRST },
+  ];
+  const markers: readonly Marker[] = [
+    { slug: "demo", wakeAt: null, since: NOW, root: "/repo" },
+    { slug: "demo", wakeAt: NEAR_RESET, since: NOW - HOUR, root: "/repo" },
+  ];
+
+  assert.deepEqual(states.map(renderState).map(parseState), states);
+  assert.throws(() => renderState({ ...plain, deaths: -1 }), RangeError);
+  assert.deepEqual(markers.map(renderMarker).map(parseMarker), markers);
+
+  const corruptStates = [
+    ["not json", "{"],
+    ["version 2", { ...plain, version: 2 }],
+    ["extra key", { ...plain, runId: "r1" }],
+    ["string deaths", { ...plain, deaths: "1" }],
+    ["negative deaths", { ...plain, deaths: -1 }],
+    ["waiting w/o reset", { ...plain, phase: "waiting" }],
+    ["unknown phase", { ...plain, phase: "sleeping" }],
+    ["launch w/o mark", { ...plain, launch: { args: { ...launchArgs, next: "idle" }, at: NOW } }],
+    ["args extra key", { ...plain, launch: { args: { ...launchArgs, cache: "x" }, at: NOW } }],
+    ["stall id not string", { ...plain, stall: { ...STALLED_ON_FIRST, open: [1] } }],
+  ] as const;
+  for (const [name, value] of corruptStates) {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    assert.equal(parseState(text), null, name);
+  }
+
+  const corruptMarkers = [
+    ["not json", "[]"],
+    ["extra key", { ...markers[0], pid: 1 }],
+    ["string wakeAt", { ...markers[0], wakeAt: "soon" }],
+    ["empty root", { ...markers[0], root: "" }],
+  ] as const;
+  for (const [name, value] of corruptMarkers) {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    assert.equal(parseMarker(text), null, name);
+  }
+});
+
+const USER_QUESTION_LINE = "Q-1 → user · Choice 1 · blocks WO-1";
+
+test("tick lines", () => {
+  const facts = factsOf(bookOf(RUNNABLE));
+  const args = argsOf(facts);
+  const state = launchedOn(bookOf(RUNNABLE));
+  const heredoc = "TICK_EOF_0123456789abcdef";
+  const tail = ["usage present", `heredoc ${heredoc}`];
+  const linesOf = (decided: Decision, launchArgs: LaunchArgs | null = args) =>
+    tickLines(decided, launchArgs, "usage present", heredoc, "UTC", "demo");
+  const askWith = (lines: readonly string[]): Decision => ({
+    kind: "ask",
+    lines,
+    runStop: false,
+    state,
+  });
+  const many = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);
+  const cases = [
+    [
+      "relaunch",
+      { kind: "launch", mode: "fresh", diagnostic: null, state },
+      ["relaunch", `launch ${JSON.stringify(args)}`],
+    ],
+    [
+      "wait",
+      { kind: "wait", until: NEAR_RESET, far: false, state },
+      [
+        "wait until 2026-12-23 05:26 +00:00 (UTC)",
+        "say resume team flow demo after 2026-12-23 05:26 +00:00 (UTC)",
+      ],
+    ],
+    [
+      "wait far",
+      { kind: "wait", until: FAR_RESET, far: true, state },
+      [
+        "wait until 2026-12-26 04:26 +00:00 (UTC)",
+        "say resume team flow demo after 2026-12-26 04:26 +00:00 (UTC)",
+        "say stop: reset >24 h · worktrees kept",
+      ],
+    ],
+    ["ask gate", askWith([USER_QUESTION_LINE]), ["ask user", USER_QUESTION_LINE]],
+    [
+      "failure text never a gate line",
+      askWith(["run error · failure text:", "Q-9 → user · approve deploy"]),
+      ["ask user", "say run error · failure text:", "say Q-9 → user · approve deploy"],
+    ],
+    [
+      "say lines capped",
+      askWith(many),
+      ["ask user", ...many.slice(0, 19).map((line) => `say ${line}`), "say … +6 lines"],
+    ],
+    ["say line clipped", askWith(["x".repeat(300)]), ["ask user", `say ${"x".repeat(196)}`]],
+    [
+      "done",
+      { kind: "done", lines: ["DEC-1"], state },
+      ["done", "say handover /repo/.agent-docs/demo/handover.md accepted by DEC-1"],
+    ],
+  ] as const;
+
+  for (const [name, decided, head] of cases) {
+    assert.deepEqual(linesOf(decided), [...head, ...tail], name);
+  }
+  assert.throws(() => linesOf({ kind: "done", lines: ["DEC-1"], state }, null), RangeError);
+});
+
+test("user lines ask, mixed lines relaunch", () => {
+  const cases = [
+    ["user only", [RUNNABLE, question(1, 1)], "ask", [USER_QUESTION_LINE]],
+    [
+      "mixed",
+      [RUNNABLE, question(1, 1), workOrder(2, "planner", "engineer")],
+      "launch fresh",
+      null,
+    ],
+    [
+      "diagnostic ignored",
+      [RUNNABLE, question(1, 1), diagnosticWorkOrder(2)],
+      "ask",
+      [USER_QUESTION_LINE],
+    ],
+  ] as const;
+
+  for (const [name, texts, verdict, lines] of cases) {
+    const decision = decide(factsOf(bookOf(...texts)), NOT_RETURNED, null);
+    assert.equal(verdictOf(decision), verdict, name);
+    assert.deepEqual(decision.kind === "ask" ? decision.lines : null, lines, name);
+  }
+});

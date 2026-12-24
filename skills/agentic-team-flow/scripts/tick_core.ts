@@ -1,0 +1,631 @@
+import { dirname } from "node:path";
+import {
+  type Entry,
+  FLOW,
+  IDLE,
+  LINE_CHAR_CAP,
+  landedRecordOf,
+  MARK_PATTERN,
+  parseMark,
+  referenceTokens,
+  resolvers,
+  USER,
+  unfinishedWorkIds,
+} from "./book_core.ts";
+import { formatInZone, type LimitHit, limitHitOf } from "./reset_core.ts";
+import { acceptedHandover, STAGE_PATTERN } from "./stage_core.ts";
+import {
+  fieldsOf,
+  hasExactKeys,
+  liveUsage,
+  parsedJson,
+  type UsageRecord,
+  type UsageWindow,
+} from "./usage_core.ts";
+
+export const FIVE_HOUR_RESERVE_PERCENT = 90;
+export const SEVEN_DAY_RESERVE_PERCENT = 95;
+export const DEATHS_RELAUNCHED_PER_STAGE = 2;
+export const FAR_RESET_SECONDS = 86_400;
+export const DIAGNOSTIC_TITLE = "Stalled flow";
+export const TICK_STATE_MAX_BYTES = 65_536;
+export const MARKER_MAX_BYTES = 4_096;
+
+const STATE_VERSION = 1;
+const NEXT_LINES_START = 2;
+const NEXT_LINE_ID = /^((?:Q|WO)-\d+) → /u;
+const USER_LINE = new RegExp(`^(?:Q|WO)-\\d+ → ${USER} · `, "u");
+const PROBLEM_AUTHOR = /^line \d+: (?:WO|Q|DEC|DONE)-\d+ \(([^()]+)\) /u;
+const FAILURE_NOT_PASSED = "run error · failure text not passed";
+const FAILURE_HEADER = "run error · failure text:";
+const STATE_MISSING = "tick state missing";
+const ADDRESSED_KINDS: ReadonlySet<string> = new Set(["WO", "Q"]);
+const MARK_LINE_PREFIX = "mark ";
+const NO_IDS = "none";
+const IDS_SHOWN_PER_LIST = 6;
+const DIAGNOSTIC_MAX_CHARS = 190;
+const DIAGNOSTIC_ASK = "name the owner's missing step";
+const SAY_PREFIX = "say ";
+const SAY_LINES_MAX = 20;
+const FAR_STOP = "stop: reset >24 h · worktrees kept";
+const HANDOVER_NAME = "handover.md";
+const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
+const STATE_KEYS = [
+  "version",
+  "phase",
+  "launch",
+  "waitUntil",
+  "stage",
+  "deaths",
+  "unknownResets",
+  "stall",
+  "fixRun",
+];
+const LAUNCH_KEYS = ["args", "at"];
+const ARGS_KEYS = ["book", "root", "branch", "skill", "stage", "next"];
+const FIX_KEY = "fix";
+const SNAPSHOT_KEYS = ["open", "unfinished", "unverified", "landed"];
+const MARKER_KEYS = ["slug", "wakeAt", "since", "root"];
+
+export type RunStop = "error" | "cap" | "stage" | "user" | "idle" | "fixed";
+
+export interface LaunchArgs {
+  readonly book: string;
+  readonly root: string;
+  readonly branch: string;
+  readonly skill: string;
+  readonly stage: string;
+  readonly next: string;
+  readonly fix?: string;
+}
+
+export interface Snapshot {
+  readonly open: readonly string[];
+  readonly unfinished: readonly string[];
+  readonly unverified: readonly string[];
+  readonly landed: number;
+}
+
+export interface TickState {
+  readonly version: 1;
+  readonly phase: "launched" | "waiting" | "asked" | "stopped" | "done";
+  readonly launch: { readonly args: LaunchArgs; readonly at: number } | null;
+  readonly waitUntil: number | null;
+  readonly stage: string;
+  readonly deaths: number;
+  readonly unknownResets: number;
+  readonly stall: Snapshot | null;
+  readonly fixRun: boolean;
+}
+
+export interface Marker {
+  readonly slug: string;
+  readonly wakeAt: number | null;
+  readonly since: number;
+  readonly root: string;
+}
+
+export type Returned =
+  | { readonly kind: "none" }
+  | { readonly kind: "run"; readonly stop: RunStop; readonly failure: string };
+
+export interface TickFacts {
+  readonly entries: readonly Entry[];
+  readonly next: string;
+  readonly stage: string;
+  readonly problems: readonly string[];
+  readonly runLines: readonly string[];
+  readonly unverified: readonly string[];
+  readonly usage: UsageRecord | null;
+  readonly nowSeconds: number;
+  readonly zone: string;
+  readonly slug: string;
+  readonly statePresent: boolean;
+  readonly roles: ReadonlySet<string>;
+}
+
+export type Decision =
+  | {
+      readonly kind: "launch";
+      readonly mode: "fresh" | "fix";
+      readonly diagnostic: string | null;
+      readonly state: TickState;
+    }
+  | {
+      readonly kind: "wait";
+      readonly until: number;
+      readonly far: boolean;
+      readonly state: TickState;
+    }
+  | {
+      readonly kind: "ask";
+      readonly lines: readonly string[];
+      readonly runStop: boolean;
+      readonly state: TickState;
+    }
+  | { readonly kind: "done"; readonly lines: readonly string[]; readonly state: TickState };
+
+function reachedReset(window: UsageWindow | null, reservePercent: number): readonly number[] {
+  return window !== null && window.usedPercent >= reservePercent ? [window.resetsAt] : [];
+}
+
+export function reserveWait(usage: UsageRecord | null, nowSeconds: number): number | null {
+  const live = liveUsage(usage, nowSeconds);
+  if (live === null) return null;
+  const resets = [
+    ...reachedReset(live.fiveHour, FIVE_HOUR_RESERVE_PERCENT),
+    ...reachedReset(live.sevenDay, SEVEN_DAY_RESERVE_PERCENT),
+  ];
+  return resets.length === 0 ? null : Math.max(...resets);
+}
+
+function freshState(stage: string): TickState {
+  return {
+    version: STATE_VERSION,
+    phase: "stopped",
+    launch: null,
+    waitUntil: null,
+    stage,
+    deaths: 0,
+    unknownResets: 0,
+    stall: null,
+    fixRun: false,
+  };
+}
+
+function wait(state: TickState, until: number, nowSeconds: number): Decision {
+  const far = until - nowSeconds > FAR_RESET_SECONDS;
+  return {
+    kind: "wait",
+    until,
+    far,
+    state: { ...state, phase: far ? "stopped" : "waiting", waitUntil: until },
+  };
+}
+
+function launch(
+  facts: TickFacts,
+  state: TickState,
+  mode: "fresh" | "fix",
+  diagnostic: string | null,
+): Decision {
+  const reserveReset = reserveWait(facts.usage, facts.nowSeconds);
+  if (reserveReset !== null) return wait(state, reserveReset, facts.nowSeconds);
+  return {
+    kind: "launch",
+    mode,
+    diagnostic,
+    state: { ...state, phase: "launched", waitUntil: null },
+  };
+}
+
+function ask(state: TickState, lines: readonly string[], runStop: boolean): Decision {
+  return { kind: "ask", lines, runStop, state: { ...state, phase: "asked" } };
+}
+
+function diagnosticIds(entries: readonly Entry[]): ReadonlySet<string> {
+  return new Set(
+    entries
+      .filter(
+        (entry) => entry.kind === "WO" && entry.author === FLOW && entry.title === DIAGNOSTIC_TITLE,
+      )
+      .map((entry) => entry.id),
+  );
+}
+
+function nextLines(next: string): readonly string[] {
+  return next.split("\n").slice(NEXT_LINES_START);
+}
+
+function lineId(line: string): string {
+  return NEXT_LINE_ID.exec(line)?.[1] ?? "";
+}
+
+function isUserLine(line: string): boolean {
+  return USER_LINE.test(line);
+}
+
+function idOrder(id: string): readonly [string, number] {
+  const separator = id.lastIndexOf("-");
+  return [id.slice(0, separator), Number(id.slice(separator + 1))];
+}
+
+function compareIds(left: string, right: string): number {
+  const [leftKind, leftNumber] = idOrder(left);
+  const [rightKind, rightNumber] = idOrder(right);
+  if (leftKind !== rightKind) return leftKind < rightKind ? -1 : 1;
+  return leftNumber - rightNumber;
+}
+
+function sortedIds(ids: Iterable<string>): readonly string[] {
+  return [...ids].sort(compareIds);
+}
+
+function sameIds(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+function sameSnapshot(left: Snapshot, right: Snapshot): boolean {
+  return (
+    left.landed === right.landed &&
+    sameIds(left.open, right.open) &&
+    sameIds(left.unfinished, right.unfinished) &&
+    sameIds(left.unverified, right.unverified)
+  );
+}
+
+function snapshotOf(
+  facts: TickFacts,
+  resolved: ReadonlyMap<string, string>,
+  diagnostics: ReadonlySet<string>,
+): Snapshot {
+  const open = facts.entries.filter(
+    (entry) =>
+      ADDRESSED_KINDS.has(entry.kind) && !resolved.has(entry.id) && !diagnostics.has(entry.id),
+  );
+  return {
+    open: sortedIds(open.map((entry) => entry.id)),
+    unfinished: sortedIds(unfinishedWorkIds(facts.entries, resolved)),
+    unverified: sortedIds(facts.unverified),
+    landed: facts.entries.filter((entry) => landedRecordOf(entry) !== null).length,
+  };
+}
+
+function idList(ids: readonly string[], shownMax: number): string {
+  const shown = ids.slice(0, shownMax);
+  const hidden = ids.length - shown.length;
+  const items = hidden > 0 ? [...shown, `+${hidden}`] : shown;
+  return items.length === 0 ? NO_IDS : items.join(", ");
+}
+
+function stallLists(snapshot: Snapshot, shownMax: number): string {
+  return [
+    `open ${idList(snapshot.open, shownMax)}`,
+    `unfinished ${idList(snapshot.unfinished, shownMax)}`,
+    `unverified ${idList(snapshot.unverified, shownMax)}`,
+  ].join(" · ");
+}
+
+function diagnosticText(snapshot: Snapshot): string {
+  const textWith = (shownMax: number): string =>
+    `stalled flow: ${stallLists(snapshot, shownMax)} · landed ${snapshot.landed}; ${DIAGNOSTIC_ASK}`;
+  for (let shownMax = IDS_SHOWN_PER_LIST; shownMax > 0; shownMax -= 1) {
+    const text = textWith(shownMax);
+    if (text.length <= DIAGNOSTIC_MAX_CHARS) return text;
+  }
+  return textWith(0);
+}
+
+function stallDecision(
+  facts: TickFacts,
+  state: TickState,
+  diagnostics: ReadonlySet<string>,
+): Decision {
+  const resolved = resolvers(facts.entries);
+  const snapshot = snapshotOf(facts, resolved, diagnostics);
+  if (state.stall !== null && sameSnapshot(state.stall, snapshot)) {
+    return ask(state, [`stalled flow: ${stallLists(snapshot, IDS_SHOWN_PER_LIST)}`], false);
+  }
+  const diagnosticOpen = [...diagnostics].some((id) => !resolved.has(id));
+  const diagnostic = diagnosticOpen ? null : diagnosticText(snapshot);
+  return launch(facts, { ...state, stall: snapshot }, "fresh", diagnostic);
+}
+
+function markTokenOf(next: string): string | null {
+  const markLine = next.split("\n", 1)[0] ?? "";
+  if (!markLine.startsWith(MARK_LINE_PREFIX)) return null;
+  const token = markLine.slice(MARK_LINE_PREFIX.length);
+  return MARK_PATTERN.test(token) ? token : null;
+}
+
+function launchMarkEntries(launched: LaunchArgs): number {
+  const token = markTokenOf(launched.next);
+  if (token === null) throw new RangeError("launch args next has no mark line");
+  return parseMark(token).entries;
+}
+
+function isDiagnosticWork(entry: Entry, diagnostics: ReadonlySet<string>): boolean {
+  if (entry.kind === "WO") return diagnostics.has(entry.id);
+  if (entry.kind !== "DONE") return false;
+  const closes = entry.fields.find((field) => field.key === "Closes")?.value ?? "";
+  return referenceTokens(closes).some((id) => diagnostics.has(id));
+}
+
+function progressed(facts: TickFacts, state: TickState, diagnostics: ReadonlySet<string>): boolean {
+  if (state.launch === null) return true;
+  return facts.entries
+    .slice(launchMarkEntries(state.launch.args))
+    .some((entry) => !isDiagnosticWork(entry, diagnostics));
+}
+
+function idleDecision(
+  facts: TickFacts,
+  state: TickState,
+  diagnostics: ReadonlySet<string>,
+): Decision {
+  const accepting = acceptedHandover(facts.entries);
+  const unfinished = unfinishedWorkIds(facts.entries, resolvers(facts.entries));
+  if (accepting !== null && unfinished.size === 0 && facts.unverified.length === 0) {
+    if (!facts.statePresent) return ask(state, [STATE_MISSING], false);
+    return { kind: "done", lines: [accepting.id], state: { ...state, phase: "done" } };
+  }
+  return stallDecision(facts, state, diagnostics);
+}
+
+function bookDecision(facts: TickFacts, returnedRun: boolean, state: TickState): Decision {
+  const diagnostics = diagnosticIds(facts.entries);
+  const next = nextLines(facts.next);
+  if (next.length === 1 && next[0] === IDLE) return idleDecision(facts, state, diagnostics);
+  const lines = next.filter((line) => !diagnostics.has(lineId(line)));
+  if (lines.length > 0 && lines.every(isUserLine)) return ask(state, lines, false);
+  if (returnedRun && !progressed(facts, state, diagnostics)) {
+    return stallDecision(facts, state, diagnostics);
+  }
+  return launch(facts, { ...state, stall: null }, "fresh", null);
+}
+
+export function launchedState(state: TickState, args: LaunchArgs, nowSeconds: number): TickState {
+  return { ...state, phase: "launched", launch: { args, at: nowSeconds }, waitUntil: null };
+}
+
+export function markerOf(
+  state: TickState,
+  slug: string,
+  root: string,
+  nowSeconds: number,
+): Marker | null {
+  const since = state.launch?.at ?? nowSeconds;
+  if (state.phase === "launched") return { slug, wakeAt: null, since, root };
+  if (state.phase !== "waiting") return null;
+  if (state.waitUntil === null) throw new RangeError("waiting tick state has no waitUntil");
+  return { slug, wakeAt: state.waitUntil, since, root };
+}
+
+function requiredArgs(args: LaunchArgs | null, kind: Decision["kind"]): LaunchArgs {
+  if (args === null) throw new RangeError(`${kind} verdict needs launch args`);
+  return args;
+}
+
+function sayLine(text: string): string {
+  return Array.from(`${SAY_PREFIX}${text}`).slice(0, LINE_CHAR_CAP).join("");
+}
+
+function sayLines(texts: readonly string[]): readonly string[] {
+  if (texts.length <= SAY_LINES_MAX) return texts.map(sayLine);
+  const shown = texts.slice(0, SAY_LINES_MAX - 1);
+  return [...shown.map(sayLine), sayLine(`… +${texts.length - shown.length} lines`)];
+}
+
+function askLines(lines: readonly string[]): readonly string[] {
+  return lines.length > 0 && lines.every(isUserLine) ? lines : sayLines(lines);
+}
+
+function verdictLines(
+  decision: Decision,
+  args: LaunchArgs | null,
+  zone: string,
+  slug: string,
+): readonly string[] {
+  switch (decision.kind) {
+    case "launch":
+      return ["relaunch", `launch ${JSON.stringify(requiredArgs(args, decision.kind))}`];
+    case "wait": {
+      const reset = formatInZone(decision.until, zone);
+      const says = [`resume team flow ${slug} after ${reset}`];
+      return [`wait until ${reset}`, ...sayLines(decision.far ? [...says, FAR_STOP] : says)];
+    }
+    case "ask":
+      return ["ask user", ...askLines(decision.lines)];
+    case "done": {
+      const flowDir = dirname(requiredArgs(args, decision.kind).book);
+      const accepted = decision.lines.map(
+        (id) => `handover ${flowDir}/${HANDOVER_NAME} accepted by ${id}`,
+      );
+      return ["done", ...sayLines(accepted)];
+    }
+  }
+}
+
+export function tickLines(
+  decision: Decision,
+  args: LaunchArgs | null,
+  usageLine: string,
+  heredoc: string,
+  zone: string,
+  slug: string,
+): readonly string[] {
+  return [...verdictLines(decision, args, zone, slug), usageLine, `heredoc ${heredoc}`];
+}
+
+function isEpoch(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isFilled(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+function assertState(state: TickState): void {
+  if (state.version !== STATE_VERSION) throw new RangeError(`tick state version ${state.version}`);
+  if (!isCount(state.deaths) || !isCount(state.unknownResets)) {
+    throw new RangeError(`tick state counters ${state.deaths}, ${state.unknownResets}`);
+  }
+}
+
+export function renderState(state: TickState): string {
+  assertState(state);
+  const { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun } = state;
+  const fields = { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
+  return `${JSON.stringify(fields)}\n`;
+}
+
+function idsFrom(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value)) return null;
+  const items: readonly unknown[] = value;
+  const ids = items.filter((item): item is string => typeof item === "string");
+  return ids.length === items.length ? ids : null;
+}
+
+function snapshotFrom(value: unknown): Snapshot | null | undefined {
+  if (value === null) return null;
+  const fields = fieldsOf(value);
+  if (fields === null || !hasExactKeys(fields, SNAPSHOT_KEYS)) return undefined;
+  const open = idsFrom(fields.open);
+  const unfinished = idsFrom(fields.unfinished);
+  const unverified = idsFrom(fields.unverified);
+  const { landed } = fields;
+  if (open === null || unfinished === null || unverified === null || !isCount(landed)) {
+    return undefined;
+  }
+  return { open, unfinished, unverified, landed };
+}
+
+function argsFrom(value: unknown): LaunchArgs | undefined {
+  const fields = fieldsOf(value);
+  if (fields === null) return undefined;
+  const { book, root, branch, skill, stage, next, fix } = fields;
+  const keys = fix === undefined ? ARGS_KEYS : [...ARGS_KEYS, FIX_KEY];
+  if (!hasExactKeys(fields, keys)) return undefined;
+  if (
+    typeof book !== "string" ||
+    typeof root !== "string" ||
+    typeof branch !== "string" ||
+    typeof skill !== "string" ||
+    typeof stage !== "string" ||
+    typeof next !== "string" ||
+    markTokenOf(next) === null
+  ) {
+    return undefined;
+  }
+  const args = { book, root, branch, skill, stage, next };
+  if (fix === undefined) return args;
+  return typeof fix === "string" ? { ...args, fix } : undefined;
+}
+
+function launchFrom(value: unknown): TickState["launch"] | undefined {
+  if (value === null) return null;
+  const fields = fieldsOf(value);
+  if (fields === null || !hasExactKeys(fields, LAUNCH_KEYS)) return undefined;
+  const args = argsFrom(fields.args);
+  const { at } = fields;
+  return args === undefined || !isEpoch(at) ? undefined : { args, at };
+}
+
+export function parseState(text: string): TickState | null {
+  const fields = fieldsOf(parsedJson(text));
+  if (fields === null || !hasExactKeys(fields, STATE_KEYS)) return null;
+  const { version, waitUntil, stage, deaths, unknownResets, fixRun } = fields;
+  const phase = PHASES.find((candidate) => candidate === fields.phase);
+  const launch = launchFrom(fields.launch);
+  const stall = snapshotFrom(fields.stall);
+  if (version !== STATE_VERSION || phase === undefined) return null;
+  if (launch === undefined || stall === undefined) return null;
+  if (!(waitUntil === null || isEpoch(waitUntil)) || (phase === "waiting" && waitUntil === null)) {
+    return null;
+  }
+  if (typeof stage !== "string" || !STAGE_PATTERN.test(stage)) return null;
+  if (!isCount(deaths) || !isCount(unknownResets) || typeof fixRun !== "boolean") return null;
+  return { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
+}
+
+export function renderMarker(marker: Marker): string {
+  const { slug, wakeAt, since, root } = marker;
+  return `${JSON.stringify({ slug, wakeAt, since, root })}\n`;
+}
+
+export function parseMarker(text: string): Marker | null {
+  const fields = fieldsOf(parsedJson(text));
+  if (fields === null || !hasExactKeys(fields, MARKER_KEYS)) return null;
+  const { slug, wakeAt, since, root } = fields;
+  if (!isFilled(slug) || !isFilled(root) || !isEpoch(since)) return null;
+  if (!(wakeAt === null || isEpoch(wakeAt))) return null;
+  return { slug, wakeAt, since, root };
+}
+
+function fixLine(problem: string, roles: ReadonlySet<string>): string | null {
+  const author = PROBLEM_AUTHOR.exec(problem)?.[1];
+  return author !== undefined && roles.has(author) ? `${author}: ${problem}` : null;
+}
+
+export function fixLines(problems: readonly string[], roles: ReadonlySet<string>): string | null {
+  const lines = problems.map((problem) => fixLine(problem, roles));
+  if (lines.length === 0 || lines.includes(null)) return null;
+  return lines.join("\n");
+}
+
+function problemsDecision(facts: TickFacts, returnedRun: boolean, state: TickState): Decision {
+  if (state.fixRun && returnedRun) return ask(state, facts.problems, false);
+  if (fixLines(facts.problems, facts.roles) === null) return ask(state, facts.problems, false);
+  return launch(facts, { ...state, fixRun: true }, "fix", null);
+}
+
+function failureLines(failure: string): readonly string[] {
+  return [FAILURE_HEADER, ...failure.split(/\r?\n/u).filter((line) => line.trim() !== "")];
+}
+
+function limitReset(hit: LimitHit, usage: UsageRecord | null, nowSeconds: number): number | null {
+  const live = liveUsage(usage, nowSeconds);
+  const window =
+    hit.window === "five_hour"
+      ? live?.fiveHour
+      : hit.window === "seven_day"
+        ? live?.sevenDay
+        : null;
+  return window?.resetsAt ?? hit.resetAt;
+}
+
+function deathDecision(
+  facts: TickFacts,
+  failure: string,
+  hit: LimitHit,
+  state: TickState,
+): Decision {
+  const died = { ...state, deaths: state.deaths + 1 };
+  const reset = limitReset(hit, facts.usage, facts.nowSeconds);
+  if (reset === null) {
+    const unknown = { ...died, unknownResets: died.unknownResets + 1 };
+    if (unknown.unknownResets === 1) return launch(facts, unknown, "fresh", null);
+    return ask(unknown, failureLines(failure), false);
+  }
+  const far = reset - facts.nowSeconds > FAR_RESET_SECONDS;
+  const exhausted = died.deaths > DEATHS_RELAUNCHED_PER_STAGE;
+  if (exhausted || (far && died.deaths >= DEATHS_RELAUNCHED_PER_STAGE)) {
+    return wait(died, reset, facts.nowSeconds);
+  }
+  return launch(facts, died, "fresh", null);
+}
+
+function failureDecision(facts: TickFacts, failure: string, state: TickState): Decision {
+  if (failure.trim() === "") return ask(state, [FAILURE_NOT_PASSED], false);
+  const hit = limitHitOf(failure, facts.nowSeconds, facts.zone);
+  if (hit === null) return ask(state, failureLines(failure), false);
+  return deathDecision(facts, failure, hit, state);
+}
+
+function startState(state: TickState | null, stage: string, returned: Returned): TickState {
+  if (state === null) return freshState(stage);
+  assertState(state);
+  const staged = state.stage === stage ? state : { ...state, stage, deaths: 0, unknownResets: 0 };
+  return returned.kind === "none" ? { ...staged, stall: null } : staged;
+}
+
+export function decide(facts: TickFacts, returned: Returned, state: TickState | null): Decision {
+  const start = startState(state, facts.stage, returned);
+  const returnedRun = returned.kind === "run";
+  if (returnedRun && start.launch !== null && facts.runLines.length > 0) {
+    return ask(start, facts.runLines, true);
+  }
+  if (facts.problems.length > 0) return problemsDecision(facts, returnedRun, start);
+  const settled = { ...start, fixRun: false };
+  if (returned.kind === "run" && returned.stop === "error") {
+    return failureDecision(facts, returned.failure, settled);
+  }
+  if (settled.waitUntil !== null && facts.nowSeconds < settled.waitUntil) {
+    return wait(settled, settled.waitUntil, facts.nowSeconds);
+  }
+  return bookDecision(facts, returnedRun, { ...settled, waitUntil: null });
+}
