@@ -38,6 +38,7 @@ const NEXT_LINES_START = 2;
 const NEXT_LINE_ID = /^((?:Q|WO)-\d+) → /u;
 const USER_LINE = new RegExp(`^(?:Q|WO)-\\d+ → ${USER} · `, "u");
 const PROBLEM_AUTHOR = /^line \d+: (?:WO|Q|DEC|DONE)-\d+ \(([^()]+)\) /u;
+const NUMBERING_PROBLEM = /^line \d+: (WO|Q|DEC|DONE)-\d+ \([^()]+\) expected \1-\d+$/u;
 const FAILURE_NOT_PASSED = "run error · failure text not passed";
 const FAILURE_HEADER = "run error · failure text:";
 const STATE_MISSING = "tick state missing";
@@ -663,15 +664,42 @@ export function parseMarker(text: string): Marker | null {
   return { slug, wakeAt, since, root, sessionId };
 }
 
-function fixLine(problem: string, roles: ReadonlySet<string>): string | null {
-  const author = PROBLEM_AUTHOR.exec(problem)?.[1];
-  return author !== undefined && roles.has(author) ? `${author}: ${problem}` : null;
+function authorOf(problem: string): string | null {
+  return PROBLEM_AUTHOR.exec(problem)?.[1] ?? null;
+}
+
+function misnumberedKind(problem: string): string | null {
+  return NUMBERING_PROBLEM.exec(problem)?.[1] ?? null;
+}
+
+function fixersOf(
+  problems: readonly string[],
+  roles: ReadonlySet<string>,
+): readonly (string | null)[] {
+  const lastMisnumberedBy = new Map<string, string>();
+  return problems.map((problem) => {
+    const author = authorOf(problem);
+    const kind = misnumberedKind(problem);
+    if (author === FLOW && kind !== null) return lastMisnumberedBy.get(kind) ?? null;
+    if (author === null || !roles.has(author)) return null;
+    if (kind !== null) lastMisnumberedBy.set(kind, author);
+    return author;
+  });
 }
 
 export function fixLines(problems: readonly string[], roles: ReadonlySet<string>): string | null {
-  const lines = problems.map((problem) => fixLine(problem, roles));
-  if (lines.length === 0 || !lines.every((line) => line !== null)) return null;
-  return lines.slice(0, FIX_LINES_MAX).map(cappedLine).join("\n");
+  const fixers = fixersOf(problems, roles);
+  if (fixers.length === 0 || fixers.includes(null)) return null;
+  return problems
+    .slice(0, FIX_LINES_MAX)
+    .map((problem, index) => cappedLine(`${fixers[index]}: ${problem}`))
+    .join("\n");
+}
+
+export function isNumberingTail(problem: string, before: readonly string[]): boolean {
+  const kind = misnumberedKind(problem);
+  if (kind === null || authorOf(problem) !== FLOW) return false;
+  return before.some((earlier) => misnumberedKind(earlier) === kind);
 }
 
 export function problemsAdded(

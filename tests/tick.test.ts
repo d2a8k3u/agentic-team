@@ -1036,6 +1036,39 @@ test("broken book takes the steering, then gets fixed", () => {
   }
 });
 
+test("misnumbered book takes the steering, then gets fixed", () => {
+  const steeredBookBy = (author: string): { flow: Flow; bookBefore: string } => {
+    const flow = briefed(newFlow(step(1), step(3).replace("planner", author)));
+    const bookBefore = readFileSync(flow.book, "utf8");
+    queue(flow, steer(1, "use postgres"));
+    return { flow, bookBefore };
+  };
+  const application = `\n${queueDecision(1, "1-1", 1, "running")}\n\n${steeringWorkOrder(4, 1, 1)}\n`;
+  const tail = "line 20: WO-4 (flow) expected WO-3";
+  const byRole = steeredBookBy("planner");
+  const byDispatcher = steeredBookBy("dispatcher");
+
+  const fixing = tick(byRole.flow);
+  const asked = tick(byDispatcher.flow);
+
+  assert.equal(
+    launchOf(fixing).fix,
+    `planner: line 9: WO-3 (planner) expected WO-2\nplanner: ${tail}`,
+  );
+  assert.deepEqual(shown(fixing).slice(2), [POSTGRES_APPLIED, NO_DATA_DIR]);
+  assert.deepEqual(shown(asked), [
+    "ask user",
+    "say line 9: WO-3 (dispatcher) expected WO-2",
+    `say ${tail}`,
+    POSTGRES_APPLIED,
+    NO_DATA_DIR,
+  ]);
+  for (const { flow, bookBefore } of [byRole, byDispatcher]) {
+    assert.equal(readFileSync(flow.book, "utf8"), bookBefore + application);
+    assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY);
+  }
+});
+
 test("refused plan still shows applied lines", () => {
   const flow = briefed(newFlow(BASELINE));
   queue(flow, steer(1, "use postgres"));
@@ -1049,6 +1082,16 @@ test("refused plan still shows applied lines", () => {
     NO_DATA_DIR,
   ]);
   assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY);
+});
+
+test("paused flow with a refused plan still says paused", () => {
+  const flow = newFlow(BASELINE);
+  queue(flow, pause(1));
+
+  const paused = tick(flow);
+
+  assert.deepEqual(shown(paused), [...PAUSED_SHOWN, "applied queue-1 · pause", NO_DATA_DIR]);
+  assert.equal(storedState(flow).phase, "asked");
 });
 
 test("applied text stays on one line", () => {

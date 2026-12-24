@@ -58,6 +58,7 @@ import {
   DIAGNOSTIC_TITLE,
   decide,
   fixLines,
+  isNumberingTail,
   type LaunchArgs,
   launchedState,
   livenessOf,
@@ -325,7 +326,9 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
   if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
   const view = bookView(queue.book.text, queue.book.entries);
   const problems = [...queue.book.problems, ...packetsProblems(dirname(site.book), rules.roles)];
-  const plan = problems.length > 0 ? NO_PLAN : planRead(view.entries, site.book);
+  const { pausedAt } = queuePosition(view.entries);
+  const planUnused = pausedAt !== null || problems.length > 0;
+  const plan = planUnused ? NO_PLAN : planRead(view.entries, site.book);
   if (plan.kind === "refused") return shellAsk(site, [plan.line], queue.applied);
   const decision = decide(
     {
@@ -341,7 +344,7 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
       slug: header.slug,
       statePresent: state !== null,
       roles: rules.roles,
-      pausedAt: queuePosition(view.entries).pausedAt,
+      pausedAt,
     },
     returnedOf(command.run, step.failure),
     state,
@@ -403,7 +406,8 @@ function withApplication(
     const { entries } = parseBook(text);
     const draft = numberDraft(applicationDraft(batch, position), entries, stampOf(step.now));
     const { addition, problems } = checkedAddition(text, draft.text, rules);
-    const added = problemsAdded(checkBook(text, rules.roles, rules.matrix, null), problems);
+    const before = checkBook(text, rules.roles, rules.matrix, null);
+    const added = problemsAdded(before, problems).filter((line) => !isNumberingTail(line, before));
     if (added.length > 0) {
       throw new RangeError(`queue application rejected: ${added.join("; ")}`);
     }

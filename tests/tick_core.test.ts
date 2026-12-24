@@ -264,6 +264,40 @@ test("unfixable author asks", () => {
   assert.deepEqual(decision.kind === "ask" ? decision.lines : null, unfixable);
 });
 
+function misnumbered(line: number, id: string, author: string, expected: string): string {
+  return `line ${line}: ${id} (${author}) expected ${expected}`;
+}
+
+test("numbering tail goes to the role before it", () => {
+  const byEngineer = misnumbered(9, "WO-3", "engineer", "WO-2");
+  const byPlanner = misnumbered(14, "WO-5", "planner", "WO-3");
+  const byDispatcher = misnumbered(9, "WO-3", "dispatcher", "WO-2");
+  const tail = misnumbered(20, "WO-6", "flow", "WO-4");
+  const secondTail = misnumbered(26, "WO-7", "flow", "WO-5");
+  const otherKindTail = misnumbered(20, "DEC-3", "flow", "DEC-2");
+  const otherFlowProblem = "line 20: WO-6 (flow) unknown assignee 'x'";
+  const cases = [
+    [
+      "role, then two tails",
+      [byEngineer, tail, secondTail],
+      `engineer: ${byEngineer}\nengineer: ${tail}\nengineer: ${secondTail}`,
+    ],
+    [
+      "nearest of two roles",
+      [byEngineer, byPlanner, tail],
+      `engineer: ${byEngineer}\nplanner: ${byPlanner}\nplanner: ${tail}`,
+    ],
+    ["dispatcher", [byDispatcher, tail], null],
+    ["tail alone", [tail], null],
+    ["tail of another kind", [byEngineer, otherKindTail], null],
+    ["other flow problem", [byEngineer, otherFlowProblem], null],
+  ] as const;
+
+  for (const [name, problems, lines] of cases) {
+    assert.equal(fixLines(problems, ROLES), lines, name);
+  }
+});
+
 const FIX_LINES_SHOWN = 20;
 const FIX_LINE_CODE_POINTS = 200;
 const TWO_UNIT_CODE_POINT = "\u{1D11E}";
