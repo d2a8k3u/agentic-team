@@ -413,6 +413,13 @@ test("stall twice asks", () => {
   ]);
 
   const diagnosed = bookOf(RUNNABLE, diagnosticWorkOrder(2));
+  const relaunched = launchedState(first.state, argsOf(factsOf(diagnosed)), NOW);
+  const afterDiagnostic = decide(factsOf(diagnosed), ran("idle"), relaunched);
+  assert.deepEqual(
+    [verdictOf(afterDiagnostic), afterDiagnostic.kind === "ask" ? afterDiagnostic.lines : null],
+    ["ask", ["stalled flow: open WO-1 · unfinished WO-1 · unverified none"]],
+  );
+
   const rediagnosed = decide(factsOf(diagnosed), ran("idle"), launchedOn(diagnosed));
   assert.deepEqual([verdictOf(rediagnosed), diagnosticOf(rediagnosed)], ["launch fresh", null]);
   assert.deepEqual(rediagnosed.state.stall?.open, ["WO-1"]);

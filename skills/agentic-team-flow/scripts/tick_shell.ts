@@ -1,0 +1,429 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { readSmallFile, readUpTo, replaceFile } from "./atomic_file.ts";
+import {
+  AGENT_DOCS,
+  type BookHeader,
+  checkBook,
+  checkedAddition,
+  type Entry,
+  EXIT_OK,
+  EXIT_USAGE,
+  FLOW,
+  highestNumbers,
+  type Mark,
+  parseBook,
+  parseHeader,
+  parseMark,
+  type Rules,
+  renderEntry,
+  runProblems,
+  UsageError,
+} from "./book_core.ts";
+import { withBookLock } from "./book_lock.ts";
+import {
+  isParseArgsError,
+  loadRules,
+  packetsProblems,
+  recordRunStop,
+  refusalLine,
+  stampOf,
+  standingStopLines,
+  withBookFile,
+} from "./book_shell.ts";
+import { type CliIo, wantsHelp } from "./cli.ts";
+import { FlowError } from "./flow_core.ts";
+import { flowDocuments, planOfRecord } from "./flow_shell.ts";
+import type { Plan } from "./plan_core.ts";
+import { unverifiedWorkOrders } from "./route_core.ts";
+import { nextReport, stageName, stageOf } from "./stage_core.ts";
+import { decodeUtf8 } from "./text.ts";
+import {
+  type Decision,
+  DIAGNOSTIC_TITLE,
+  decide,
+  fixLines,
+  type LaunchArgs,
+  launchedState,
+  MARK_LINE_PREFIX,
+  type Marker,
+  markerOf,
+  parseState,
+  type Returned,
+  type RunStop,
+  renderMarker,
+  renderState,
+  TICK_STATE_MAX_BYTES,
+  type TickState,
+  tickLines,
+  type Verdict,
+} from "./tick_core.ts";
+import {
+  parseUsage,
+  STATUS_LINE_SHIM,
+  USAGE_FILE,
+  USAGE_MAX_BYTES,
+  type UsageRecord,
+} from "./usage_core.ts";
+
+export interface TickIo extends CliIo {
+  input(): string;
+}
+
+const OPTIONS = {
+  data: { type: "string" },
+  since: { type: "string" },
+  returned: { type: "string" },
+} as const satisfies ParseArgsOptionsConfig;
+
+const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", "fixed"];
+const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}]`;
+const SKILL_DIR = dirname(import.meta.dirname);
+const BOOK_NAME = "book.md";
+const TICK_STATE_NAME = "tick.json";
+const MARKER_NAME = "flow-active";
+const DIAGNOSTIC_ASSIGNEE = "cto";
+const DIAGNOSTIC_DONE_WHEN = "Done when: DONE names the owner's WO or Next none";
+const HEREDOC_PREFIX = "TICK_EOF_";
+const HEREDOC_TOKEN_BYTES = 8;
+const FAILURE_TEXT_MAX_BYTES = 1_048_576;
+const STDIN_DESCRIPTOR = 0;
+const MS_PER_SECOND = 1_000;
+const RUN_NOT_VERIFIED = "run not verified · launch mark not passed";
+const FAILURE_TOO_LARGE = "run error · failure text over 1 MiB";
+const USAGE_PRESENT = "usage present";
+const NO_DATA_DIR = "no data dir";
+const NO_USAGE_FILE = "ENOENT";
+const CORRUPT = "corrupt";
+
+type ReturnedRun =
+  | { readonly kind: "none" }
+  | { readonly kind: "unmarked" }
+  | { readonly kind: "marked"; readonly stop: RunStop; readonly since: Mark };
+
+interface Command {
+  readonly book: string;
+  readonly dataDir: string | null;
+  readonly run: ReturnedRun;
+}
+
+interface FlowSite {
+  readonly book: string;
+  readonly root: string;
+  readonly statePath: string;
+  readonly markerPath: string;
+}
+
+interface Step {
+  readonly command: Command;
+  readonly site: FlowSite;
+  readonly failure: string;
+  readonly now: Date;
+  readonly usage: UsageRecord | null;
+  readonly zone: string;
+}
+
+interface BookView {
+  readonly entries: readonly Entry[];
+  readonly next: string;
+  readonly stage: string;
+}
+
+interface UsageRead {
+  readonly record: UsageRecord | null;
+  readonly line: string;
+}
+
+interface Shown {
+  readonly verdict: Verdict;
+  readonly args: LaunchArgs | null;
+}
+
+type Read<Value> =
+  | { readonly kind: "read"; readonly value: Value }
+  | { readonly kind: "refused"; readonly line: string };
+
+export function main(argv: readonly string[], io: TickIo): number {
+  if (wantsHelp(argv)) {
+    io.out(USAGE);
+    return EXIT_OK;
+  }
+  try {
+    const command = parseCommand(argv);
+    const site = flowSite(command.book);
+    const failure = readsFailure(command.run) ? io.input() : "";
+    const lines = withBookLock(site.book, () => tick(command, site, failure, io.now()));
+    io.out(lines.join("\n"));
+    return EXIT_OK;
+  } catch (error) {
+    const refusal = refusalLine(error);
+    if (refusal === null) throw error;
+    io.err(refusal);
+    return EXIT_USAGE;
+  }
+}
+
+export function readFailureText(): string {
+  return readUpTo(STDIN_DESCRIPTOR, FAILURE_TEXT_MAX_BYTES + 1).toString("utf8");
+}
+
+function parseCommand(argv: readonly string[]): Command {
+  const { values, positionals } = parsedArgs(argv);
+  const [book, ...surplus] = positionals;
+  if (book === undefined || surplus.length > 0) throw new UsageError(USAGE);
+  return { book, dataDir: values.data ?? null, run: returnedRun(values.returned, values.since) };
+}
+
+function parsedArgs(argv: readonly string[]) {
+  try {
+    return parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
+  } catch (error) {
+    if (!isParseArgsError(error)) throw error;
+    throw new UsageError(`${USAGE}: ${error.message}`);
+  }
+}
+
+function returnedRun(returned: string | undefined, since: string | undefined): ReturnedRun {
+  if (returned === undefined) {
+    if (since !== undefined) throw new UsageError(`${USAGE}: --since needs --returned`);
+    return { kind: "none" };
+  }
+  const stop = RUN_STOPS.find((candidate) => candidate === returned);
+  if (stop === undefined) throw new UsageError(`${USAGE}: unknown run stop ${returned}`);
+  return since === undefined
+    ? { kind: "unmarked" }
+    : { kind: "marked", stop, since: parseMark(since) };
+}
+
+function readsFailure(run: ReturnedRun): boolean {
+  return run.kind === "marked" && run.stop === "error";
+}
+
+function flowSite(bookArgument: string): FlowSite {
+  const book = resolve(bookArgument);
+  const flowDir = dirname(book);
+  const docsDir = dirname(flowDir);
+  if (basename(book) !== BOOK_NAME || basename(docsDir) !== AGENT_DOCS) {
+    throw new UsageError(`book is not {root}/${AGENT_DOCS}/{flow}/${BOOK_NAME}: ${book}`);
+  }
+  return {
+    book,
+    root: dirname(docsDir),
+    statePath: join(flowDir, TICK_STATE_NAME),
+    markerPath: join(flowDir, MARKER_NAME),
+  };
+}
+
+function tick(command: Command, site: FlowSite, failure: string, now: Date): readonly string[] {
+  const text = readBook(site.book);
+  const header = parseHeader(text);
+  const usage = usageRead(command.dataDir);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const step = { command, site, failure, now, usage: usage.record, zone };
+  const { verdict, args } = settled(step, text, header);
+  const heredoc = `${HEREDOC_PREFIX}${randomBytes(HEREDOC_TOKEN_BYTES).toString("hex")}`;
+  return tickLines(verdict, args, usage.line, heredoc, zone, header.slug);
+}
+
+function settled(step: Step, text: string, header: BookHeader): Shown {
+  const { command, site } = step;
+  const unsettled = askBeforeFacts(step, text);
+  if (unsettled !== null) return shellAsk(site, unsettled);
+  const stored = storedState(site.statePath);
+  if (stored.kind === "refused") return shellAsk(site, [stored.line]);
+  const rules = loadRules();
+  const view = bookView(text);
+  const problems = [
+    ...checkBook(text, rules.roles, rules.matrix, null),
+    ...packetsProblems(dirname(site.book), rules.roles),
+  ];
+  const plan = problems.length > 0 ? NO_PLAN : planRead(view.entries, site.book);
+  if (plan.kind === "refused") return shellAsk(site, [plan.line]);
+  const decision = decide(
+    {
+      entries: view.entries,
+      next: view.next,
+      stage: view.stage,
+      problems,
+      runLines: command.run.kind === "marked" ? runProblems(text, command.run.since) : [],
+      unverified: unverifiedWorkOrders(plan.value, view.entries),
+      usage: step.usage,
+      nowSeconds: secondsOf(step.now),
+      zone: step.zone,
+      slug: header.slug,
+      statePresent: stored.value !== null,
+      roles: rules.roles,
+    },
+    returnedOf(command.run, step.failure),
+    stored.value,
+  );
+  return applied(step, header, rules, decision, { view, problems });
+}
+
+const NO_PLAN: Read<Plan | null> = { kind: "read", value: null };
+
+function askBeforeFacts(step: Step, text: string): readonly string[] | null {
+  const stopLines = standingStopLines(step.site.book, text);
+  if (stopLines.length > 0) return stopLines;
+  if (step.command.run.kind === "unmarked") return [RUN_NOT_VERIFIED];
+  if (Buffer.byteLength(step.failure, "utf8") > FAILURE_TEXT_MAX_BYTES) return [FAILURE_TOO_LARGE];
+  return null;
+}
+
+function shellAsk(site: FlowSite, lines: readonly string[]): Shown {
+  rmSync(site.markerPath, { force: true });
+  return { verdict: { kind: "ask", lines, runStop: false }, args: null };
+}
+
+function returnedOf(run: ReturnedRun, failure: string): Returned {
+  return run.kind === "marked" ? { kind: "run", stop: run.stop, failure } : { kind: "none" };
+}
+
+function viewAfterDiagnostic(
+  step: Step,
+  decision: Decision,
+  view: BookView,
+  rules: Rules,
+): BookView {
+  if (decision.kind !== "launch" || decision.diagnostic === null) return view;
+  appendDiagnostic(step.site.book, decision.diagnostic, stampOf(step.now), rules);
+  return bookView(readBook(step.site.book));
+}
+
+function applied(
+  step: Step,
+  header: BookHeader,
+  rules: Rules,
+  decision: Decision,
+  decidedOn: { readonly view: BookView; readonly problems: readonly string[] },
+): Shown {
+  const { command, site } = step;
+  const nowSeconds = secondsOf(step.now);
+  const view = viewAfterDiagnostic(step, decision, decidedOn.view, rules);
+  const fix = fixLines(decidedOn.problems, rules.roles);
+  const args = launchArgs(site, header.branch, view, decision, command.run, fix);
+  if (decision.kind === "ask" && decision.runStop) {
+    recordRunStop(site.book, launchMark(command.run));
+  }
+  const state =
+    decision.kind === "launch" ? launchedState(decision.state, args, nowSeconds) : decision.state;
+  replaceFile(site.statePath, renderState(state));
+  placeMarker(site.markerPath, markerOf(state, header.slug, realpathSync(site.root), nowSeconds));
+  return { verdict: decision, args };
+}
+
+function launchArgs(
+  site: FlowSite,
+  branch: string,
+  view: BookView,
+  decision: Decision,
+  run: ReturnedRun,
+  fix: string | null,
+): LaunchArgs {
+  const fresh = {
+    book: site.book,
+    root: site.root,
+    branch,
+    skill: SKILL_DIR,
+    stage: view.stage,
+    next: view.next,
+  };
+  if (decision.kind !== "launch" || decision.mode !== "fix") return fresh;
+  if (fix === null) throw new RangeError("fix launch without fixable problems");
+  const next = run.kind === "marked" ? nextSince(view.next, run.since) : view.next;
+  return { ...fresh, next, fix };
+}
+
+function nextSince(next: string, mark: Mark): string {
+  const [, ...afterMarkLine] = next.split("\n");
+  return [`${MARK_LINE_PREFIX}${mark.token}`, ...afterMarkLine].join("\n");
+}
+
+function launchMark(run: ReturnedRun): Mark {
+  if (run.kind !== "marked") throw new RangeError("run stop without a launch mark");
+  return run.since;
+}
+
+function placeMarker(markerPath: string, marker: Marker | null): void {
+  if (marker === null) {
+    rmSync(markerPath, { force: true });
+  } else {
+    replaceFile(markerPath, renderMarker(marker));
+  }
+}
+
+function appendDiagnostic(book: string, diagnostic: string, stamp: string, rules: Rules): void {
+  withBookFile(book, (text) => {
+    const number = (highestNumbers(parseBook(text).entries).get("WO") ?? 0) + 1;
+    const parties = { author: FLOW, assignee: DIAGNOSTIC_ASSIGNEE };
+    const fields = [`Read: ${BOOK_NAME}`, `Do: ${diagnostic}`, DIAGNOSTIC_DONE_WHEN];
+    const entry = renderEntry("WO", number, stamp, parties, DIAGNOSTIC_TITLE, fields);
+    const { addition, problems } = checkedAddition(text, entry, rules);
+    if (problems.length > 0) {
+      throw new RangeError(`diagnostic work order rejected: ${problems.join("; ")}`);
+    }
+    return { addition, result: null };
+  });
+}
+
+function bookView(text: string): BookView {
+  const { entries } = parseBook(text);
+  return { entries, next: nextReport(text, entries), stage: stageName(stageOf(entries)) };
+}
+
+function planRead(entries: readonly Entry[], book: string): Read<Plan | null> {
+  try {
+    return { kind: "read", value: planOfRecord(entries, flowDocuments(book)) };
+  } catch (error) {
+    if (!(error instanceof FlowError)) throw error;
+    return { kind: "refused", line: `plan of record: ${error.message}` };
+  }
+}
+
+function storedState(statePath: string): Read<TickState | null> {
+  const file = readSmallFile(statePath, TICK_STATE_MAX_BYTES);
+  if (file.kind === "absent") return { kind: "read", value: null };
+  if (file.kind === "refused") {
+    return { kind: "refused", line: `tick state unreadable: ${statePath} (${file.code})` };
+  }
+  const text = decoded(file.bytes);
+  const state = text === null ? null : parseState(text);
+  if (state === null) {
+    return { kind: "refused", line: `tick state corrupt: ${statePath}; delete to restart` };
+  }
+  return { kind: "read", value: state };
+}
+
+function usageRead(dataDir: string | null): UsageRead {
+  if (dataDir === null || !isAbsolute(dataDir)) return usageAbsent(NO_DATA_DIR, "");
+  const shimHint = ` · status line: node "${join(dataDir, STATUS_LINE_SHIM)}"`;
+  const file = readSmallFile(join(dataDir, USAGE_FILE), USAGE_MAX_BYTES);
+  if (file.kind === "absent") return usageAbsent(NO_USAGE_FILE, shimHint);
+  if (file.kind === "refused") return usageAbsent(file.code, shimHint);
+  const text = decoded(file.bytes);
+  const record = text === null ? null : parseUsage(text);
+  return record === null ? usageAbsent(CORRUPT, shimHint) : { record, line: USAGE_PRESENT };
+}
+
+function usageAbsent(reason: string, shimHint: string): UsageRead {
+  return { record: null, line: `usage absent (${reason})${shimHint}` };
+}
+
+function decoded(bytes: Uint8Array): string | null {
+  try {
+    return decodeUtf8(bytes, "keep");
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
+  }
+}
+
+function readBook(book: string): string {
+  return decodeUtf8(readFileSync(book), "keep");
+}
+
+function secondsOf(date: Date): number {
+  return Math.floor(date.getTime() / MS_PER_SECOND);
+}

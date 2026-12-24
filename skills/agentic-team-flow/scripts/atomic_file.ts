@@ -70,7 +70,7 @@ function systemCodeOf(error: unknown): string {
   return error.code;
 }
 
-function readUpTo(descriptor: number, limit: number): Buffer {
+export function readUpTo(descriptor: number, limit: number): Buffer {
   const buffer = Buffer.allocUnsafe(limit);
   let length = 0;
   while (length < limit) {

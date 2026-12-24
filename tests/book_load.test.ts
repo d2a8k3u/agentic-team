@@ -1,22 +1,20 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { type TestContext, test } from "node:test";
 import { tempDir } from "./support.ts";
 
-const BOOK_SCRIPT = join(
-  import.meta.dirname,
-  "..",
-  "skills",
-  "agentic-team-flow",
-  "scripts",
-  "book.ts",
-);
+const SCRIPTS = join(import.meta.dirname, "..", "skills", "agentic-team-flow", "scripts");
+const BOOK_SCRIPT = join(SCRIPTS, "book.ts");
+const TICK_SCRIPT = join(SCRIPTS, "tick.ts");
 const WORK_ORDER_COUNT = 100;
 const ENTRIES_PER_CYCLE = 3;
+const TICK_ENTRY_COUNT = 1_200;
+const ENTRY_HEADER = /^## /gmu;
+const DIAGNOSTIC_HEADER = /^## WO-\d+ · .* · flow → cto · Stalled flow$/gmu;
 const MIN_BOOK_BYTES = 130_000;
 const RUNS = 20;
 const NEAREST_RANK_P95_INDEX = 18;
@@ -59,8 +57,8 @@ function cycle(number: number): string {
   return [workOrder, done, landed].join("\n\n");
 }
 
-function syntheticBook(): string {
-  const cycles = Array.from({ length: WORK_ORDER_COUNT }, (_, index) => cycle(index + 1));
+function syntheticBook(cycleCount: number = WORK_ORDER_COUNT): string {
+  const cycles = Array.from({ length: cycleCount }, (_, index) => cycle(index + 1));
   return `${HEADER}\n${cycles.join("\n\n")}\n`;
 }
 
@@ -74,10 +72,9 @@ function packet(number: number): string {
   return `# Task ${number}: load\n- Owner: engineer\n- Bars: python, ui\n## Facts\n${facts.join("\n")}\n`;
 }
 
-function loadBook(): string {
-  const flowDir = tempDir();
+function loadBook(flowDir: string = tempDir(), cycleCount: number = WORK_ORDER_COUNT): string {
   const bookPath = join(flowDir, "book.md");
-  writeFileSync(bookPath, syntheticBook());
+  writeFileSync(bookPath, syntheticBook(cycleCount));
   assert.ok(statSync(bookPath).size >= MIN_BOOK_BYTES);
   const packets = join(flowDir, "packets");
   mkdirSync(packets);
@@ -87,21 +84,34 @@ function loadBook(): string {
   return bookPath;
 }
 
-function p95Ms(t: TestContext, args: readonly string[], expectedStdout: string): number {
+interface TimedRun {
+  readonly script: string;
+  readonly args: readonly string[];
+  readonly accept: (stdout: string) => void;
+}
+
+function p95Of(t: TestContext, preparedRun: () => TimedRun): number {
   const durations: number[] = [];
   for (let run = 0; run < RUNS; run += 1) {
+    const { script, args, accept } = preparedRun();
     const startedAt = performance.now();
-    const { status, stdout, error } = spawnSync(process.execPath, [BOOK_SCRIPT, ...args], {
+    const { status, stdout, error } = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
       timeout: TIMEOUT_MS,
     });
     durations.push(performance.now() - startedAt);
     if (error) throw error;
-    assert.deepEqual([status, stdout], [0, expectedStdout]);
+    assert.equal(status, 0);
+    accept(stdout);
   }
   const p95 = durations.sort((left, right) => left - right)[NEAREST_RANK_P95_INDEX] ?? Number.NaN;
   t.diagnostic(`p95 ${p95.toFixed(1)} ms`);
   return p95;
+}
+
+function p95Ms(t: TestContext, args: readonly string[], expectedStdout: string): number {
+  const accept = (stdout: string): void => assert.equal(stdout, expectedStdout);
+  return p95Of(t, () => ({ script: BOOK_SCRIPT, args, accept }));
 }
 
 test("check on 300 entry book meets p95 budget", (t) => {
@@ -118,4 +128,23 @@ test("next mark on 300 entry book meets p95 budget", (t) => {
   const routed = `mark ${wholeBookMark()}\nstage design-1\nidle\n`;
 
   assert.ok(p95Ms(t, ["next", loadBook(), "--mark"], routed) <= P95_BUDGET_MS);
+});
+
+test("tick stall path on 1 200 entry book meets p95 budget", (t) => {
+  const template = join(tempDir(), ".agent-docs", "load");
+  mkdirSync(template, { recursive: true });
+  loadBook(template, TICK_ENTRY_COUNT / ENTRIES_PER_CYCLE);
+  const stalledRun = (): TimedRun => {
+    const flowDir = join(tempDir(), ".agent-docs", "load");
+    cpSync(template, flowDir, { recursive: true });
+    const book = join(flowDir, "book.md");
+    const accept = (stdout: string): void => {
+      assert.equal(stdout.split("\n", 1)[0], "relaunch");
+      assert.equal(readFileSync(book, "utf8").match(DIAGNOSTIC_HEADER)?.length, 1);
+    };
+    return { script: TICK_SCRIPT, args: [book], accept };
+  };
+
+  assert.equal(readFileSync(join(template, "book.md"), "utf8").match(ENTRY_HEADER)?.length, 1_200);
+  assert.ok(p95Of(t, stalledRun) <= P95_BUDGET_MS);
 });

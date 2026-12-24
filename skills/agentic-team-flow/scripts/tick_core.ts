@@ -40,7 +40,7 @@ const FAILURE_NOT_PASSED = "run error · failure text not passed";
 const FAILURE_HEADER = "run error · failure text:";
 const STATE_MISSING = "tick state missing";
 const ADDRESSED_KINDS: ReadonlySet<string> = new Set(["WO", "Q"]);
-const MARK_LINE_PREFIX = "mark ";
+export const MARK_LINE_PREFIX = "mark ";
 const NO_IDS = "none";
 const IDS_SHOWN_PER_LIST = 6;
 const DIAGNOSTIC_MAX_CHARS = 190;
@@ -145,6 +145,10 @@ export type Decision =
       readonly state: TickState;
     }
   | { readonly kind: "done"; readonly lines: readonly string[]; readonly state: TickState };
+
+type WithoutState<Decided> = Decided extends unknown ? Omit<Decided, "state"> : never;
+
+export type Verdict = WithoutState<Decision>;
 
 function reachedReset(window: UsageWindow | null, reservePercent: number): readonly number[] {
   return window !== null && window.usedPercent >= reservePercent ? [window.resetsAt] : [];
@@ -268,9 +272,12 @@ function snapshotOf(
     (entry) =>
       ADDRESSED_KINDS.has(entry.kind) && !resolved.has(entry.id) && !diagnostics.has(entry.id),
   );
+  const unfinished = [...unfinishedWorkIds(facts.entries, resolved)].filter(
+    (id) => !diagnostics.has(id),
+  );
   return {
     open: sortedIds(open.map((entry) => entry.id)),
-    unfinished: sortedIds(unfinishedWorkIds(facts.entries, resolved)),
+    unfinished: sortedIds(unfinished),
     unverified: sortedIds(facts.unverified),
     landed: facts.entries.filter((entry) => landedRecordOf(entry) !== null).length,
   };
@@ -406,24 +413,24 @@ function askLines(lines: readonly string[]): readonly string[] {
 }
 
 function verdictLines(
-  decision: Decision,
+  verdict: Verdict,
   args: LaunchArgs | null,
   zone: string,
   slug: string,
 ): readonly string[] {
-  switch (decision.kind) {
+  switch (verdict.kind) {
     case "launch":
-      return ["relaunch", `launch ${JSON.stringify(requiredArgs(args, decision.kind))}`];
+      return ["relaunch", `launch ${JSON.stringify(requiredArgs(args, verdict.kind))}`];
     case "wait": {
-      const reset = formatInZone(decision.until, zone);
+      const reset = formatInZone(verdict.until, zone);
       const says = [`resume team flow ${slug} after ${reset}`];
-      return [`wait until ${reset}`, ...sayLines(decision.far ? [...says, FAR_STOP] : says)];
+      return [`wait until ${reset}`, ...sayLines(verdict.far ? [...says, FAR_STOP] : says)];
     }
     case "ask":
-      return ["ask user", ...askLines(decision.lines)];
+      return ["ask user", ...askLines(verdict.lines)];
     case "done": {
-      const flowDir = dirname(requiredArgs(args, decision.kind).book);
-      const accepted = decision.lines.map(
+      const flowDir = dirname(requiredArgs(args, verdict.kind).book);
+      const accepted = verdict.lines.map(
         (id) => `handover ${flowDir}/${HANDOVER_NAME} accepted by ${id}`,
       );
       return ["done", ...sayLines(accepted)];
@@ -432,14 +439,14 @@ function verdictLines(
 }
 
 export function tickLines(
-  decision: Decision,
+  verdict: Verdict,
   args: LaunchArgs | null,
   usageLine: string,
   heredoc: string,
   zone: string,
   slug: string,
 ): readonly string[] {
-  return [...verdictLines(decision, args, zone, slug), usageLine, `heredoc ${heredoc}`].map(
+  return [...verdictLines(verdict, args, zone, slug), usageLine, `heredoc ${heredoc}`].map(
     singleLine,
   );
 }

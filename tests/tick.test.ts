@@ -1,0 +1,608 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { test } from "node:test";
+import { gitRepo, runNode, tempDir } from "./support.ts";
+import {
+  appendEntries,
+  type Call,
+  entry,
+  type Flow,
+  flowWith,
+  type Launch,
+  launchJson,
+  launchOf,
+  MARK_PREFIX,
+  markOf,
+  runnableLines,
+  runTick,
+  SKILL_DIR,
+  shown,
+  storedState,
+  TICK_SCRIPT,
+  type Verdict,
+} from "./tick_support.ts";
+
+const BOOK_SCRIPT = join(SKILL_DIR, "scripts", "book.ts");
+const NOW = new Date(2026, 9, 2, 12, 0);
+const MS_PER_SECOND = 1_000;
+const NOW_SECONDS = NOW.getTime() / MS_PER_SECOND;
+const HOUR_SECONDS = 3_600;
+const RESET_SECONDS = NOW_SECONDS + HOUR_SECONDS;
+const AFTER_RESET = new Date((RESET_SECONDS + 1) * MS_PER_SECOND);
+const SLUG = "tick-demo";
+const BRANCH = "feat/tick";
+const HEADER = `# Book — tick\nSlug ${SLUG} · Branch ${BRANCH} · Base abc1234 · Started 2026-10-01\n`;
+const NO_DATA_DIR = "usage absent (no data dir)";
+const HEREDOC_LINE = /^heredoc TICK_EOF_[0-9a-f]{16}$/u;
+const WAIT_LINE = /^wait until \d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}:\d{2} \(.+\)$/u;
+const RESUME_LINE = new RegExp(`^say resume team flow ${SLUG} after \\d{4}-\\d{2}-\\d{2} `, "u");
+const DIGEST_HEX_CHARS = 16;
+const TICK_STATE_MAX_BYTES = 65_536;
+const FAILURE_TEXT_MAX_BYTES = 1_048_576;
+const FIFO_ANSWER_BUDGET_MS = 2_000;
+const READ_ONLY_DIR_MODE = 0o500;
+const OWNER_DIR_MODE = 0o700;
+const NO_ACCESS_MODE = 0o000;
+const ROOT_UID = 0;
+const FIVE_HOUR_DEATH = "[engineer WO-1] failed: You've hit your 5-hour limit · resets 1pm";
+const WEEKLY_DEATH = "[engineer WO-1] failed: You've hit your weekly limit · resets Oct 4 at 12pm";
+const DISPATCHER_RUN_LINE = "say DEC-1: dispatcher entry written during an agent run";
+const MISSING_EVIDENCE = "line 14: DONE-1 (engineer) missing field 'Evidence'";
+const EVIDENCE_FIELD = "- Evidence: abc1234 · 1/1\n";
+const RESULT_FIELD = "- Result: step\n";
+
+function step(number: number, ...extraFields: readonly string[]): string {
+  return entry(
+    `WO-${number} · 2026-10-01 10:00 · planner → engineer · Step ${number}`,
+    "Read: brief.md",
+    "Do: step",
+    "Done when: step done",
+    ...extraFields,
+  );
+}
+
+function codeStep(number: number, author: string, title: string, read: string): string {
+  return entry(
+    `WO-${number} · 2026-10-01 10:00 · ${author} → engineer · ${title}`,
+    `Read: ${read}`,
+    `Do: impl per packet, TDD, commit · Project /work/wt-${number} · branch flow/WO-${number}`,
+    "Done when: packet Test line green",
+  );
+}
+
+function stepDone(number: number, closes: number): string {
+  return entry(
+    `DONE-${number} · 2026-10-01 11:00 · engineer · Step ${closes} done`,
+    `Closes: WO-${closes}`,
+    "Result: step",
+    "Evidence: abc1234 · 1/1",
+    "Next: none",
+  );
+}
+
+const DONE_WITHOUT_EVIDENCE = entry(
+  "DONE-1 · 2026-10-01 11:00 · engineer · Step 1 done",
+  "Closes: WO-1",
+  "Result: step",
+  "Next: none",
+);
+
+const DESIGN_GATE = entry(
+  "WO-1 · 2026-10-01 10:00 · planner → user · Approve plan",
+  "Read: plan.md",
+  "Do: approve → git-manager · amend → planner",
+  "Done when: plan approved or amended",
+);
+
+const HANDOVER_GATE = entry(
+  "WO-1 · 2026-10-01 10:00 · tech-writer → user · Accept handover",
+  "Read: handover.md",
+  "Do: approve → none · amend → tech-writer",
+  "Done when: handover accepted or amended",
+);
+
+const HANDOVER_APPROVAL = entry(
+  "DEC-1 · 2026-10-01 11:00 · dispatcher · Accept handover",
+  "Decision: approved",
+  "Why: chose recommended",
+  "By: user",
+  "Answers: WO-1",
+);
+
+const DISPATCHER_NOTE = entry(
+  "DEC-1 · 2026-10-01 12:00 · dispatcher · Side note",
+  "Decision: keep going",
+  "Why: asked mid run",
+  "By: user",
+  "Answers: none",
+);
+
+const BASELINE = entry(
+  "DEC-1 · 2026-10-01 09:00 · git-manager · Baseline",
+  "Decision: baseline plan.md · tests 00000000",
+  "Why: suite green",
+  "By: git-manager",
+  "Answers: none",
+);
+
+const LANDED_TASK = entry(
+  "DEC-2 · 2026-10-01 11:30 · flow · Landed WO-1",
+  "Decision: landed WO-1 · abc1234 (ff) · tasks 1 · tests green",
+  "Why: DONE-1 closes WO-1",
+  "By: flow",
+  "Answers: none",
+);
+
+const PLAN = [
+  "# Plan",
+  "",
+  "## Tasks",
+  "- Task 1: Step 1 · Owner engineer · Deps none · Model opus · Lenses none · Risk normal · QA own · packets/task-1.md",
+  "",
+  "## Waves",
+  "W1: Task 1",
+  "",
+].join("\n");
+
+const PACKET =
+  "# Task 1: Step 1\nOwner: engineer\n\n## Test (exact cmd) · Done when\n- Test: `npm test`\n";
+
+const STALL_LISTS = "open WO-3 · unfinished WO-2, WO-3 · unverified WO-1";
+
+const DIAGNOSTIC_WORK_ORDER = [
+  "",
+  "## WO-4 · 2026-10-02 12:00 · flow → cto · Stalled flow",
+  "- Read: book.md",
+  `- Do: stalled flow: ${STALL_LISTS} · landed 1; name the owner's missing step`,
+  "- Done when: DONE names the owner's WO or Next none",
+  "",
+].join("\n");
+
+function newFlow(...entries: readonly string[]): Flow {
+  return flowWith(HEADER, entries);
+}
+
+function stalledFlow(): Flow {
+  const flow = newFlow(
+    BASELINE,
+    codeStep(1, "flow", "Task 1: Step 1", "packets/task-1.md; DEC-1"),
+    stepDone(1, 1),
+    LANDED_TASK,
+    codeStep(2, "git-manager", "Fix 2", "brief.md"),
+    stepDone(2, 2),
+    step(3, "After: WO-2"),
+  );
+  writeFileSync(join(flow.dir, "plan.md"), PLAN);
+  mkdirSync(join(flow.dir, "packets"));
+  writeFileSync(join(flow.dir, "packets", "task-1.md"), PACKET);
+  return flow;
+}
+
+function tick(flow: Flow, call: Partial<Call> = {}): Verdict {
+  return runTick(flow, { now: NOW, ...call });
+}
+
+function wholeBookMark(flow: Flow): string {
+  const text = readFileSync(flow.book, "utf8");
+  const entries = text.split("\n").filter((line) => line.startsWith("## ")).length;
+  const digest = createHash("sha256").update(text, "utf8").digest("hex");
+  return `${entries}:${digest.slice(0, DIGEST_HEX_CHARS)}`;
+}
+
+function tree(dir: string): readonly string[] {
+  return readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+}
+
+function usageFile(usedPercent: number): string {
+  const fiveHour = { usedPercent, resetsAt: RESET_SECONDS };
+  return JSON.stringify({ fiveHour, sevenDay: null, writtenAt: NOW_SECONDS - 30 });
+}
+
+function dataDirWith(usage: string | null): string {
+  const data = tempDir();
+  if (usage !== null) writeFileSync(join(data, "usage.json"), usage);
+  return data;
+}
+
+function shimHint(data: string): string {
+  return ` · status line: node "${data}/statusline.mjs"`;
+}
+
+test("gate asks with the user line", () => {
+  const flow = newFlow(DESIGN_GATE);
+
+  const verdict = tick(flow);
+
+  assert.deepEqual(shown(verdict), ["ask user", "WO-1 → user · Approve plan", NO_DATA_DIR]);
+  assert.equal(storedState(flow).phase, "asked");
+  assert.equal(existsSync(flow.marker), false);
+});
+
+test("idle book relaunches once with a diagnostic, then asks", () => {
+  const flow = stalledFlow();
+  const bookBefore = readFileSync(flow.book, "utf8");
+
+  const first = tick(flow);
+  const bookAfter = readFileSync(flow.book, "utf8");
+  const savedArgs = JSON.stringify(storedState(flow).launch.args);
+  const nextOfNewBook = runNode(BOOK_SCRIPT, ["next", flow.book, "--mark"]).stdout;
+  const second = tick(flow, { since: markOf(first), returned: "idle" });
+
+  assert.equal(bookAfter, bookBefore + DIAGNOSTIC_WORK_ORDER);
+  assert.deepEqual(launchOf(first), {
+    book: flow.book,
+    root: flow.root,
+    branch: BRANCH,
+    skill: SKILL_DIR,
+    stage: "design-1",
+    next: nextOfNewBook.trimEnd(),
+  });
+  assert.equal(launchJson(first), savedArgs);
+  assert.deepEqual(shown(second), ["ask user", `say stalled flow: ${STALL_LISTS}`, NO_DATA_DIR]);
+  assert.equal(readFileSync(flow.book, "utf8"), bookAfter);
+});
+
+test("death relaunch takes the current book", () => {
+  const flow = newFlow(step(1), step(2));
+  const launched = tick(flow);
+  appendEntries(flow, stepDone(1, 1));
+  const bookAtDeath = readFileSync(flow.book);
+  const failure = "[engineer WO-2] failed: You've hit your 5-hour limit · resets 1pm";
+
+  const relaunched = tick(flow, { since: markOf(launched), returned: "error", input: failure });
+
+  assert.deepEqual(runnableLines(launched), [
+    "WO-1 → engineer · Step 1",
+    "WO-2 → engineer · Step 2",
+  ]);
+  assert.deepEqual(runnableLines(relaunched), ["WO-2 → engineer · Step 2"]);
+  assert.deepEqual(readFileSync(flow.book), bookAtDeath);
+});
+
+test("reserve waits, then relaunches", () => {
+  const flow = newFlow(step(1));
+  const linkedRoot = join(tempDir(), "linked");
+  symlinkSync(flow.root, linkedRoot);
+  const book = join(linkedRoot, ".agent-docs", "x", "book.md");
+  const data = dataDirWith(usageFile(90));
+  const launched = tick(flow, { book });
+
+  const waited = tick(flow, {
+    book,
+    data,
+    since: markOf(launched),
+    returned: "error",
+    input: FIVE_HOUR_DEATH,
+  });
+  const marker = JSON.parse(readFileSync(flow.marker, "utf8"));
+  const resumed = tick(flow, { book, data, now: AFTER_RESET });
+
+  const [waitLine = "", sayLine = "", usageLine] = shown(waited);
+  assert.match(waitLine, WAIT_LINE);
+  assert.match(sayLine, RESUME_LINE);
+  assert.equal(usageLine, "usage present");
+  assert.deepEqual(marker, {
+    slug: SLUG,
+    wakeAt: RESET_SECONDS,
+    since: NOW_SECONDS,
+    root: flow.root,
+  });
+  assert.equal(shown(resumed)[0], "relaunch");
+});
+
+test("far second death stops", () => {
+  const flow = newFlow(step(1));
+  const git = gitRepo(flow.root);
+  git("commit", "--quiet", "--allow-empty", "--message", "base");
+  git("worktree", "add", "--quiet", "-b", "flow/WO-1", join(tempDir(), "wt"));
+  const gitLists = (): readonly string[] => [git("worktree", "list"), git("branch", "--list")];
+  const listsBefore = gitLists();
+  const launched = tick(flow);
+
+  const relaunched = tick(flow, {
+    since: markOf(launched),
+    returned: "error",
+    input: WEEKLY_DEATH,
+  });
+  const stopped = tick(flow, {
+    since: markOf(relaunched),
+    returned: "error",
+    input: WEEKLY_DEATH,
+  });
+
+  const [waitLine = "", resumeLine = "", ...rest] = shown(stopped);
+  assert.match(waitLine, WAIT_LINE);
+  assert.match(resumeLine, RESUME_LINE);
+  assert.deepEqual(rest, ["say stop: reset >24 h · worktrees kept", NO_DATA_DIR]);
+  assert.equal(existsSync(flow.marker), false);
+  assert.deepEqual(gitLists(), listsBefore);
+});
+
+test("data dir is only read", (t) => {
+  const flow = newFlow(step(1));
+  const data = dataDirWith(usageFile(10));
+  chmodSync(data, READ_ONLY_DIR_MODE);
+  t.after(() => chmodSync(data, OWNER_DIR_MODE));
+  const mtimes = (): readonly (readonly [string, number])[] =>
+    [".", ...readdirSync(data)].map((name) => [name, statSync(join(data, name)).mtimeMs]);
+  const mtimesBefore = mtimes();
+
+  const verdict = tick(flow, { data });
+
+  assert.deepEqual([shown(verdict)[0], shown(verdict).at(-1)], ["relaunch", "usage present"]);
+  assert.deepEqual(mtimes(), mtimesBefore);
+});
+
+test("usage line names why usage is absent", () => {
+  const flow = newFlow(DESIGN_GATE);
+  const empty = dataDirWith(null);
+  const corrupt = dataDirWith("{");
+  const rows = [
+    ["no data dir", undefined, NO_DATA_DIR],
+    ["unexpanded variable", "$" + "{CLAUDE_PLUGIN_DATA}", NO_DATA_DIR],
+    ["no usage file", empty, `usage absent (ENOENT)${shimHint(empty)}`],
+    ["corrupt usage file", corrupt, `usage absent (corrupt)${shimHint(corrupt)}`],
+  ] as const;
+
+  for (const [name, data, usageLine] of rows) {
+    assert.equal(shown(tick(flow, { data })).at(-1), usageLine, name);
+  }
+});
+
+test("unreadable usage file is named by its code", {
+  skip: process.getuid?.() === ROOT_UID,
+}, (t) => {
+  const flow = newFlow(DESIGN_GATE);
+  const data = dataDirWith(usageFile(10));
+  chmodSync(join(data, "usage.json"), NO_ACCESS_MODE);
+  chmodSync(data, READ_ONLY_DIR_MODE);
+  t.after(() => chmodSync(data, OWNER_DIR_MODE));
+
+  const verdict = tick(flow, { data });
+
+  assert.equal(shown(verdict).at(-1), `usage absent (EACCES)${shimHint(data)}`);
+});
+
+test("heredoc is new per call and stored nowhere", () => {
+  const flow = newFlow(step(1));
+
+  const heredocLines = [tick(flow), tick(flow)].map((verdict) => verdict.lines.at(-1) ?? "");
+
+  const [first = "", second = ""] = heredocLines;
+  assert.match(first, HEREDOC_LINE);
+  assert.match(second, HEREDOC_LINE);
+  assert.notEqual(first, second);
+  for (const stored of [flow.state, flow.marker, flow.book]) {
+    assert.equal(readFileSync(stored, "utf8").includes("TICK_EOF_"), false, stored);
+  }
+});
+
+function fileIdentity(path: string): readonly bigint[] {
+  const { ino, mode, size, mtimeNs } = lstatSync(path, { bigint: true });
+  return [ino, mode, size, mtimeNs];
+}
+
+test("state file guards", () => {
+  const rows: readonly (readonly [string, (path: string) => void, string])[] = [
+    [
+      "link",
+      (path) => symlinkSync(join(dirname(path), "book.md"), path),
+      "unreadable: PATH (ELOOP)",
+    ],
+    ["fifo", (path) => execFileSync("mkfifo", [path]), "unreadable: PATH (not-regular)"],
+    [
+      "over the size cap",
+      (path) => writeFileSync(path, " ".repeat(TICK_STATE_MAX_BYTES + 1)),
+      "unreadable: PATH (too-large)",
+    ],
+    ["not a tick state", (path) => writeFileSync(path, "{"), "corrupt: PATH; delete to restart"],
+  ];
+
+  for (const [name, plant, refusal] of rows) {
+    const flow = newFlow(step(1));
+    plant(flow.state);
+    writeFileSync(flow.marker, "{}\n");
+    const planted = fileIdentity(flow.state);
+    const startedAt = performance.now();
+
+    const verdict = tick(flow);
+
+    const sayLine = `say tick state ${refusal.replace("PATH", flow.state)}`;
+    assert.ok(performance.now() - startedAt < FIFO_ANSWER_BUDGET_MS, name);
+    assert.deepEqual(shown(verdict), ["ask user", sayLine, NO_DATA_DIR], name);
+    assert.deepEqual(fileIdentity(flow.state), planted, name);
+    assert.equal(existsSync(flow.marker), false, name);
+  }
+});
+
+test("accepted handover without tick state asks", () => {
+  const flow = newFlow(HANDOVER_GATE, HANDOVER_APPROVAL);
+
+  const verdict = tick(flow);
+
+  assert.deepEqual(shown(verdict), ["ask user", "say tick state missing", NO_DATA_DIR]);
+});
+
+function withoutLaunch(state: Record<string, unknown>): Record<string, unknown> {
+  return { ...state, launch: null };
+}
+
+function launchedAt(mark: string) {
+  return (state: { launch: { args: Launch; at: number } }): Record<string, unknown> => {
+    const [, ...rest] = state.launch.args.next.split("\n");
+    const next = [`${MARK_PREFIX}${mark}`, ...rest].join("\n");
+    return { ...state, launch: { ...state.launch, args: { ...state.launch.args, next } } };
+  };
+}
+
+test("run stop asks and stands", () => {
+  const rows: readonly (readonly [string, (flow: Flow) => void])[] = [
+    ["tick state kept", () => {}],
+    ["tick state deleted", (flow) => rmSync(flow.state)],
+    [
+      "launch record dropped",
+      (flow) => writeFileSync(flow.state, `${JSON.stringify(withoutLaunch(storedState(flow)))}\n`),
+    ],
+    [
+      "launch mark moved to the current book",
+      (flow) => {
+        const moved = launchedAt(wholeBookMark(flow))(storedState(flow));
+        writeFileSync(flow.state, `${JSON.stringify(moved)}\n`);
+      },
+    ],
+  ];
+
+  for (const [name, tamper] of rows) {
+    const flow = newFlow(step(1));
+    const mark = markOf(tick(flow));
+    appendEntries(flow, DISPATCHER_NOTE);
+    tamper(flow);
+
+    const stopped = tick(flow, { since: mark, returned: "idle" });
+    const standing = tick(flow);
+
+    assert.deepEqual(shown(stopped), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR], name);
+    assert.equal(readFileSync(flow.runStop, "utf8"), `${mark}\n`, name);
+    assert.deepEqual(shown(standing), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR], name);
+  }
+});
+
+test("fix run, then ask", () => {
+  const flow = newFlow(step(1), step(2), DONE_WITHOUT_EVIDENCE);
+
+  const fixing = tick(flow);
+  const kept = tick(flow, { since: markOf(fixing), returned: "fixed" });
+
+  assert.equal(launchOf(fixing).fix, `engineer: ${MISSING_EVIDENCE}`);
+  assert.deepEqual(shown(kept), ["ask user", `say ${MISSING_EVIDENCE}`, NO_DATA_DIR]);
+});
+
+function fixRunAfterMark(): { flow: Flow; mark: string; fixing: Verdict } {
+  const flow = newFlow(step(1), step(2));
+  const mark = markOf(tick(flow));
+  appendEntries(flow, DONE_WITHOUT_EVIDENCE);
+  const fixing = tick(flow, { since: mark, returned: "idle" });
+  const repaired = readFileSync(flow.book, "utf8").replace(
+    RESULT_FIELD,
+    RESULT_FIELD + EVIDENCE_FIELD,
+  );
+  writeFileSync(flow.book, repaired);
+  return { flow, mark, fixing };
+}
+
+test("fix run may edit entries after the mark", () => {
+  const repaired = fixRunAfterMark();
+  const interfered = fixRunAfterMark();
+  appendEntries(interfered.flow, DISPATCHER_NOTE);
+
+  const fixed = tick(repaired.flow, { since: repaired.mark, returned: "fixed" });
+  const stopped = tick(interfered.flow, { since: interfered.mark, returned: "fixed" });
+
+  const fixLaunch = launchOf(repaired.fixing);
+  assert.equal(fixLaunch.fix, `engineer: ${MISSING_EVIDENCE}`);
+  assert.deepEqual(fixLaunch.next.split("\n"), [
+    `${MARK_PREFIX}${repaired.mark}`,
+    "stage design-1",
+    "WO-2 → engineer · Step 2",
+  ]);
+  assert.deepEqual(runnableLines(fixed), ["WO-2 → engineer · Step 2"]);
+  assert.equal(existsSync(repaired.flow.runStop), false);
+  assert.deepEqual(shown(stopped), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR]);
+});
+
+test("returned run without a mark asks", () => {
+  const flow = newFlow(step(1));
+  tick(flow);
+  const stateBefore = readFileSync(flow.state);
+
+  const verdict = tick(flow, { returned: "idle" });
+
+  const notVerified = "say run not verified · launch mark not passed";
+  assert.deepEqual(shown(verdict), ["ask user", notVerified, NO_DATA_DIR]);
+  assert.deepEqual(readFileSync(flow.state), stateBefore);
+  assert.equal(existsSync(flow.marker), false);
+});
+
+test("missing plan of record asks and keeps no tick state", () => {
+  const flow = newFlow(BASELINE);
+
+  const verdict = tick(flow);
+
+  const planMissing = "say plan of record: plan of record plan.md not found";
+  assert.deepEqual(shown(verdict), ["ask user", planMissing, NO_DATA_DIR]);
+  assert.equal(existsSync(flow.state), false);
+});
+
+test("failure text over 1 MiB asks without reading it", () => {
+  const flow = newFlow(step(1));
+  const mark = markOf(tick(flow));
+  const stateBefore = readFileSync(flow.state);
+  const died = { since: mark, returned: "error" };
+
+  const refused = tick(flow, { ...died, input: "x".repeat(FAILURE_TEXT_MAX_BYTES + 1) });
+  const stateAfterRefusal = readFileSync(flow.state);
+  const read = tick(flow, { ...died, input: "x".repeat(FAILURE_TEXT_MAX_BYTES) });
+
+  const tooLarge = "say run error · failure text over 1 MiB";
+  assert.deepEqual(shown(refused), ["ask user", tooLarge, NO_DATA_DIR]);
+  assert.deepEqual(stateAfterRefusal, stateBefore);
+  assert.equal(shown(read)[1], "say run error · failure text:");
+});
+
+test("refusals exit 2", () => {
+  const flow = newFlow(step(1));
+  const outside = join(flow.root, "book.md");
+  writeFileSync(outside, readFileSync(flow.book));
+  const missing = join(flow.root, ".agent-docs", "y", "book.md");
+  mkdirSync(dirname(missing));
+  const mark = wholeBookMark(flow);
+  const rows = [
+    ["book outside a flow dir", [outside]],
+    ["missing book", [missing]],
+    ["unknown run stop", [flow.book, "--since", mark, "--returned", "nope"]],
+    ["mark without a returned run", [flow.book, "--since", mark]],
+    ["bad mark", [flow.book, "--since", "12:xyz", "--returned", "idle"]],
+  ] as const;
+  const treeBefore = tree(flow.root);
+
+  for (const [name, args] of rows) {
+    const { status, stdout, stderr } = runNode(TICK_SCRIPT, args);
+
+    assert.deepEqual([status, stdout, stderr.trimEnd().split("\n").length], [2, "", 1], name);
+    assert.notEqual(stderr.trim(), "", name);
+    assert.deepEqual(tree(flow.root), treeBefore, name);
+  }
+});
+
+test("entry reads the failure text from stdin", () => {
+  const flow = newFlow(step(1));
+  const mark = markOf(tick(flow));
+
+  const { status, stdout } = runNode(
+    TICK_SCRIPT,
+    [flow.book, "--since", mark, "--returned", "error"],
+    {
+      input: "agent crashed\n",
+    },
+  );
+
+  assert.deepEqual(
+    [status, stdout.split("\n").slice(0, 3)],
+    [0, ["ask user", "say run error · failure text:", "say agent crashed"]],
+  );
+});

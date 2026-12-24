@@ -614,7 +614,7 @@ export function landWorkOrder(
   return integrate(git, flow.branch, tip);
 }
 
-type FlowDocuments = (name: string, shown: string) => string | null;
+export type FlowDocuments = (name: string, shown: string) => string | null;
 
 function readFlowDocument(flowDir: string, name: string, shown: string): string | null {
   if (contained(flowDir, name) === null) {
@@ -626,7 +626,7 @@ function readFlowDocument(flowDir: string, name: string, shown: string): string 
   return decodeUtf8(document.bytes, "keep");
 }
 
-function flowDocuments(book: string): FlowDocuments {
+export function flowDocuments(book: string): FlowDocuments {
   const flowDir = dirname(book);
   const texts = new Map<string, string | null>();
   return (name, shown) => {
@@ -638,7 +638,7 @@ function flowDocuments(book: string): FlowDocuments {
   };
 }
 
-function planOfRecord(entries: readonly Entry[], documents: FlowDocuments): Plan | null {
+export function planOfRecord(entries: readonly Entry[], documents: FlowDocuments): Plan | null {
   const name = planOfRecordName(entries);
   if (name === null) return null;
   const text = documents(name, `plan of record ${name}`);

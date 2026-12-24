@@ -162,8 +162,9 @@ export function main(argv: readonly string[], io: CliIo): number {
       command.name === "add" ? addToBook(command, io) : run(command, readUtf8(command.book), io),
     );
   } catch (error) {
-    if (!isRefusal(error)) throw error;
-    io.err(error instanceof BookSwapped ? `error: ${error.message}` : error.message);
+    const refusal = refusalLine(error);
+    if (refusal === null) throw error;
+    io.err(refusal);
     return EXIT_USAGE;
   }
 }
@@ -181,6 +182,11 @@ function isRefusal(error: unknown): error is Error {
     error instanceof BookLockUnavailable ||
     error instanceof BookSwapped
   );
+}
+
+export function refusalLine(error: unknown): string | null {
+  if (!isRefusal(error)) return null;
+  return error instanceof BookSwapped ? `error: ${error.message}` : error.message;
 }
 
 function parseCommand(argv: readonly string[]): BookCommand {
@@ -225,7 +231,7 @@ function parseAll(argv: readonly string[]) {
   return parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
 }
 
-function isParseArgsError(error: unknown): error is Error {
+export function isParseArgsError(error: unknown): error is Error {
   return (
     error instanceof Error &&
     "code" in error &&
@@ -274,7 +280,7 @@ function run(command: ReadingCommand, text: string, io: CliIo): number {
   const stopMark = command.name === "check" ? stopMarkOf(since, command.stop) : null;
   if (stopMark !== null) {
     const runLines = runProblems(text, stopMark);
-    if (runLines.length > 0) return stopRun(stopFileOf(command.book), stopMark, runLines, io);
+    if (runLines.length > 0) return stopRun(command.book, stopMark, runLines, io);
   }
   const stopLines = standingStopLines(command.book, text);
   if (stopLines.length > 0) {
@@ -315,15 +321,19 @@ function stopFileOf(bookPath: string): string {
   return join(dirname(bookPath), RUN_STOP_NAME);
 }
 
-function stopRun(stopPath: string, mark: Mark, lines: readonly string[], io: CliIo): number {
+function stopRun(bookPath: string, mark: Mark, lines: readonly string[], io: CliIo): number {
   printLines(io, lines);
   try {
-    replaceFile(stopPath, `${mark.token}${MARK_LINE_END}`);
+    recordRunStop(bookPath, mark);
   } catch (error) {
     if (!isSystemError(error)) throw error;
     io.err(`${RUN_STOP_NOT_KEPT}: ${error.message}`);
   }
   return EXIT_INVALID_BOOK;
+}
+
+export function recordRunStop(bookPath: string, mark: Mark): void {
+  replaceFile(stopFileOf(bookPath), `${mark.token}${MARK_LINE_END}`);
 }
 
 export function standingStopLines(bookPath: string, text: string): string[] {
@@ -367,7 +377,7 @@ export function loadRules(): Rules {
   return { roles, matrix: buildMatrix(rows, roles) };
 }
 
-function packetsProblems(flowDir: string, roles: ReadonlySet<string>): string[] {
+export function packetsProblems(flowDir: string, roles: ReadonlySet<string>): string[] {
   const folder = join(flowDir, PACKETS_DIR_NAME);
   if (!isDirectory(folder)) return [];
   const names = documentNames(folder).sort();
