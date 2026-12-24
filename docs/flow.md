@@ -75,7 +75,7 @@ Between runs, after your answers and when you resume, the dispatcher asks `tick.
 |---|---|
 | `relaunch` | The next run starts. |
 | `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. |
-| `ask user` | A question, a gate or a problem needs you. |
+| `ask user` | A question, a gate or a problem needs you, or [another session](#one-session-at-a-time) may hold the flow. |
 | `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. |
 
 ### Usage limits
@@ -95,6 +95,21 @@ In Claude Code a plugin monitor wakes the flow. 2 to 3 minutes after the reset i
 No line comes when the monitor never saw a reset time, or after a `stop: reset >24 h`. Then say `resume team flow <slug>` yourself once the limit has reset, at the time the flow printed if it printed one.
 
 Codex and OpenCode have no status line, stage runs or wake.
+
+### One session at a time
+
+Close the first session before you continue a flow in another one. If you continue while the first session's run is still going, both sessions run the same work orders.
+
+A second session in the same checkout may resume the flow, or get its [wake line](#waking-after-a-reset), while the first session runs or waits for it. The second session then starts nothing, changes nothing and asks you to choose `Continue here` or `Leave it to the other session`. The question shows one of these lines, followed by `continue here only after you close that session`:
+
+- `process <pid> in another session runs or waits for this flow`
+- `process <pid> started this flow; this session cannot see whether it still runs`
+
+`Continue here` gives this session the flow, and the first session gets the same question if it comes back. `Leave it to the other session` changes nothing.
+
+Once the first session is closed or restarted, the next one carries on without a question on macOS and Linux. The exception is Linux and WSL2 with Claude Code's sandbox or `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which hide other processes from the session. There you get one question after a restart, and you answer `Continue here`.
+
+One checkout used from both the host and a container, or from two containers, is not covered. Codex and OpenCode sessions do not hold a flow, so two of them are not told about each other. While an open Claude Code session holds the flow, they are asked too.
 
 ### When nothing can run
 
