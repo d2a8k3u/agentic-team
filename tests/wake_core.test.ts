@@ -147,6 +147,26 @@ test("marker removed before due", () => {
   );
 });
 
+test("machine asleep past the reset wakes at the next poll", () => {
+  const asleepSeconds = 7_200;
+  const atReserve = usageOf({ fiveHour: { usedPercent: 90, resetsAt: RESET } });
+  const rows: readonly { readonly marker: Marker; readonly usage: UsageRecord | null }[] = [
+    { marker: WAITING, usage: null },
+    { marker: RUNNING, usage: atReserve },
+  ];
+  for (const { marker, usage } of rows) {
+    const facts = { flows: [flow(marker)], failures: [], root: ROOT, zone: SAIGON };
+    const beforeSleep = wakePoll(NOTHING_REMEMBERED, { ...facts, usage, nowSeconds: RESET - 60 });
+    const afterSleep = wakePoll(beforeSleep.memory, {
+      ...facts,
+      usage: null,
+      nowSeconds: RESET + asleepSeconds,
+    });
+
+    assert.deepEqual([beforeSleep.lines, afterSleep.lines], [[], [WAKE_S]]);
+  }
+});
+
 test("same reset in two flow dirs prints once", () => {
   assert.deepEqual(
     printedOver(() => ({ flows: [flow(WAITING, "s"), flow(WAITING, "copy")] })),
