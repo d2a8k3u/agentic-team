@@ -26,6 +26,7 @@ const REPO = join(import.meta.dirname, "..");
 const NOT_WRITTEN = "agentic-team: status line shim not written: ";
 const UNEXPANDED_DATA_DIR = `\${CLAUDE_PLUGIN_DATA}`;
 const HOOK_COMMAND = `node "\${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/scripts/statusline_shim.ts"`;
+const GUARD_HOOK_COMMAND = `node "\${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/scripts/guard.ts"`;
 const LINKED_WORKTREE_GIT_FILE = "gitdir: /elsewhere/.git/worktrees/plugin\n";
 const PERMISSION_BITS = 0o777;
 const OWNER_ONLY_FILE = 0o600;
@@ -198,6 +199,18 @@ test("hooks json matches the design", () => {
               type: "command",
               timeout: 10,
               command: HOOK_COMMAND,
+            },
+          ],
+        },
+      ],
+      PreToolUse: [
+        {
+          matcher: "Bash",
+          hooks: [
+            {
+              type: "command",
+              timeout: 10,
+              command: GUARD_HOOK_COMMAND,
             },
           ],
         },

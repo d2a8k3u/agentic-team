@@ -1,53 +1,15 @@
-import { readdirSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readSmallFile } from "./atomic_file.ts";
 import { AGENT_DOCS } from "./book_core.ts";
-import { isSystemError } from "./paths.ts";
-import { MARKER_MAX_BYTES, parseMarker } from "./tick_core.ts";
+import { flowMarkers } from "./marker_shell.ts";
 import { parseUsage, USAGE_FILE, USAGE_MAX_BYTES, type UsageRecord } from "./usage_core.ts";
-import {
-  FLOW_DIR_PATTERN,
-  NOTHING_REMEMBERED,
-  WAKE_POLL_MS,
-  type WakeFacts,
-  wakePoll,
-} from "./wake_core.ts";
+import { NOTHING_REMEMBERED, WAKE_POLL_MS, type WakeFacts, wakePoll } from "./wake_core.ts";
 
-const MARKER_FILE = "flow-active";
-const ABSENT_CODE = "ENOENT";
 const MS_PER_SECOND = 1_000;
 
 type Sighting = Pick<WakeFacts, "flows" | "failureCodes" | "usage">;
-
-type MarkerSighting = Pick<WakeFacts, "flows" | "failureCodes">;
-
-const NO_MARKER: MarkerSighting = { flows: [], failureCodes: [] };
-
-function markerIn(docsDir: string, dir: string): MarkerSighting {
-  const file = readSmallFile(join(docsDir, dir, MARKER_FILE), MARKER_MAX_BYTES);
-  if (file.kind === "absent") return NO_MARKER;
-  if (file.kind === "refused") return { flows: [], failureCodes: [file.code] };
-  const marker = parseMarker(file.bytes.toString("utf8"));
-  return marker === null ? NO_MARKER : { flows: [{ marker, flowDir: dir }], failureCodes: [] };
-}
-
-function markersIn(docsDir: string): MarkerSighting {
-  let names: readonly string[];
-  try {
-    names = readdirSync(docsDir);
-  } catch (error) {
-    if (!isSystemError(error) || error.code === undefined) throw error;
-    if (error.code === ABSENT_CODE) return NO_MARKER;
-    return { flows: [], failureCodes: [error.code] };
-  }
-  const flowDirs = names.filter((name) => FLOW_DIR_PATTERN.test(name)).sort();
-  const sightings = flowDirs.map((dir) => markerIn(docsDir, dir));
-  return {
-    flows: sightings.flatMap(({ flows }) => flows),
-    failureCodes: sightings.flatMap(({ failureCodes }) => failureCodes),
-  };
-}
 
 function usageIn(dataArg: string | undefined): UsageRecord | null {
   if (dataArg === undefined || !isAbsolute(dataArg)) return null;
@@ -56,7 +18,8 @@ function usageIn(dataArg: string | undefined): UsageRecord | null {
 }
 
 export function readWakeFacts(root: string, dataArg: string | undefined): Sighting {
-  return { ...markersIn(join(root, AGENT_DOCS)), usage: usageIn(dataArg) };
+  const { flows, failureCodes } = flowMarkers(join(root, AGENT_DOCS));
+  return { flows, failureCodes, usage: usageIn(dataArg) };
 }
 
 export async function watch(cwd: string, dataArg: string | undefined): Promise<never> {

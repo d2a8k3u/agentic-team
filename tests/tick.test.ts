@@ -73,6 +73,8 @@ const RESULT_FIELD = "- Result: step\n";
 const SESSION_A = 5_001;
 const SESSION_B = 5_002;
 const SESSION_C = 5_003;
+const SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID";
+const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 const HOLDER_SEEN = "in another session runs or waits for this flow";
 const HOLDER_UNSEEN = "started this flow; this session cannot see whether it still runs";
 const CHILD_TICK_TIMEOUT_MS = 60_000;
@@ -314,6 +316,7 @@ test("reserve waits, then relaunches", () => {
     wakeAt: RESET_SECONDS,
     since: NOW_SECONDS,
     root: flow.root,
+    sessionId: null,
   });
   assert.equal(shown(resumed)[0], "relaunch");
 });
@@ -812,6 +815,23 @@ test("two ticks at once launch once", async () => {
 
   const verdicts = ticks.map(({ stdout }) => stdout.split("\n", 1)[0]).sort();
   assert.deepEqual(verdicts, ["ask user", "relaunch"]);
+});
+
+test("marker takes the session id from the environment", () => {
+  const rows = [
+    { inEnvironment: SESSION_ID, written: SESSION_ID },
+    { inEnvironment: "not-a-session-id", written: null },
+  ];
+  for (const { inEnvironment, written } of rows) {
+    const flow = newFlow(step(1));
+
+    const ticked = runNode(TICK_SCRIPT, [flow.book], {
+      env: { ...withoutSessionPid(process.env), [SESSION_ID_ENV]: inEnvironment },
+    });
+
+    assert.equal(ticked.status, 0, ticked.stderr);
+    assert.equal(JSON.parse(readFileSync(flow.marker, "utf8")).sessionId, written, inEnvironment);
+  }
 });
 
 function systemError(code: string): Error {

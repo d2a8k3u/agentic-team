@@ -21,6 +21,7 @@ const HEADER = `# Book — e2e\nSlug ${SLUG} · Branch feat/e2e · Base abc1234 
 const START = new Date(2026, 11, 1, 9, 0);
 const MS_PER_SECOND = 1_000;
 const STEP_MS = 600_000;
+const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 const WORKTREE = `/work/repo/.agent-docs/worktrees/cm-flow-${SLUG}-WO-4-wt`;
 const LIMIT_DEATH = "[engineer WO-4] failed: You've hit your 5-hour limit · resets 10:20am";
 const DIAGNOSTIC_HEADER = /^## WO-\d+ · .* · flow → cto · Stalled flow$/gmu;
@@ -161,7 +162,7 @@ function returnedFrom(launched: Verdict, stop: string, input?: string): Partial<
 test("design gate to accepted handover", () => {
   const flow = flowWith(HEADER, DESIGN);
   const tickAt = (step: number, call: Partial<Call> = {}): Verdict =>
-    runTick(flow, { now: at(step), ...call });
+    runTick(flow, { now: at(step), sessionId: SESSION_ID, ...call });
 
   const designGate = tickAt(0);
   appendEntries(flow, ...DESIGN_APPROVAL);
@@ -188,6 +189,7 @@ test("design gate to accepted handover", () => {
     wakeAt: null,
     since: at(1).getTime() / MS_PER_SECOND,
     root: flow.root,
+    sessionId: SESSION_ID,
   });
   assert.deepEqual(runnableLines(afterDeath), ["WO-4 → engineer · Fix export"]);
   assert.equal(storedState(flow).deaths, 1);

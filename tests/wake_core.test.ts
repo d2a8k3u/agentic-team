@@ -18,7 +18,13 @@ const POLL_SECONDS = WAKE_POLL_MS / 1000;
 const ROOT = "/work/checkout";
 const OTHER_ROOT = "/work/clone";
 const WAKE_S = "agentic-team wake: usage reset 19:42 +07:00 passed · resume team flow s";
-const WAITING: Marker = { slug: "s", wakeAt: RESET, since: LAUNCHED, root: ROOT };
+const WAITING: Marker = {
+  slug: "s",
+  wakeAt: RESET,
+  since: LAUNCHED,
+  root: ROOT,
+  sessionId: null,
+};
 const RUNNING: Marker = { ...WAITING, wakeAt: null };
 
 interface Sighting {

@@ -35,13 +35,8 @@ import {
   type StoredRecord,
   WORK_ORDER_PATTERN,
 } from "./deferred_core.ts";
-import {
-  claimRecord,
-  parsesAsShell,
-  readUnsettled,
-  runDirectory,
-  StoreUnreadable,
-} from "./deferred_shell.ts";
+import { claimRecord, readUnsettled, runDirectory, StoreUnreadable } from "./deferred_shell.ts";
+import { parsesAsShell } from "./shell_syntax.ts";
 import { stampOf } from "./stamp.ts";
 
 const NO_KEYS_ARGUMENT = "none";

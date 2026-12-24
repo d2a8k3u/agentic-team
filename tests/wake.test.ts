@@ -13,6 +13,7 @@ import {
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { flowMarkers } from "../skills/agentic-team-flow/scripts/marker_shell.ts";
 import { readWakeFacts } from "../skills/agentic-team-flow/scripts/wake_shell.ts";
 import { tempDir } from "./support.ts";
 
@@ -51,7 +52,7 @@ function flowDir(cwd: string, dir: string): string {
 }
 
 function dueMarkerOf(cwd: string, slug: string): Record<string, unknown> {
-  return { slug, wakeAt: DUE_RESET, since: LAUNCHED, root: cwd };
+  return { slug, wakeAt: DUE_RESET, since: LAUNCHED, root: cwd, sessionId: null };
 }
 
 function dueFlow(cwd: string, dir: string, slug: string = dir): void {
@@ -134,6 +135,20 @@ test("link to /dev/zero is refused, not read", async () => {
     await firstPollOutput(flow, unreadableLine("ELOOP")),
     `${unreadableLine("ELOOP")}\n`,
   );
+});
+
+test("corrupt marker is counted, wake stays silent", async () => {
+  const flow = project();
+  writeFileSync(join(flowDir(flow.cwd, "a"), "flow-active"), "{\n");
+  dueFlow(flow.cwd, "b");
+
+  const sighting = flowMarkers(join(flow.cwd, ".agent-docs"));
+
+  assert.deepEqual(
+    [sighting.flows.map(({ flowDir }) => flowDir), sighting.failureCodes, sighting.corrupt],
+    [["b"], [], 1],
+  );
+  assert.equal(await firstPollOutput(flow, wakeLine("b")), `${wakeLine("b")}\n`);
 });
 
 test("dir name with a newline is skipped", async () => {

@@ -59,6 +59,7 @@ const HELD_ADVICE = "continue here only after you close that session";
 const TAKE_OVER_PREFIX = "take-over ";
 const PID_TEXT = /^[1-9]\d*$/u;
 const PID_MAX = 2_147_483_647;
+const SESSION_ID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
 const HELD_PHASES: ReadonlySet<TickState["phase"]> = new Set(["launched", "waiting"]);
 const SESSION_KEY = "session";
@@ -78,6 +79,7 @@ const ARGS_KEYS = ["book", "root", "branch", "skill", "stage", "next"];
 const FIX_KEY = "fix";
 const SNAPSHOT_KEYS = ["open", "unfinished", "unverified", "landed"];
 const MARKER_KEYS = ["slug", "wakeAt", "since", "root"];
+const SESSION_ID_KEY = "sessionId";
 
 export type RunStop = "error" | "cap" | "stage" | "user" | "idle" | "fixed";
 
@@ -116,6 +118,7 @@ export interface Marker {
   readonly wakeAt: number | null;
   readonly since: number;
   readonly root: string;
+  readonly sessionId: string | null;
 }
 
 export type Returned =
@@ -174,6 +177,14 @@ export function pidOf(text: string): number | null {
   if (!PID_TEXT.test(text)) return null;
   const pid = Number(text);
   return isPid(pid) ? pid : null;
+}
+
+function isSessionId(value: unknown): value is string {
+  return typeof value === "string" && SESSION_ID_TEXT.test(value);
+}
+
+export function sessionIdOf(text: string | undefined): string | null {
+  return isSessionId(text) ? text : null;
 }
 
 export function otherSession(
@@ -427,12 +438,13 @@ export function markerOf(
   slug: string,
   root: string,
   nowSeconds: number,
+  sessionId: string | null,
 ): Marker | null {
   const since = state.launch?.at ?? nowSeconds;
-  if (state.phase === "launched") return { slug, wakeAt: null, since, root };
+  if (state.phase === "launched") return { slug, wakeAt: null, since, root, sessionId };
   if (state.phase !== "waiting") return null;
   if (state.waitUntil === null) throw new RangeError("waiting tick state has no waitUntil");
-  return { slug, wakeAt: state.waitUntil, since, root };
+  return { slug, wakeAt: state.waitUntil, since, root, sessionId };
 }
 
 function requiredArgs(args: LaunchArgs | null, kind: Decision["kind"]): LaunchArgs {
@@ -622,17 +634,20 @@ export function parseState(text: string): TickState | null {
 }
 
 export function renderMarker(marker: Marker): string {
-  const { slug, wakeAt, since, root } = marker;
-  return `${JSON.stringify({ slug, wakeAt, since, root })}\n`;
+  const { slug, wakeAt, since, root, sessionId } = marker;
+  return `${JSON.stringify({ slug, wakeAt, since, root, sessionId })}\n`;
 }
 
 export function parseMarker(text: string): Marker | null {
   const fields = fieldsOf(parsedJson(text));
-  if (fields === null || !hasExactKeys(fields, MARKER_KEYS)) return null;
-  const { slug, wakeAt, since, root } = fields;
+  if (fields === null) return null;
+  const keys = fields.sessionId === undefined ? MARKER_KEYS : [...MARKER_KEYS, SESSION_ID_KEY];
+  if (!hasExactKeys(fields, keys)) return null;
+  const { slug, wakeAt, since, root, sessionId = null } = fields;
   if (!isFilled(slug) || !isFilled(root) || !isEpoch(since)) return null;
   if (!(wakeAt === null || isEpoch(wakeAt))) return null;
-  return { slug, wakeAt, since, root };
+  if (!(sessionId === null || isSessionId(sessionId))) return null;
+  return { slug, wakeAt, since, root, sessionId };
 }
 
 function fixLine(problem: string, roles: ReadonlySet<string>): string | null {

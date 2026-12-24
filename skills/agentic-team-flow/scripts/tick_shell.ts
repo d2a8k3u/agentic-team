@@ -76,13 +76,14 @@ import {
 export interface TickIo extends CliIo {
   input(): string;
   readonly sessionPid: number | null;
+  readonly sessionId: string | null;
   readonly tickPid: number;
   processExists(pid: number): boolean;
 }
 
 type ExistenceProbe = (pid: number, signal: typeof EXISTENCE_SIGNAL) => unknown;
 
-type Host = Pick<TickIo, "sessionPid" | "tickPid" | "processExists">;
+type Host = Pick<TickIo, "sessionPid" | "sessionId" | "tickPid" | "processExists">;
 
 const OPTIONS = {
   data: { type: "string" },
@@ -378,7 +379,9 @@ function applied(
     decision.kind === "launch" ? launchedState(decision.state, args, nowSeconds) : decision.state;
   const state = { ...decided, session: step.host.sessionPid };
   replaceFile(site.statePath, renderState(state));
-  placeMarker(site.markerPath, markerOf(state, header.slug, realpathSync(site.root), nowSeconds));
+  const root = realpathSync(site.root);
+  const marker = markerOf(state, header.slug, root, nowSeconds, step.host.sessionId);
+  placeMarker(site.markerPath, marker);
   return { verdict: decision, args };
 }
 

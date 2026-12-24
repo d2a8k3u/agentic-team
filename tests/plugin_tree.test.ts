@@ -97,6 +97,12 @@ const AGENT_COUNT = 17;
 const ROLE_MAP_SUFFIXES: ReadonlySet<string> = new Set([".md", ".py", ".js", ".ts"]);
 const NODE_BUILTIN_PREFIX = "node:";
 const RELATIVE_PREFIXES = ["./", "../"];
+const PROCESS_STARTING_BUILTINS = [
+  "node:child_process",
+  "node:cluster",
+  "node:worker_threads",
+  "node:vm",
+];
 const IMPORT_SPECIFIERS = [
   /\bfrom\s*["']([^"'\n]+)["']/g,
   /\bimport\s*\(?\s*["']([^"']+)["']/g,
@@ -480,6 +486,30 @@ test("runtime imports are node builtins or relative", () => {
 
   assert.notDeepEqual(scripts, []);
   assert.deepEqual(outside, []);
+});
+
+test("guard import graph starts no process", () => {
+  const scriptsDir = join(FLOW_SKILL, "scripts");
+  const reached = new Set<string>();
+  const pending = [join(scriptsDir, "guard.ts")];
+  for (let script = pending.pop(); script !== undefined; script = pending.pop()) {
+    if (reached.has(script)) continue;
+    reached.add(script);
+    const specifiers = importSpecifiers(read(script));
+    pending.push(
+      ...specifiers
+        .filter((specifier) => RELATIVE_PREFIXES.some((prefix) => specifier.startsWith(prefix)))
+        .map((specifier) => resolve(dirname(script), specifier)),
+    );
+  }
+  const starters = [...reached].flatMap((script) =>
+    importSpecifiers(read(script))
+      .filter((specifier) => PROCESS_STARTING_BUILTINS.includes(specifier))
+      .map((specifier) => `${posixPath(script)}: ${specifier}`),
+  );
+
+  assert.ok(reached.has(join(scriptsDir, "deferred_shell.ts")));
+  assert.deepEqual(starters, []);
 });
 
 test("no package manifest declares runtime dependencies", () => {

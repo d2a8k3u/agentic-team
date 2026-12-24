@@ -31,6 +31,7 @@ export interface Call {
   readonly returned?: string;
   readonly input?: string;
   readonly sessionPid?: number;
+  readonly sessionId?: string;
   readonly takeOver?: number;
   readonly tickPid?: number;
   readonly processExists?: (pid: number) => boolean;
@@ -105,6 +106,7 @@ export function runTick(flow: Flow, call: Call): Verdict {
     ...io,
     input,
     sessionPid: call.sessionPid ?? null,
+    sessionId: call.sessionId ?? null,
     tickPid: call.tickPid ?? HOST_TICK_PID,
     processExists: call.processExists ?? unexpectedProcessLookup,
   });

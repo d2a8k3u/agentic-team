@@ -22,6 +22,7 @@ import {
   renderState,
   reserveWait,
   type Snapshot,
+  sessionIdOf,
   type TickFacts,
   type TickState,
   tickLines,
@@ -44,6 +45,7 @@ const NOT_RETURNED: Returned = { kind: "none" };
 const SESSION_A = 5_001;
 const SESSION_B = 5_002;
 const SESSION_C = 5_003;
+const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 
 function workOrder(
   number: number,
@@ -566,6 +568,7 @@ test("marker per phase", () => {
     wakeAt,
     since,
     root: "/repo",
+    sessionId: SESSION_ID,
   });
   const cases = [
     ["launched", relaunched, marker(null, NOW)],
@@ -578,7 +581,7 @@ test("marker per phase", () => {
 
   assert.deepEqual(relaunched.launch?.at, NOW);
   for (const [name, state, expected] of cases) {
-    assert.deepEqual(markerOf(state, "demo", "/repo", NOW), expected, name);
+    assert.deepEqual(markerOf(state, "demo", "/repo", NOW, SESSION_ID), expected, name);
   }
 });
 
@@ -598,8 +601,8 @@ test("state + marker round trip", () => {
     { ...plain, session: SESSION_A },
   ];
   const markers: readonly Marker[] = [
-    { slug: "demo", wakeAt: null, since: NOW, root: "/repo" },
-    { slug: "demo", wakeAt: NEAR_RESET, since: NOW - HOUR, root: "/repo" },
+    { slug: "demo", wakeAt: null, since: NOW, root: "/repo", sessionId: SESSION_ID },
+    { slug: "demo", wakeAt: NEAR_RESET, since: NOW - HOUR, root: "/repo", sessionId: null },
   ];
 
   assert.deepEqual(states.map(renderState).map(parseState), states);
@@ -634,11 +637,29 @@ test("state + marker round trip", () => {
     ["extra key", { ...markers[0], pid: 1 }],
     ["string wakeAt", { ...markers[0], wakeAt: "soon" }],
     ["empty root", { ...markers[0], root: "" }],
+    ["session id not a uuid", { ...markers[0], sessionId: "x" }],
+    ["numeric session id", { ...markers[0], sessionId: 5 }],
   ] as const;
   for (const [name, value] of corruptMarkers) {
     const text = typeof value === "string" ? value : JSON.stringify(value);
     assert.equal(parseMarker(text), null, name);
   }
+});
+
+test("marker carries the session", () => {
+  const launched = launchedOn(bookOf(RUNNABLE));
+  const earlierBuild = { slug: "demo", wakeAt: null, since: NOW, root: "/repo" };
+
+  assert.equal(markerOf(launched, "demo", "/repo", NOW, null)?.sessionId, null);
+  assert.deepEqual(parseMarker(JSON.stringify(earlierBuild)), { ...earlierBuild, sessionId: null });
+  assert.deepEqual(JSON.parse(renderMarker({ ...earlierBuild, sessionId: null })), {
+    ...earlierBuild,
+    sessionId: null,
+  });
+  assert.deepEqual(
+    [SESSION_ID, SESSION_ID.toUpperCase(), `${SESSION_ID}0`, "x", "", undefined].map(sessionIdOf),
+    [SESSION_ID, SESSION_ID.toUpperCase(), null, null, null, null],
+  );
 });
 
 test("pid text", () => {
