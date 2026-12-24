@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readSmallFile, replaceFile } from "./atomic_file.ts";
@@ -48,9 +48,12 @@ function installShim(
     realpathSync.native(projectDir),
     isInLinkedWorktree(skillDir),
   );
-  if (refusal !== null) return refusal;
-  const source = shimSource(pathToFileURL(join(skillDir, STATUS_LINE_SCRIPT)).href);
   const shim = join(dataDir, STATUS_LINE_SHIM);
+  if (refusal !== null) {
+    rmSync(shim, { force: true });
+    return refusal;
+  }
+  const source = shimSource(pathToFileURL(join(skillDir, STATUS_LINE_SCRIPT)).href);
   if (holdsSource(shim, source)) return null;
   mkdirSync(dataDir, { recursive: true, mode: DATA_DIR_MODE });
   replaceFile(shim, source);

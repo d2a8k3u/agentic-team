@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -26,6 +27,8 @@ const LINKED_WORKTREE_GIT_FILE = "gitdir: /elsewhere/.git/worktrees/plugin\n";
 const PERMISSION_BITS = 0o777;
 const OWNER_ONLY_FILE = 0o600;
 const OWNER_ONLY_DIR = 0o700;
+const READ_ONLY_DIR = 0o500;
+const RUNS_AS_ROOT = process.getuid?.() === 0;
 const SHIM_CURRENT = { status: 0, stdout: "", stderr: "" };
 
 interface Plugin {
@@ -65,6 +68,10 @@ function pluginCopy(): Plugin {
 
 function hookEnv(copy: Plugin): { CLAUDE_PLUGIN_DATA: string; CLAUDE_PROJECT_DIR: string } {
   return { CLAUDE_PLUGIN_DATA: copy.dataDir, CLAUDE_PROJECT_DIR: copy.projectDir };
+}
+
+function pluginInsideProjectEnv(copy: Plugin): Record<string, string> {
+  return { ...hookEnv(copy), CLAUDE_PROJECT_DIR: copy.root };
 }
 
 function runHook(
@@ -118,6 +125,52 @@ test("plugin inside the project is refused", () => {
 
   assert.deepEqual(outcome, refusedWith(`plugin inside project ${copy.root}`));
   assert.equal(existsSync(copy.dataDir), false);
+});
+
+test("project inside the plugin is refused", () => {
+  const copy = pluginCopy();
+  const projectDir = join(copy.skillDir, "scripts");
+
+  const outcome = runHook(copy, { ...hookEnv(copy), CLAUDE_PROJECT_DIR: projectDir });
+
+  assert.deepEqual(outcome, refusedWith(`project inside plugin ${copy.skillDir}`));
+  assert.equal(existsSync(copy.dataDir), false);
+});
+
+test("refused run removes the shim an earlier session wrote", () => {
+  const copy = pluginCopy();
+  assert.deepEqual(runHook(copy), SHIM_CURRENT);
+
+  const outcome = runHook(copy, pluginInsideProjectEnv(copy));
+
+  assert.deepEqual(outcome, refusedWith(`plugin inside project ${copy.root}`));
+  assert.deepEqual(readdirSync(copy.dataDir), []);
+});
+
+test("refused run removes a shim link without following it", () => {
+  const copy = pluginCopy();
+  const outside = join(tempDir(), "outside.mjs");
+  writeFileSync(outside, "outside\n");
+  mkdirSync(copy.dataDir, { recursive: true });
+  symlinkSync(outside, copy.shim);
+
+  const outcome = runHook(copy, pluginInsideProjectEnv(copy));
+
+  assert.deepEqual(outcome, refusedWith(`plugin inside project ${copy.root}`));
+  assert.deepEqual(readdirSync(copy.dataDir), []);
+  assert.equal(readFileSync(outside, "utf8"), "outside\n");
+});
+
+test("refused run reports the shim it cannot remove", { skip: RUNS_AS_ROOT }, (t) => {
+  const copy = pluginCopy();
+  assert.deepEqual(runHook(copy), SHIM_CURRENT);
+  chmodSync(copy.dataDir, READ_ONLY_DIR);
+  t.after(() => chmodSync(copy.dataDir, OWNER_ONLY_DIR));
+
+  const outcome = runHook(copy, pluginInsideProjectEnv(copy));
+
+  assert.deepEqual(outcome, refusedWith("EACCES"));
+  assert.equal(readFileSync(copy.shim, "utf8"), copy.shimSource);
 });
 
 test("plugin in a linked worktree is refused", () => {

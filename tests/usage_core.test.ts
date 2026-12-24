@@ -16,6 +16,7 @@ const NOW = 1_798_000_000;
 const FIVE_HOUR_RESET = NOW + 3_600;
 const SEVEN_DAY_RESET = NOW + 400_000;
 const PROJECT = "/a/proj";
+const CACHED_SKILL = "/home/u/.claude/plugins/cache/agentic-team/1.0.0/skills/agentic-team-flow";
 
 function stdinWith(rateLimits: unknown): unknown {
   return {
@@ -128,29 +129,44 @@ test("status line text", () => {
 test("shim refusal", () => {
   const rows: readonly {
     readonly skill: string;
+    readonly project: string;
     readonly linked: boolean;
     readonly refusal: string | null;
   }[] = [
-    { skill: PROJECT, linked: false, refusal: `plugin inside project ${PROJECT}` },
     {
-      skill: `${PROJECT}/plugin/skills/agentic-team-flow`,
+      skill: PROJECT,
+      project: PROJECT,
       linked: false,
       refusal: `plugin inside project ${PROJECT}`,
     },
     {
+      skill: `${PROJECT}/plugin/skills/agentic-team-flow`,
+      project: PROJECT,
+      linked: false,
+      refusal: `plugin inside project ${PROJECT}`,
+    },
+    {
+      skill: CACHED_SKILL,
+      project: `${CACHED_SKILL}/scripts`,
+      linked: false,
+      refusal: `project inside plugin ${CACHED_SKILL}`,
+    },
+    {
       skill: "/a/wt/skills/agentic-team-flow",
+      project: PROJECT,
       linked: true,
       refusal: "plugin inside a linked worktree",
     },
-    { skill: "/a/proj2/skills/agentic-team-flow", linked: false, refusal: null },
     {
-      skill: "/home/u/.claude/plugins/cache/agentic-team/1.0.0/skills/agentic-team-flow",
+      skill: "/a/proj2/skills/agentic-team-flow",
+      project: PROJECT,
       linked: false,
       refusal: null,
     },
+    { skill: CACHED_SKILL, project: PROJECT, linked: false, refusal: null },
   ];
-  for (const { skill, linked, refusal } of rows) {
-    assert.equal(shimRefusal(skill, PROJECT, linked), refusal, skill);
+  for (const { skill, project, linked, refusal } of rows) {
+    assert.equal(shimRefusal(skill, project, linked), refusal, `${skill} in ${project}`);
   }
 });
 

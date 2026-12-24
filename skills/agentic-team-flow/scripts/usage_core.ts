@@ -65,6 +65,7 @@ export function shimRefusal(
   inLinkedWorktree: boolean,
 ): string | null {
   if (isWithin(skillDir, projectDir)) return `plugin inside project ${projectDir}`;
+  if (isWithin(projectDir, skillDir)) return `project inside plugin ${skillDir}`;
   if (inLinkedWorktree) return "plugin inside a linked worktree";
   return null;
 }
