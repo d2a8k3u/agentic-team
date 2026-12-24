@@ -64,11 +64,11 @@ const REPLAYABLE: ReadonlySet<string> = new Set([
   "grep",
 ]);
 const NO_VALUE_OPTIONS: ReadonlySet<string> = new Set();
-const COMMAND_PREFIX: Wrapper = {
+const FLAGS_ONLY: OptionTable = {
   valueOptions: NO_VALUE_OPTIONS,
   attachedValueOptions: NO_VALUE_OPTIONS,
-  operands: 0,
 };
+const COMMAND_PREFIX: Wrapper = { ...FLAGS_ONLY, operands: 0 };
 const WRAPPERS: ReadonlyMap<string, Wrapper> = new Map([
   [
     "sudo",
@@ -172,6 +172,9 @@ const GIT_GLOBAL_OPTIONS: OptionTable = {
   ]),
   attachedValueOptions: NO_VALUE_OPTIONS,
 };
+const GIT_SUBCOMMAND_OPTIONS: ReadonlyMap<string, OptionTable> = new Map([
+  ["clean", { valueOptions: new Set(["-e", "--exclude"]), attachedValueOptions: NO_VALUE_OPTIONS }],
+]);
 const OPTIONS_END = "--";
 const FIND_DELETE = "-delete";
 const FIND_EXEC = "-exec";
@@ -273,10 +276,13 @@ function unwrapped(words: readonly string[]): readonly string[] {
 
 function wrapperUseAt(words: readonly string[], start: number): WrapperUse | null {
   const program = programNamed(words[start] ?? "");
-  const withSubcommand = WRAPPERS.get(`${program} ${words[start + 1] ?? ""}`);
-  if (withSubcommand !== undefined) return { wrapper: withSubcommand, optionsAt: start + 2 };
   const plain = WRAPPERS.get(program);
-  return plain === undefined ? null : { wrapper: plain, optionsAt: start + 1 };
+  if (plain === undefined) return null;
+  const subcommandAt = afterOptions(words, start + 1, plain);
+  const withSubcommand = WRAPPERS.get(`${program} ${words[subcommandAt] ?? ""}`);
+  return withSubcommand === undefined
+    ? { wrapper: plain, optionsAt: start + 1 }
+    : { wrapper: withSubcommand, optionsAt: subcommandAt + 1 };
 }
 
 function afterOptions(words: readonly string[], start: number, table: OptionTable): number {
@@ -293,17 +299,37 @@ function afterOptions(words: readonly string[], start: number, table: OptionTabl
 
 function takesNextWord(option: string, table: OptionTable): boolean {
   if (option.startsWith("--")) return table.valueOptions.has(option);
-  for (let at = 1; at < option.length; at += 1) {
-    const short = `-${option.charAt(at)}`;
-    if (table.valueOptions.has(short)) return at === option.length - 1;
-    if (table.attachedValueOptions.has(short)) return false;
-  }
-  return false;
+  const valueLetterAt = firstValueLetterAt(option, table);
+  return (
+    valueLetterAt === option.length - 1 &&
+    table.valueOptions.has(`-${option.charAt(valueLetterAt)}`)
+  );
 }
 
-function optionsOf(args: readonly string[]): readonly string[] {
-  const end = args.indexOf(OPTIONS_END);
-  return (end === -1 ? args : args.slice(0, end)).filter((word) => word.startsWith("-"));
+function firstValueLetterAt(cluster: string, table: OptionTable): number {
+  for (let at = 1; at < cluster.length; at += 1) {
+    const short = `-${cluster.charAt(at)}`;
+    if (table.valueOptions.has(short) || table.attachedValueOptions.has(short)) return at;
+  }
+  return cluster.length;
+}
+
+function withoutAttachedValue(option: string, table: OptionTable): string {
+  return option.startsWith("--") ? option : option.slice(0, firstValueLetterAt(option, table) + 1);
+}
+
+function optionsOf(args: readonly string[], table: OptionTable): readonly string[] {
+  const options: string[] = [];
+  let index = 0;
+  while (index < args.length) {
+    const word = args[index] ?? "";
+    index += 1;
+    if (word === OPTIONS_END) break;
+    if (!word.startsWith("-")) continue;
+    options.push(withoutAttachedValue(word, table));
+    if (takesNextWord(word, table)) index += 1;
+  }
+  return options;
 }
 
 function clusterHolds(option: string, letter: string): boolean {
@@ -319,16 +345,17 @@ function holdsOption(options: readonly string[], long: string, letter: string): 
 }
 
 function removesRecursively(words: readonly string[]): boolean {
-  const options = optionsOf(words.slice(1));
+  const options = optionsOf(words.slice(1), FLAGS_ONLY);
   return holdsOption(options, "--recursive", "r") || holdsLetter(options, "R");
 }
 
 function gitEffect(words: readonly string[]): Effect {
   const subcommandAt = afterOptions(words, 1, GIT_GLOBAL_OPTIONS);
+  const subcommand = words[subcommandAt] ?? "";
   const args = words.slice(subcommandAt + 1);
-  const options = optionsOf(args);
+  const options = optionsOf(args, GIT_SUBCOMMAND_OPTIONS.get(subcommand) ?? FLAGS_ONLY);
   const forces = holdsOption(options, "--force", "f");
-  switch (words[subcommandAt]) {
+  switch (subcommand) {
     case "push":
       return "push";
     case "clean":
