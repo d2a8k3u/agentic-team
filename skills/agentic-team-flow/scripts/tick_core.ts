@@ -48,6 +48,7 @@ const DIAGNOSTIC_ASK = "name the owner's missing step";
 const SAY_PREFIX = "say ";
 const LINE_BREAKING_CHAR = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const SAY_LINES_MAX = 20;
+const FIX_LINES_MAX = 20;
 const FAR_STOP = "stop: reset >24 h · worktrees kept";
 const HANDOVER_NAME = "handover.md";
 const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
@@ -398,8 +399,12 @@ function requiredArgs(args: LaunchArgs | null, kind: Decision["kind"]): LaunchAr
   return args;
 }
 
+function cappedLine(line: string): string {
+  return Array.from(line).slice(0, LINE_CHAR_CAP).join("");
+}
+
 function sayLine(text: string): string {
-  return Array.from(`${SAY_PREFIX}${text}`).slice(0, LINE_CHAR_CAP).join("");
+  return cappedLine(`${SAY_PREFIX}${text}`);
 }
 
 function sayLines(texts: readonly string[]): readonly string[] {
@@ -571,8 +576,8 @@ function fixLine(problem: string, roles: ReadonlySet<string>): string | null {
 
 export function fixLines(problems: readonly string[], roles: ReadonlySet<string>): string | null {
   const lines = problems.map((problem) => fixLine(problem, roles));
-  if (lines.length === 0 || lines.includes(null)) return null;
-  return lines.join("\n");
+  if (lines.length === 0 || !lines.every((line) => line !== null)) return null;
+  return lines.slice(0, FIX_LINES_MAX).map(cappedLine).join("\n");
 }
 
 function problemsDecision(facts: TickFacts, returnedRun: boolean, state: TickState): Decision {

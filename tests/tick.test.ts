@@ -53,6 +53,7 @@ const WAIT_LINE = /^wait until \d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}:\d{2} \(.
 const RESUME_LINE = new RegExp(`^say resume team flow ${SLUG} after \\d{4}-\\d{2}-\\d{2} `, "u");
 const DIGEST_HEX_CHARS = 16;
 const TICK_STATE_MAX_BYTES = 65_536;
+const LINE_CODE_POINTS_MAX = 200;
 const FAILURE_TEXT_MAX_BYTES = 1_048_576;
 const FIFO_ANSWER_BUDGET_MS = 2_000;
 const READ_ONLY_DIR_MODE = 0o500;
@@ -85,13 +86,14 @@ function codeStep(number: number, author: string, title: string, read: string): 
   );
 }
 
-function stepDone(number: number, closes: number): string {
+function stepDone(number: number, closes: number, ...extraFields: readonly string[]): string {
   return entry(
     `DONE-${number} · 2026-10-01 11:00 · engineer · Step ${closes} done`,
     `Closes: WO-${closes}`,
     "Result: step",
     "Evidence: abc1234 · 1/1",
     "Next: none",
+    ...extraFields,
   );
 }
 
@@ -490,6 +492,28 @@ test("fix run, then ask", () => {
 
   assert.equal(launchOf(fixing).fix, `engineer: ${MISSING_EVIDENCE}`);
   assert.deepEqual(shown(kept), ["ask user", `say ${MISSING_EVIDENCE}`, NO_DATA_DIR]);
+});
+
+test("long problem keeps the state readable", () => {
+  const effort = "x".repeat(TICK_STATE_MAX_BYTES + 1);
+  const flow = newFlow(step(1), step(2), stepDone(1, 1, `Effort: ${effort}`));
+  const problemStart = `line 19: DONE-1 (engineer) Effort: ${effort}`;
+  const cutTo = (line: string): string => line.slice(0, LINE_CODE_POINTS_MAX);
+
+  const fixing = tick(flow);
+  const stateBytes = statSync(flow.state).size;
+  const kept = tick(flow, { since: markOf(fixing), returned: "fixed" });
+
+  const fixLines = (launchOf(fixing).fix ?? "").split("\n");
+  const [verdictLine, ...asked] = shown(kept);
+  assert.equal(verdictLine, "ask user");
+  assert.ok(asked.includes(cutTo(`say ${problemStart}`)), asked.join("\n"));
+  assert.ok(stateBytes <= TICK_STATE_MAX_BYTES, String(stateBytes));
+  assert.ok(fixLines.includes(cutTo(`engineer: ${problemStart}`)));
+  assert.deepEqual(
+    fixLines.filter((line) => Array.from(line).length > LINE_CODE_POINTS_MAX),
+    [],
+  );
 });
 
 function fixRunAfterMark(): { flow: Flow; mark: string; fixing: Verdict } {

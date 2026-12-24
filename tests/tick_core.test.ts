@@ -247,6 +247,31 @@ test("unfixable author asks", () => {
   assert.deepEqual(decision.kind === "ask" ? decision.lines : null, unfixable);
 });
 
+const FIX_LINES_SHOWN = 20;
+const FIX_LINE_CODE_POINTS = 200;
+const TWO_UNIT_CODE_POINT = "\u{1D11E}";
+
+function problemAt(line: number): string {
+  return `line ${line}: WO-${line} (engineer) unknown assignee 'x'`;
+}
+
+test("fix lines are capped", () => {
+  const shownProblems = Array.from({ length: FIX_LINES_SHOWN }, (_, index) => problemAt(index + 1));
+  const shownLines = shownProblems.map((problem) => `engineer: ${problem}`).join("\n");
+  const longLead = "engineer: line 4: WO-1 (engineer) Effort: ";
+  const longProblem = `line 4: WO-1 (engineer) Effort: ${TWO_UNIT_CODE_POINT.repeat(300)}`;
+  const cutLine = longLead + TWO_UNIT_CODE_POINT.repeat(FIX_LINE_CODE_POINTS - longLead.length);
+  const cases = [
+    ["one problem over the line cap", [...shownProblems, problemAt(21)], shownLines],
+    ["over-long problem", [longProblem], cutLine],
+    ["unfixable problem past the line cap", [...shownProblems, problemBy("dispatcher")], null],
+  ] as const;
+
+  for (const [name, problems, lines] of cases) {
+    assert.equal(fixLines(problems, ROLES), lines, name);
+  }
+});
+
 const SESSION_LIMIT = "[engineer WO-1] failed: You've hit your session limit · resets 5:26am (UTC)";
 const SESSION_RESET_FROM_TEXT = NOW + 3_560;
 const WEEKLY_LIMIT =

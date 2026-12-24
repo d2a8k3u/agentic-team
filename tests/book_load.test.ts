@@ -12,7 +12,7 @@ const BOOK_SCRIPT = join(SCRIPTS, "book.ts");
 const TICK_SCRIPT = join(SCRIPTS, "tick.ts");
 const WORK_ORDER_COUNT = 100;
 const ENTRIES_PER_CYCLE = 3;
-const TICK_ENTRY_COUNT = 1_200;
+const TICK_CYCLE_COUNT = 400;
 const ENTRY_HEADER = /^## /gmu;
 const DIAGNOSTIC_HEADER = /^## WO-\d+ · .* · flow → cto · Stalled flow$/gmu;
 const MIN_BOOK_BYTES = 130_000;
@@ -33,7 +33,7 @@ function twoDigits(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-function cycle(number: number): string {
+function cycle(number: number, decisionsBefore: number): string {
   const stamp = `2026-12-01 ${twoDigits(Math.floor(number / 60))}:${twoDigits(number % 60)}`;
   const worktree = `${WORKTREES}/cm-flow-${SLUG}-WO-${number}-wt`;
   const workOrder =
@@ -49,7 +49,7 @@ function cycle(number: number): string {
     `- Evidence: abc1234 ${PAD}\n` +
     "- Next: none";
   const landed =
-    `## DEC-${number} · ${stamp} · flow · Landed WO-${number}\n` +
+    `## DEC-${number + decisionsBefore} · ${stamp} · flow · Landed WO-${number}\n` +
     `- Decision: landed WO-${number} · abc1234 (ff) · tasks ${number} · tests green\n` +
     `- Why: DONE-${number} closes WO-${number} · tested on abc1234 · ${REASON_PAD}\n` +
     "- By: flow\n" +
@@ -57,9 +57,14 @@ function cycle(number: number): string {
   return [workOrder, done, landed].join("\n\n");
 }
 
-function syntheticBook(cycleCount: number = WORK_ORDER_COUNT): string {
-  const cycles = Array.from({ length: cycleCount }, (_, index) => cycle(index + 1));
-  return `${HEADER}\n${cycles.join("\n\n")}\n`;
+function syntheticBook(
+  cycleCount: number = WORK_ORDER_COUNT,
+  openingDecisions: readonly string[] = [],
+): string {
+  const cycles = Array.from({ length: cycleCount }, (_, index) =>
+    cycle(index + 1, openingDecisions.length),
+  );
+  return `${HEADER}\n${[...openingDecisions, ...cycles].join("\n\n")}\n`;
 }
 
 function wholeBookMark(): string {
@@ -72,9 +77,13 @@ function packet(number: number): string {
   return `# Task ${number}: load\n- Owner: engineer\n- Bars: python, ui\n## Facts\n${facts.join("\n")}\n`;
 }
 
-function loadBook(flowDir: string = tempDir(), cycleCount: number = WORK_ORDER_COUNT): string {
+function loadBook(
+  flowDir: string = tempDir(),
+  cycleCount: number = WORK_ORDER_COUNT,
+  openingDecisions: readonly string[] = [],
+): string {
   const bookPath = join(flowDir, "book.md");
-  writeFileSync(bookPath, syntheticBook(cycleCount));
+  writeFileSync(bookPath, syntheticBook(cycleCount, openingDecisions));
   assert.ok(statSync(bookPath).size >= MIN_BOOK_BYTES);
   const packets = join(flowDir, "packets");
   mkdirSync(packets);
@@ -130,10 +139,38 @@ test("next mark on 300 entry book meets p95 budget", (t) => {
   assert.ok(p95Ms(t, ["next", loadBook(), "--mark"], routed) <= P95_BUDGET_MS);
 });
 
+function packetNumbers(): readonly number[] {
+  return Array.from({ length: PACKET_COUNT }, (_, index) => index + 1);
+}
+
+function planOverPackets(): string {
+  const tasks = packetNumbers().map(
+    (number) =>
+      `- Task ${number}: load · Owner engineer · Deps none · Model opus · Lenses none · Risk normal · QA own · packets/task-${number}.md`,
+  );
+  const wave = packetNumbers()
+    .map((number) => `Task ${number}`)
+    .join(" ∥ ");
+  return ["# Plan", "", "## Tasks", ...tasks, "", "## Waves", `W1: ${wave}`, ""].join("\n");
+}
+
+const BASELINE =
+  "## DEC-1 · 2026-12-01 00:00 · git-manager · Baseline\n" +
+  "- Decision: baseline plan.md · tests 00000000\n" +
+  "- Why: suite green\n" +
+  "- By: git-manager\n" +
+  "- Answers: none";
+
+function plannedLoadFlow(flowDir: string): void {
+  loadBook(flowDir, TICK_CYCLE_COUNT, [BASELINE]);
+  writeFileSync(join(flowDir, "plan.md"), planOverPackets());
+}
+
 test("tick stall path on 1 200 entry book meets p95 budget", (t) => {
   const template = join(tempDir(), ".agent-docs", "load");
   mkdirSync(template, { recursive: true });
-  loadBook(template, TICK_ENTRY_COUNT / ENTRIES_PER_CYCLE);
+  plannedLoadFlow(template);
+  const landedWithoutQa = packetNumbers().map((number) => `WO-${number}`);
   const stalledRun = (): TimedRun => {
     const flowDir = join(tempDir(), ".agent-docs", "load");
     cpSync(template, flowDir, { recursive: true });
@@ -141,10 +178,15 @@ test("tick stall path on 1 200 entry book meets p95 budget", (t) => {
     const accept = (stdout: string): void => {
       assert.equal(stdout.split("\n", 1)[0], "relaunch");
       assert.equal(readFileSync(book, "utf8").match(DIAGNOSTIC_HEADER)?.length, 1);
+      const state = JSON.parse(readFileSync(join(flowDir, "tick.json"), "utf8"));
+      assert.deepEqual(state.stall.unverified, landedWithoutQa);
     };
     return { script: TICK_SCRIPT, args: [book], accept };
   };
 
-  assert.equal(readFileSync(join(template, "book.md"), "utf8").match(ENTRY_HEADER)?.length, 1_200);
+  assert.equal(
+    readFileSync(join(template, "book.md"), "utf8").match(ENTRY_HEADER)?.length,
+    TICK_CYCLE_COUNT * ENTRIES_PER_CYCLE + 1,
+  );
   assert.ok(p95Of(t, stalledRun) <= P95_BUDGET_MS);
 });
