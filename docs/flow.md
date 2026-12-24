@@ -27,6 +27,9 @@ Everything the flow knows is in that directory, not in the conversation. After a
   logs/                  output of the git manager's commands
   tick.json              what the flow remembers between runs
   flow-active            present while a run is going or the flow waits, read by the wake monitor
+  queue.json             what you steered, paused or resumed
+  deferred/              delete commands set aside until the handover
+  status.md              where the flow stands, generated
 ```
 
 When the request spans several milestones, `prd.md`, `technical-design.md`, `plan.md` and `compliance-audit.md` exist once per milestone with the suffix `-M<k>`.
@@ -57,7 +60,7 @@ On Codex, start the session with the profile in [Start Codex in a folder of repo
 | Build and QA | Engineers build each task test first, as soon as the tasks it depends on have landed. When an agent records a finished task, the flow script tests and lands its commit, then opens what follows: QA, reviews of high-risk tasks, fixes and the next tasks. A failing test opens a fix, and the commit still lands. The git manager handles the baseline, landing conflicts and errors, the full test run and clean-up. |
 | Audit | The compliance auditor maps every requirement to code and tests. A gap within the requirements goes back to the role that owns it, a gap that adds a requirement becomes a question to you. |
 | Docs and handover | The tech writer updates the docs and writes `handover.md`. |
-| Handover gate | You approve `handover.md`. |
+| Handover gate | You approve `handover.md` and decide which [commands set aside](#commands-set-aside-until-the-handover) run. |
 
 In Claude Code the dispatcher runs the agents between gates through the `team-flow` workflow, at most five at a time. One run covers one stage: the research, the design of a milestone up to its gate, its build, or its audit with docs and handover. When the flow reaches the next stage, or a run has started 40 agents, the run lets its agents finish and the dispatcher starts a new one without asking you. Codex and OpenCode have no workflow tool, so there the dispatcher follows the same loop step by step, without stage runs.
 
@@ -65,17 +68,65 @@ In Claude Code the dispatcher runs the agents between gates through the `team-fl
 
 Agents ask you when the answer changes scope or an approved acceptance criterion, and before anything destructive or outward-facing, such as a push, a deploy or a change to production data. Other questions go to the role that owns the answer or to the CTO agent. Your answers go into `brief.md` word for word.
 
-Nothing moves on without your answer. Silence is not approval.
+Nothing moves on without your answer. Silence is not approval. In Claude Code, some delete commands are not asked about one at a time but [set aside until the handover](#commands-set-aside-until-the-handover).
+
+## During a run
+
+You can type in the session while a flow runs. The dispatcher takes what you say as a question, a change of direction, a pause or a resume. If it cannot tell whether you asked something or want something changed, it asks you.
+
+To ask, just ask. The dispatcher answers from the flow's status and documents, and the run goes on with nothing written. In Claude Code it hands a question that needs the code to the read-only `agentic-team:flow-reader` agent. `status.md` next to `book.md` shows the stage, how much is queued and set aside, the open work orders and questions and the last results. The flow's scripts generate it. A work order listed there as open does not prove that an agent is running.
+
+### Steer
+
+Say what should change, in up to 8,000 characters. The dispatcher stores your words as you typed them and shows `queued … applies when the next agent finishes`. Agents already running finish and no new one starts. Then the `cto` agent works the change into the documents before anything else and withdraws the work it replaces. A change of scope or of an acceptance criterion that you did not state comes back to you as a question. An agent may still start in the moment your message arrives. It changes nothing.
+
+Your words go into `brief.md`, and the dispatcher shows one `applied` line for each thing the flow took from the queue. If you see one for something you did not type, pause the flow and check `brief.md`.
+
+### Pause and resume
+
+Ask the dispatcher to pause. Running agents finish, then the flow stands still. It stays paused after `/clear`, in a new session and after a usage limit has reset, until you say `resume team flow <slug>`. What you steer while it is paused applies when you resume. Asking to resume a flow that is not paused queues nothing and prints `not paused · nothing queued`.
+
+To stop the running agents at once, use Claude Code's own pause: open the run in `/workflows` and press `p`.
+
+### Commands set aside until the handover
+
+In Claude Code, an agent of a running flow cannot delete with these commands on its own:
+
+- `rm` with `-r`, `-R` or `--recursive`
+- `find` with `-delete` or `-exec rm`
+- `git clean -f`, unless it is a dry run
+- `git branch -D`
+- `git worktree remove --force`
+
+The whole call does not run and the agent carries on without it. At the handover you see each command with its folder, apart from your approval of `handover.md`, and choose to run all, none or some. Nothing runs without your answer. With nothing set aside, the list reads `deferred: none`.
+
+A command you approve runs at most once, in its folder, and not at all when the folder is gone. Globs and `$(…)` pick their targets at that moment, not when the agent sent the command. Your own permission rules judge it again, so you can get one more prompt.
+
+When one call mixes such a delete with other work, the agent is told to send the delete alone. When the flow cannot record a command, for example one over 4 KiB or with 100 already waiting, the command still does not run and the agent asks you. A `git push` by a flow agent is refused and comes to you as a question.
+
+The commands are kept in `deferred/` in the flow's folder. Only your user can read it and git ignores it. It can hold a secret when an agent typed one into a command.
+
+This guards against accidents. It is not a sandbox, and it does not catch:
+
+- deletes made by a script, an alias or another tool
+- `find` with `-execdir`, `-ok` or `-okdir`
+- a delete or push behind `command`, `exec`, `eval`, `nice`, `env -S`, `time -p`, `zsh -c`, `rtk err`, `rtk test`, `rtk summary`, `rtk run` or any wrapper other than `sudo`, `env`, `timeout`, `nohup`, `time`, `xargs` and `rtk`
+- commands in a heredoc fed to `bash` or inside `function f { … }`
+- shortened git options such as `--forc`, `git clean -f --excl -n`, `git clean -f -n --no-dry-run` and `git -c clean.requireForce=false clean -d`
+- commands after text that the check takes for a heredoc or a comment: `$[1<<2]`, `let y=1<<2`, backticks escaped inside backticks, `# …` inside backticks, `${x% #*}`, a heredoc end word split with `\`, and `$(cat <<EOF` with a body line that ends in `EOF)`
+- `git reset --hard`, `git checkout` or `git restore` of paths, and `git stash drop`
+
+Your own session's commands and agents you use without a flow are not checked, and neither is anything on Codex and OpenCode. If the check itself fails, the command goes on to your normal permission rules. I checked on Claude Code 2.1.358 that such a refusal holds inside a flow's agents. Older versions are untested.
 
 ## Running unattended
 
-Between runs, after your answers and when you resume, the dispatcher asks `tick.ts` what comes next. The script reads the book and, with the [status line](install.md#show-usage-in-the-status-line) set up, your usage figures.
+Between runs, after your answers and when you resume, the dispatcher asks `tick.ts` what comes next. The script applies what you steered, paused or resumed. It reads the book and, with the [status line](install.md#show-usage-in-the-status-line) set up, your usage figures.
 
 | Answer | What happens |
 |---|---|
 | `relaunch` | The next run starts. |
 | `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. |
-| `ask user` | A question, a gate or a problem needs you, or [another session](#one-session-at-a-time) may hold the flow. |
+| `ask user` | A question, a gate or a problem needs you, the flow is [paused](#pause-and-resume), or [another session](#one-session-per-flow) may hold the flow. |
 | `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. |
 
 ### Usage limits
@@ -96,9 +147,11 @@ No line comes when the monitor never saw a reset time, or after a `stop: reset >
 
 Codex and OpenCode have no status line, stage runs or wake.
 
-### One session at a time
+### One session per flow
 
-Close the first session before you continue a flow in another one. If you continue while the first session's run is still going, both sessions run the same work orders.
+A flow runs in one session. Close that session before you continue the same flow in another one. If you continue while the first session's run is still going, both sessions run the same work orders.
+
+Different flows can run in parallel sessions. In one repository, give each flow its own worktree, its own branch and its own name, the `<slug>`. The flow's branch has to be checked out where the flow runs, and two flows with the same name share their task branches. If two flows of one repository already had open work when you updated the plugin, finish one of them before you run them side by side, because their task branches carry no flow name. Two flows over [several repositories](#several-repositories) can share the folder that holds them. On Codex, a second flow in a single repository needs its own clone, because landing from your own terminal refuses a linked worktree.
 
 A second session in the same checkout may resume the flow, or get its [wake line](#waking-after-a-reset), while the first session runs or waits for it. The second session then starts nothing, changes nothing and asks you to choose `Continue here` or `Leave it to the other session`. The question shows one of these lines, followed by `continue here only after you close that session`:
 
@@ -107,9 +160,9 @@ A second session in the same checkout may resume the flow, or get its [wake line
 
 `Continue here` gives this session the flow, and the first session gets the same question if it comes back. `Leave it to the other session` changes nothing.
 
-Once the first session is closed or restarted, the next one carries on without a question on macOS and Linux. The exception is Linux and WSL2 with Claude Code's sandbox or `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which hide other processes from the session. There you get one question after a restart, and you answer `Continue here`.
+Once the first session is closed or restarted, the next one carries on without a question on macOS and Linux. You still get one question, and answer `Continue here`, in three cases: the next session is Codex or OpenCode, it runs in a container whose process ids are still below 300, or it runs on Linux or WSL2 with Claude Code's sandbox or `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which hide other processes from the session.
 
-One checkout used from both the host and a container, or from two containers, is not covered. Codex and OpenCode sessions do not hold a flow, so two of them are not told about each other. While an open Claude Code session holds the flow, they are asked too.
+One checkout used from both the host and a container, or from two containers, is not covered. Codex and OpenCode sessions do not hold a flow, so two of them are not told about each other. While a Claude Code session holds the flow, they are asked too.
 
 ### When nothing can run
 
@@ -134,9 +187,10 @@ Each role runs as the agent `agentic-team:<role>`, with the tools and the model 
 | `security-reviewer` | opus | a security review of a design or diff |
 | `performance-reviewer` | opus | a review of query cost, caching, job load and bundle size |
 | `compliance-auditor` | sonnet | `compliance-audit.md`: every requirement mapped to code and test, gaps rated |
-| `cto` | fable | decisions on blocking technical questions, role conflicts and missing targets |
+| `cto` | fable | decisions on blocking technical questions, role conflicts and missing targets, and your [steering](#steer) worked into the documents |
 | `git-manager` | sonnet | baseline and full test runs, landing conflicts and errors, clean-up |
 | `tech-writer` | sonnet | repository docs and `handover.md` |
+| `flow-reader` | sonnet | answers to your questions [during a run](#during-a-run), read only |
 
 A work order can set another model in its `Model:` line and another reasoning effort in its `Effort:` line. Codex and OpenCode ignore both lines and the effort in the agent files, and run every agent on the model your host configuration sets.
 
@@ -150,4 +204,4 @@ You can call one role for a single review, design or change without a flow. The 
 
 ## The book
 
-Agents and the dispatcher add to `book.md` only through `book.ts` and `flow.ts` in `skills/agentic-team-flow/scripts/`, and `tick.ts` there adds only the `Stalled flow` work order. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.
+Agents and the dispatcher add to `book.md` only through `book.ts`, `flow.ts` and `deferred.ts` in `skills/agentic-team-flow/scripts/`. `tick.ts` there adds only the `Stalled flow` work order and, when it applies your queue, a `Queue applied` decision with a `Steering` work order if you steered. The script numbers the entries, validates the whole book before every write and lets one writer in at a time, so agents that finish together do not take the same number. Do not edit the book while agents run: the flow then stops and shows what changed. It stays stopped, also after `/clear`, until you repair `book.md` or delete the `run-stop` file next to it.

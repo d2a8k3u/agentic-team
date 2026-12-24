@@ -5,7 +5,7 @@ Claude Code installs agentic-team as a plugin and runs every step of the flow. O
 ## Requirements
 
 - macOS or Linux. The flow's scripts do not run on native Windows.
-- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `flow.ts`, `stack.ts` and `tick.ts` with it, and Codex and OpenCode also run the installer with it. Check with `node --version`.
+- Node 22.18 or newer as `node`, on every host. The flow runs `book.ts`, `deferred.ts`, `flow.ts`, `queue.ts`, `stack.ts` and `tick.ts` with it, Claude Code runs the plugin's hooks with it and Codex and OpenCode run the installer with it. Check with `node --version`.
 - git. Engineers build each task in its own worktree, and the flow script lands it.
 - Claude Code 2.1.352 or newer for the plugin. Check with `claude --version`.
 
@@ -22,11 +22,13 @@ The agents are then available as `agentic-team:<role>`, for example `agentic-tea
 claude plugin uninstall agentic-team@d2a8k3u-construct
 ```
 
-Start a new session after you install or update the plugin, so its session start hook and wake monitor load.
+Restart Claude Code after you install or update the plugin, so its hooks and wake monitor load. Until then no wake line comes and no delete command is set aside.
+
+One of the hooks reads every Bash command and refuses some [deletes and pushes by a flow's agents](flow.md#commands-set-aside-until-the-handover).
 
 ### Keep the plugin out of reach of the sandbox
 
-The plugin's session start hook, wake monitor and status line run outside Claude Code's sandbox. Whatever sandboxed commands can write into their code then runs outside it too.
+The plugin's hooks, wake monitor and status line run outside Claude Code's sandbox. Whatever sandboxed commands can write into their code then runs outside it too.
 
 - Never load the plugin from a directory sandboxed commands can write: your project, a linked worktree, a directory added with `--add-dir` or a temporary directory. A plugin loaded from your project or a linked worktree also gets no status line script.
 - Never add the plugin's data folder (`<data>` below) to `sandbox.filesystem.allowWrite` or to an `Edit` allow rule. Agents could then rewrite the code your status line runs outside the sandbox.
@@ -135,8 +137,10 @@ node hosts/host_install.ts opencode --uninstall
 
 ## Differences on Codex and OpenCode
 
-- The flow runs without the Claude Code workflow tool. The dispatcher follows the loop written in the skill instead and runs at most three agents at once.
+- The flow runs without the Claude Code workflow tool. The dispatcher follows the loop written in the skill instead and runs at most five agents at once.
+- [Steering, pause and `status.md`](flow.md#during-a-run) go through that loop. The `agentic-team:flow-reader` agent is not installed.
+- No hook runs, so no delete command is [set aside](flow.md#commands-set-aside-until-the-handover) and the flow refuses no `git push`.
 - The `Model:` line of a work order has no effect. Every agent runs on the model your host configuration sets.
 - There is no status line, stage runs or wake after a usage limit. Resume a stopped flow yourself.
 
-I tested Codex 0.154.0 and OpenCode v2.2.5 on macOS only, driving them with a scripted model, so this shows the installation and the flow mechanics work but says nothing about how a real model behaves there. Linux is untested.
+I tested Codex 0.154.0 and OpenCode v2.2.5 on macOS only, driving them with a scripted model, so this shows the installation and the flow mechanics work but says nothing about how a real model behaves there. Steering, pause and questions during a run are untested there, and so is Linux.
