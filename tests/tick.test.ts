@@ -354,8 +354,13 @@ test("usage line names why usage is absent", () => {
   const flow = newFlow(DESIGN_GATE);
   const empty = dataDirWith(null);
   const corrupt = dataDirWith("{");
+  const pastWindow = { usedPercent: 99, resetsAt: NOW_SECONDS };
+  const past = dataDirWith(
+    JSON.stringify({ fiveHour: pastWindow, sevenDay: pastWindow, writtenAt: NOW_SECONDS - 30 }),
+  );
   const rows = [
     ["no data dir", undefined, NO_DATA_DIR],
+    ["every window past", past, `usage absent (reset passed)${shimHint(past)}`],
     ["unexpanded variable", "$" + "{CLAUDE_PLUGIN_DATA}", NO_DATA_DIR],
     ["no usage file", empty, `usage absent (ENOENT)${shimHint(empty)}`],
     ["corrupt usage file", corrupt, `usage absent (corrupt)${shimHint(corrupt)}`],

@@ -61,6 +61,7 @@ import {
   type Verdict,
 } from "./tick_core.ts";
 import {
+  liveUsage,
   parseUsage,
   STATUS_LINE_SHIM,
   USAGE_FILE,
@@ -97,6 +98,7 @@ const USAGE_PRESENT = "usage present";
 const NO_DATA_DIR = "no data dir";
 const NO_USAGE_FILE = "ENOENT";
 const CORRUPT = "corrupt";
+const RESET_PASSED = "reset passed";
 
 type ReturnedRun =
   | { readonly kind: "none" }
@@ -219,7 +221,7 @@ function flowSite(bookArgument: string): FlowSite {
 function tick(command: Command, site: FlowSite, failure: string, now: Date): readonly string[] {
   const text = readBook(site.book);
   const header = parseHeader(text);
-  const usage = usageRead(command.dataDir);
+  const usage = usageRead(command.dataDir, secondsOf(now));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const step = { command, site, failure, now, usage: usage.record, zone };
   const { verdict, args } = settled(step, text, header);
@@ -396,7 +398,7 @@ function storedState(statePath: string): Read<TickState | null> {
   return { kind: "read", value: state };
 }
 
-function usageRead(dataDir: string | null): UsageRead {
+function usageRead(dataDir: string | null, nowSeconds: number): UsageRead {
   if (dataDir === null || !isAbsolute(dataDir)) return usageAbsent(NO_DATA_DIR, "");
   const shimHint = ` · status line: node "${join(dataDir, STATUS_LINE_SHIM)}"`;
   const file = readSmallFile(join(dataDir, USAGE_FILE), USAGE_MAX_BYTES);
@@ -404,7 +406,10 @@ function usageRead(dataDir: string | null): UsageRead {
   if (file.kind === "refused") return usageAbsent(file.code, shimHint);
   const text = decoded(file.bytes);
   const record = text === null ? null : parseUsage(text);
-  return record === null ? usageAbsent(CORRUPT, shimHint) : { record, line: USAGE_PRESENT };
+  if (record === null) return usageAbsent(CORRUPT, shimHint);
+  return liveUsage(record, nowSeconds) === null
+    ? usageAbsent(RESET_PASSED, shimHint)
+    : { record, line: USAGE_PRESENT };
 }
 
 function usageAbsent(reason: string, shimHint: string): UsageRead {
