@@ -430,3 +430,24 @@ test("two flows keep separate lists", () => {
     sessions.map(({ command }) => [command]),
   );
 });
+
+test("newest running flow gets the record, also beside a corrupt marker", () => {
+  const root = tempDir();
+  const flows = [
+    { dir: "a", since: LAUNCHED_SECONDS + 1 },
+    { dir: "b", since: LAUNCHED_SECONDS + 2 },
+    { dir: "c", since: LAUNCHED_SECONDS },
+  ].map(({ dir, since }) => ({ flowDir: flowDirIn(root, dir), since }));
+  for (const { flowDir, since } of flows) {
+    placeMarker(flowDir, launchedMarker(root, { since, sessionId: null }));
+  }
+  writeFileSync(join(flowDirIn(root, "d"), "flow-active"), "{");
+
+  const run = guard(root, JSON.stringify(agentCall(root, "rm -rf build")));
+
+  assert.deepEqual(shownDenial(run), denial(DEFERRED_REASON));
+  assert.deepEqual(
+    flows.map(({ flowDir }) => storeNames(flowDir).length),
+    [0, 1, 0],
+  );
+});
