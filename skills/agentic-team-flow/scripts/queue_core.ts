@@ -116,6 +116,23 @@ export function pendingOf(
   return queue.filter(({ seq }) => seq > position.appliedThrough);
 }
 
+export function mismatchedDecision(
+  queue: readonly QueueEntry[],
+  entries: readonly Entry[],
+): string | null {
+  let before = NOTHING_APPLIED;
+  for (const entry of entries) {
+    const position = positionAfter(entry);
+    if (position === null) continue;
+    const covered = pendingOf(queue, before).filter(({ seq }) => seq <= position.appliedThrough);
+    if (covered.length > 0 && fieldTextOf(entry, "Decision") !== decisionText(covered, before)) {
+      return entry.id;
+    }
+    before = position;
+  }
+  return null;
+}
+
 export function pausedAfter(pending: readonly QueueEntry[], position: QueuePosition): boolean {
   const lastSwitch = pending.findLast(({ kind }) => kind !== "steer");
   return lastSwitch === undefined ? position.paused : lastSwitch.kind === "pause";
@@ -148,20 +165,27 @@ export function briefWith(
   return `${brief}${separator}${added.join("")}`;
 }
 
-function steersOf(batch: readonly QueueEntry[]): readonly QueueEntry[] {
+export function steersOf(batch: readonly QueueEntry[]): readonly QueueEntry[] {
   return batch.filter(({ kind }) => kind === "steer");
 }
 
-export function applicationDraft(batch: readonly QueueEntry[], position: QueuePosition): string {
+function seqRange(batch: readonly QueueEntry[]): { readonly first: number; readonly last: number } {
   const first = batch[0];
   if (first === undefined) throw new RangeError("queue application without entries");
-  const last = lastSeqOf(batch);
-  const range = `${first.seq}-${last}`;
-  const steerCount = steersOf(batch).length;
+  return { first: first.seq, last: lastSeqOf(batch) };
+}
+
+function decisionText(batch: readonly QueueEntry[], position: QueuePosition): string {
+  const { first, last } = seqRange(batch);
   const state = pausedAfter(batch, position) ? PAUSED : RUNNING;
+  return `queue ${first}-${last} · steer ${steersOf(batch).length} · ${state}`;
+}
+
+export function applicationDraft(batch: readonly QueueEntry[], position: QueuePosition): string {
+  const { first, last } = seqRange(batch);
   const decision = [
     `## DEC-a · ${FLOW} · Queue applied`,
-    `- Decision: queue ${range} · steer ${steerCount} · ${state}`,
+    `- Decision: ${decisionText(batch, position)}`,
     "- Why: queue.json, steering verbatim in brief.md",
     `- By: ${FLOW}`,
     `- Answers: ${NO_REFERENCE}`,
@@ -169,11 +193,11 @@ export function applicationDraft(batch: readonly QueueEntry[], position: QueuePo
   const steering = [
     "",
     `## WO-a · ${FLOW} → cto · ${STEERING_TITLE}`,
-    `- Read: brief.md §User directives queue-${first.seq}..queue-${last}; book.md`,
-    `- Do: apply steering queue ${range}: amend docs, withdraw superseded WOs, reissue`,
+    `- Read: brief.md §User directives queue-${first}..queue-${last}; book.md`,
+    `- Do: apply steering queue ${first}-${last}: amend docs, withdraw superseded WOs, reissue`,
     "- Done when: each steering line applied or answered in DONE",
   ];
-  return [...decision, ...(steerCount > 0 ? steering : [])].join("\n");
+  return [...decision, ...(steersOf(batch).length > 0 ? steering : [])].join("\n");
 }
 
 export function appliedLines(batch: readonly QueueEntry[]): readonly string[] {

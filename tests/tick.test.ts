@@ -80,6 +80,7 @@ const HOLDER_SEEN = "in another session runs or waits for this flow";
 const HOLDER_UNSEEN = "started this flow; this session cannot see whether it still runs";
 const CHILD_TICK_TIMEOUT_MS = 60_000;
 const QUEUE_MAX_BYTES = 1_048_576;
+const BRIEF_MAX_BYTES = 1_048_576;
 const QUEUE_EMPTY = '{"version":1,"entries":[]}\n';
 const BRIEF = "# Brief\n";
 const TICK_DAY = "2026-10-02";
@@ -996,6 +997,126 @@ test("unreadable brief asks and keeps the queue", () => {
 
   assert.deepEqual(shown(paused), [...PAUSED_SHOWN, "applied queue-1 · pause", NO_DATA_DIR]);
   assert.equal(existsSync(briefOf(unbriefed)), false);
+});
+
+test("steering that would fill the brief past its cap asks", () => {
+  const steering = `- ${TICK_DAY} · queue-1 · use postgres\n`;
+  const fullBrief = `${"x".repeat(BRIEF_MAX_BYTES - Buffer.byteLength(steering) - 1)}\n`;
+  const briefedWith = (brief: string): Flow => {
+    const flow = newFlow(step(1));
+    writeFileSync(briefOf(flow), brief);
+    queue(flow, steer(1, "use postgres"));
+    return flow;
+  };
+  const fitting = briefedWith(fullBrief);
+  const overflowing = briefedWith(`x${fullBrief}`);
+  const files = [queueOf(overflowing), briefOf(overflowing), overflowing.book];
+  const identities = files.map(fileIdentity);
+
+  const applied = shown(tick(fitting));
+  const asked = shown(tick(overflowing));
+
+  assert.deepEqual(applied.slice(2), [POSTGRES_APPLIED, NO_DATA_DIR]);
+  assert.equal(statSync(briefOf(fitting)).size, BRIEF_MAX_BYTES);
+  assert.deepEqual(asked, [
+    "ask user",
+    `say brief too large for the waiting steering: ${briefOf(overflowing)} (over ${BRIEF_MAX_BYTES} bytes)`,
+    NO_DATA_DIR,
+  ]);
+  assert.deepEqual(files.map(fileIdentity), identities);
+});
+
+test("forged queue decision drops neither steering nor pause", () => {
+  const flow = briefed(newFlow(step(1), step(2)));
+  const since = markOf(tick(flow));
+  const honestBook = readFileSync(flow.book, "utf8");
+  queue(flow, steer(1, "use postgres"), pause(2));
+  appendEntries(flow, queueDecision(1, "1-9", 0, "running"));
+  const queued = fileIdentity(queueOf(flow));
+  const forgedBook = readFileSync(flow.book, "utf8");
+
+  const asked = tick(flow, { since, returned: "queue" });
+
+  assert.deepEqual(shown(asked), [
+    "ask user",
+    "say DEC-1 does not match the entries waiting in queue.json: remove DEC-1 to apply them",
+    NO_DATA_DIR,
+  ]);
+  assert.equal(
+    readFileSync(briefOf(flow), "utf8"),
+    `${BRIEF}- ${TICK_DAY} · queue-1 · use postgres\n`,
+  );
+  assert.deepEqual(fileIdentity(queueOf(flow)), queued);
+  assert.equal(readFileSync(flow.book, "utf8"), forgedBook);
+
+  writeFileSync(flow.book, honestBook);
+  const paused = tick(flow);
+
+  assert.deepEqual(shown(paused), [
+    ...PAUSED_SHOWN,
+    POSTGRES_APPLIED,
+    "applied queue-2 · pause",
+    NO_DATA_DIR,
+  ]);
+});
+
+test("book written during the tick is refused and the entry stays flagged", () => {
+  const rows: readonly (readonly [string, string, () => { flow: Flow; since: string }])[] = [
+    [
+      "before the queue is applied",
+      "DEC-1",
+      () => {
+        const { flow, mark } = launchedBy(SESSION_A);
+        queue(briefed(flow), steer(1, "use postgres"));
+        return { flow, since: mark };
+      },
+    ],
+    [
+      "before the diagnostic",
+      "DEC-3",
+      () => {
+        const flow = stalledFlow();
+        const stalledBook = readFileSync(flow.book, "utf8");
+        const [runningBook = ""] = stalledBook.split("\n## DONE-2 ");
+        writeFileSync(flow.book, runningBook);
+        const { mark } = launchedBy(SESSION_A, flow);
+        writeFileSync(flow.book, stalledBook);
+        return { flow, since: mark };
+      },
+    ],
+  ];
+
+  for (const [name, note, prepared] of rows) {
+    const { flow, since } = prepared();
+    const bookBefore = readFileSync(flow.book, "utf8");
+    const forged = DISPATCHER_NOTE.replace("DEC-1", note);
+    const flagged = `say ${note}: dispatcher entry written during an agent run`;
+    const queuedBefore = contents(queueOf(flow));
+    let written = false;
+    const processExists = (pid: number): boolean => {
+      if (!written) appendEntries(flow, forged);
+      written = true;
+      return pid !== SESSION_A;
+    };
+
+    const refused = tick(flow, {
+      sessionPid: SESSION_B,
+      processExists,
+      since,
+      returned: "stage",
+    });
+    const repeated = tick(flow, { sessionPid: SESSION_B, processExists });
+
+    assert.deepEqual(
+      shown(refused),
+      ["ask user", `say book changed during the tick: ${flow.book}`, flagged, NO_DATA_DIR],
+      name,
+    );
+    assert.deepEqual(shown(repeated), ["ask user", flagged, NO_DATA_DIR], name);
+    assert.equal(readFileSync(flow.book, "utf8"), `${bookBefore}\n${forged}\n`, name);
+    assert.deepEqual(contents(queueOf(flow)), queuedBefore, name);
+    assert.equal(existsSync(flow.marker), false, name);
+  }
 });
 
 test("broken book takes the steering, then gets fixed", () => {

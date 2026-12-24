@@ -43,10 +43,13 @@ import {
   applicationDraft,
   appliedLines,
   briefWith,
+  mismatchedDecision,
   pendingOf,
+  QUEUE_NAME,
   type QueueEntry,
   type QueuePosition,
   queuePosition,
+  steersOf,
 } from "./queue_core.ts";
 import { readQueue, writeQueue } from "./queue_shell.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
@@ -184,18 +187,37 @@ interface ParsedBook {
   readonly entries: readonly Entry[];
 }
 
+interface ExtendedBook extends ParsedBook {
+  readonly kind: "extended";
+}
+
 interface JudgedBook extends ParsedBook {
+  readonly kind: "judged";
   readonly problems: readonly string[];
+}
+
+interface ChangedBook {
+  readonly kind: "changed";
+  readonly text: string;
+}
+
+interface ViewedBook {
+  readonly kind: "viewed";
+  readonly view: BookView;
 }
 
 type HeldVerdict = Extract<Verdict, { readonly kind: "held" }>;
 
-type Read<Value> =
-  | { readonly kind: "read"; readonly value: Value }
-  | { readonly kind: "refused"; readonly line: string };
+interface Refused {
+  readonly kind: "refused";
+  readonly line: string;
+}
+
+type Read<Value> = { readonly kind: "read"; readonly value: Value } | Refused;
 
 type QueueStep =
-  | { readonly kind: "refused"; readonly line: string }
+  | Refused
+  | ChangedBook
   | { readonly kind: "taken"; readonly book: JudgedBook; readonly applied: readonly string[] };
 
 export function main(argv: readonly string[], io: TickIo): number {
@@ -317,13 +339,14 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
   const unsettled = askBeforeFacts(step, text);
   if (unsettled !== null) return shellAsk(site, unsettled, []);
   const rules = loadRules();
-  const runLines = command.run.kind === "marked" ? runProblems(text, command.run.since) : [];
+  const runLines = runLinesOf(command.run, text);
   const asRead = { text, entries: parseBook(text).entries };
   const queue: QueueStep =
     runLines.length > 0
       ? { kind: "taken", book: judgedBook(asRead, rules), applied: [] }
       : queueStep(step, asRead, rules);
   if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
+  if (queue.kind === "changed") return changedAsk(step, queue.text, []);
   const view = bookView(queue.book.text, queue.book.entries);
   const problems = [...queue.book.problems, ...packetsProblems(dirname(site.book), rules.roles)];
   const { pausedAt } = queuePosition(view.entries);
@@ -349,13 +372,17 @@ function settled(step: Step, text: string, header: BookHeader): Shown {
     returnedOf(command.run, step.failure),
     state,
   );
-  return { ...enacted(step, header, rules, decision, { view, problems }), applied: queue.applied };
+  const final = viewAfterDiagnostic(step, decision, queue.book, view, rules);
+  if (final.kind === "changed") return changedAsk(step, final.text, queue.applied);
+  const enactedNow = enacted(step, header, rules, decision, { view: final.view, problems });
+  return { ...enactedNow, applied: queue.applied };
 }
 
 const NO_PLAN: Read<Plan | null> = { kind: "read", value: null };
 
 function judgedBook(book: ParsedBook, rules: Rules): JudgedBook {
-  return { ...book, problems: checkBook(book.text, rules.roles, rules.matrix, null) };
+  const problems = checkBook(book.text, rules.roles, rules.matrix, null);
+  return { ...book, kind: "judged", problems };
 }
 
 function queueStep(step: Step, asRead: ParsedBook, rules: Rules): QueueStep {
@@ -365,19 +392,37 @@ function queueStep(step: Step, asRead: ParsedBook, rules: Rules): QueueStep {
   const position = queuePosition(asRead.entries);
   const batch = applicable(pendingOf(stored.entries, position), position);
   const stale = stored.entries.filter(({ seq }) => seq <= position.appliedThrough);
-  if (batch.some(({ kind }) => kind === "steer")) {
-    const briefPath = join(flowDir, BRIEF_NAME);
-    const brief = briefRead(briefPath);
-    if (brief.kind === "refused") return brief;
-    const steered = briefWith(brief.value, batch, briefDate);
-    if (steered !== brief.value) replaceFile(briefPath, steered);
-  }
-  const book =
-    batch.length > 0 ? withApplication(step, batch, position, rules) : judgedBook(asRead, rules);
   const taken = [...stale, ...batch];
+  const briefRefusal = steerBrief(join(flowDir, BRIEF_NAME), taken);
+  if (briefRefusal !== null) return briefRefusal;
+  const mismatched = mismatchedDecision(stale, asRead.entries);
+  if (mismatched !== null) return { kind: "refused", line: mismatchLine(mismatched) };
+  const book =
+    batch.length > 0
+      ? withApplication(step, asRead, batch, position, rules)
+      : judgedBook(asRead, rules);
+  if (book.kind === "changed") return book;
   const kept = stored.entries.filter((entry) => !taken.includes(entry));
   if (taken.length > 0) writeQueue(flowDir, kept);
   return { kind: "taken", book, applied: appliedLines(taken) };
+}
+
+function mismatchLine(decisionId: string): string {
+  return `${decisionId} does not match the entries waiting in ${QUEUE_NAME}: remove ${decisionId} to apply them`;
+}
+
+function steerBrief(briefPath: string, batch: readonly QueueEntry[]): Refused | null {
+  if (steersOf(batch).length === 0) return null;
+  const brief = briefRead(briefPath);
+  if (brief.kind === "refused") return brief;
+  const steered = briefWith(brief.value, batch, briefDate);
+  if (steered === brief.value) return null;
+  if (Buffer.byteLength(steered, "utf8") > BRIEF_MAX_BYTES) {
+    const line = `brief too large for the waiting steering: ${briefPath} (over ${BRIEF_MAX_BYTES} bytes)`;
+    return { kind: "refused", line };
+  }
+  replaceFile(briefPath, steered);
+  return null;
 }
 
 function briefDate(atSeconds: number): string {
@@ -398,23 +443,35 @@ function briefUnreadable(briefPath: string, code: string): Read<string> {
 
 function withApplication(
   step: Step,
+  judged: ParsedBook,
   batch: readonly QueueEntry[],
   position: QueuePosition,
   rules: Rules,
-): JudgedBook {
-  return withBookFile(step.site.book, (text) => {
-    const { entries } = parseBook(text);
-    const draft = numberDraft(applicationDraft(batch, position), entries, stampOf(step.now));
-    const { addition, problems } = checkedAddition(text, draft.text, rules);
-    const before = checkBook(text, rules.roles, rules.matrix, null);
-    const added = problemsAdded(before, problems).filter((line) => !isNumberingTail(line, before));
-    if (added.length > 0) {
-      throw new RangeError(`queue application rejected: ${added.join("; ")}`);
-    }
-    const extended = text + addition;
-    const result = { text: extended, entries: parseBook(extended).entries, problems };
-    return { addition, result };
-  });
+): JudgedBook | ChangedBook {
+  const { text, entries } = judged;
+  const draft = numberDraft(applicationDraft(batch, position), entries, stampOf(step.now));
+  const { addition, problems } = checkedAddition(text, draft.text, rules);
+  const before = checkBook(text, rules.roles, rules.matrix, null);
+  const added = problemsAdded(before, problems).filter((line) => !isNumberingTail(line, before));
+  if (added.length > 0) {
+    throw new RangeError(`queue application rejected: ${added.join("; ")}`);
+  }
+  const extended = appendToJudged(step.site.book, text, addition);
+  return extended.kind === "changed" ? extended : { ...extended, kind: "judged", problems };
+}
+
+function appendToJudged(
+  book: string,
+  judgedText: string,
+  addition: string,
+): ExtendedBook | ChangedBook {
+  const found = withBookFile(book, (text) => ({
+    addition: text === judgedText ? addition : "",
+    result: text,
+  }));
+  if (found !== judgedText) return { kind: "changed", text: found };
+  const text = judgedText + addition;
+  return { kind: "extended", text, entries: parseBook(text).entries };
 }
 
 function heldVerdict(step: Step, state: TickState | null): HeldVerdict | null {
@@ -449,6 +506,17 @@ function shellAsk(site: FlowSite, lines: readonly string[], applied: readonly st
   return { verdict: { kind: "ask", lines, runStop: false, paused: false }, args: null, applied };
 }
 
+function changedAsk(step: Step, text: string, applied: readonly string[]): Shown {
+  const { command, site } = step;
+  const runLines = runLinesOf(command.run, text);
+  if (runLines.length > 0) recordRunStop(site.book, launchMark(command.run));
+  return shellAsk(site, [`book changed during the tick: ${site.book}`, ...runLines], applied);
+}
+
+function runLinesOf(run: ReturnedRun, text: string): readonly string[] {
+  return run.kind === "marked" ? runProblems(text, run.since) : [];
+}
+
 function returnedOf(run: ReturnedRun, failure: string): Returned {
   return run.kind === "marked" ? { kind: "run", stop: run.stop, failure } : { kind: "none" };
 }
@@ -456,13 +524,15 @@ function returnedOf(run: ReturnedRun, failure: string): Returned {
 function viewAfterDiagnostic(
   step: Step,
   decision: Decision,
+  judged: ParsedBook,
   view: BookView,
   rules: Rules,
-): BookView {
-  if (decision.kind !== "launch" || decision.diagnostic === null) return view;
-  appendDiagnostic(step.site.book, decision.diagnostic, stampOf(step.now), rules);
-  const diagnosed = readBook(step.site.book);
-  return bookView(diagnosed, parseBook(diagnosed).entries);
+): ViewedBook | ChangedBook {
+  if (decision.kind !== "launch" || decision.diagnostic === null) return { kind: "viewed", view };
+  const stamp = stampOf(step.now);
+  const diagnosed = appendDiagnostic(step.site.book, judged, decision.diagnostic, stamp, rules);
+  if (diagnosed.kind === "changed") return diagnosed;
+  return { kind: "viewed", view: bookView(diagnosed.text, diagnosed.entries) };
 }
 
 function enacted(
@@ -474,9 +544,8 @@ function enacted(
 ): Enacted {
   const { command, site } = step;
   const nowSeconds = secondsOf(step.now);
-  const view = viewAfterDiagnostic(step, decision, decidedOn.view, rules);
   const fix = fixLines(decidedOn.problems, rules.roles);
-  const args = launchArgs(site, header.branch, view, decision, command.run, fix);
+  const args = launchArgs(site, header.branch, decidedOn.view, decision, command.run, fix);
   if (decision.kind === "ask" && decision.runStop) {
     recordRunStop(site.book, launchMark(command.run));
   }
@@ -530,18 +599,22 @@ function placeMarker(markerPath: string, marker: Marker | null): void {
   }
 }
 
-function appendDiagnostic(book: string, diagnostic: string, stamp: string, rules: Rules): void {
-  withBookFile(book, (text) => {
-    const number = (highestNumbers(parseBook(text).entries).get("WO") ?? 0) + 1;
-    const parties = { author: FLOW, assignee: DIAGNOSTIC_ASSIGNEE };
-    const fields = [`Read: ${BOOK_NAME}`, `Do: ${diagnostic}`, DIAGNOSTIC_DONE_WHEN];
-    const entry = renderEntry("WO", number, stamp, parties, DIAGNOSTIC_TITLE, fields);
-    const { addition, problems } = checkedAddition(text, entry, rules);
-    if (problems.length > 0) {
-      throw new RangeError(`diagnostic work order rejected: ${problems.join("; ")}`);
-    }
-    return { addition, result: null };
-  });
+function appendDiagnostic(
+  book: string,
+  judged: ParsedBook,
+  diagnostic: string,
+  stamp: string,
+  rules: Rules,
+): ExtendedBook | ChangedBook {
+  const number = (highestNumbers(judged.entries).get("WO") ?? 0) + 1;
+  const parties = { author: FLOW, assignee: DIAGNOSTIC_ASSIGNEE };
+  const fields = [`Read: ${BOOK_NAME}`, `Do: ${diagnostic}`, DIAGNOSTIC_DONE_WHEN];
+  const entry = renderEntry("WO", number, stamp, parties, DIAGNOSTIC_TITLE, fields);
+  const { addition, problems } = checkedAddition(judged.text, entry, rules);
+  if (problems.length > 0) {
+    throw new RangeError(`diagnostic work order rejected: ${problems.join("; ")}`);
+  }
+  return appendToJudged(book, judged.text, addition);
 }
 
 function bookView(text: string, entries: readonly Entry[]): BookView {

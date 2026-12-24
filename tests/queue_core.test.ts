@@ -11,6 +11,7 @@ import {
   applicationDraft,
   appliedLines,
   briefWith,
+  mismatchedDecision,
   parseQueue,
   pausedAfter,
   pendingOf,
@@ -130,6 +131,48 @@ test("position comes from the newest flow decision", () => {
   for (const [name, entries, position] of rows) {
     const book = parseBook(`${BOOK_HEADER}\n${entries.join("\n\n")}\n`);
     assert.deepEqual(queuePosition(book.entries), position, name);
+  }
+});
+
+test("decision that does not match the entries it covers is named", () => {
+  const at = "2026-12-24 10:00";
+  const paused = decision(at, "flow", "queue 1-1 · steer 0 · paused");
+  const steer = queued(2, "steer");
+  const both = [queued(1, "pause"), steer, queued(3, "resume")];
+  const later = (applied: string): string =>
+    decision(at, "flow", applied).replace("DEC-1", "DEC-2");
+  const rows: readonly (readonly [
+    string,
+    readonly string[],
+    readonly QueueEntry[],
+    string | null,
+  ])[] = [
+    [
+      "two decisions, nothing removed yet",
+      [paused, later("queue 2-3 · steer 1 · running")],
+      both,
+      null,
+    ],
+    ["entries already removed", [paused, later("queue 2-9 · steer 1 · running")], [], null],
+    ["entry after the decision", [paused], [queued(1, "pause"), steer], null],
+    ["pause carried over", [paused, later("queue 2-2 · steer 1 · paused")], [steer], null],
+    ["pause dropped", [paused, later("queue 2-2 · steer 1 · running")], [steer], "DEC-2"],
+    ["steer not counted", [paused, later("queue 2-2 · steer 0 · paused")], [steer], "DEC-2"],
+    ["range too long", [paused, later("queue 2-9 · steer 1 · paused")], [steer], "DEC-2"],
+    [
+      "earlier decision",
+      [
+        decision(at, "flow", "queue 1-1 · steer 1 · running"),
+        later("queue 2-3 · steer 1 · running"),
+      ],
+      both,
+      "DEC-1",
+    ],
+  ];
+
+  for (const [name, entries, queue, expected] of rows) {
+    const book = parseBook(`${BOOK_HEADER}\n${entries.join("\n\n")}\n`);
+    assert.equal(mismatchedDecision(queue, book.entries), expected, name);
   }
 });
 
