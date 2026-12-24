@@ -2605,12 +2605,11 @@ const QUEUE_PAUSED = landedEntry(1, 1, {
   decision: "queue 1-1 · steer 0 · paused",
   why: "queue.json, steering verbatim in brief.md",
 });
-const TWO_WAITING: readonly QueueEntry[] = [2, 3].map((seq) => ({
-  seq,
-  kind: "steer",
-  text: "drop the export",
-  at: 1_790_000_000,
-}));
+const APPLIED_PAUSE_THEN_TWO_WAITING: readonly QueueEntry[] = [
+  { seq: 1, kind: "pause", text: "", at: 1_790_000_000 },
+  { seq: 2, kind: "steer", text: "drop the export", at: 1_790_000_000 },
+  { seq: 3, kind: "steer", text: "keep the import", at: 1_790_000_000 },
+];
 
 function statusOf(bookPath: string): string {
   return readFileSync(join(dirname(bookPath), STATUS_NAME), "utf8");
@@ -2678,7 +2677,7 @@ describe("StatusFileTest", () => {
     assert.deepEqual(runCli("status", bookPath), [0, `${progress} · queued 0 · deferred 0\n`, ""]);
 
     writeFileSync(bookPath, book(SUPERSEDED_WORK, QUEUE_PAUSED));
-    writeQueue(flowDir, TWO_WAITING);
+    writeQueue(flowDir, APPLIED_PAUSE_THEN_TWO_WAITING);
     deferOneCommand(flowDir);
 
     assert.deepEqual(runCli("status", bookPath), [
