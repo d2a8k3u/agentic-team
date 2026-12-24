@@ -59,6 +59,7 @@ test("every tracked CLI answers a help flag with its usage before touching any i
     [join(SCRIPTS_DIR, "book.ts"), ["--help"], "usage: book.ts {check,"],
     [join(SCRIPTS_DIR, "book.ts"), ["check", "--help"], "usage: book.ts check BOOK [--since "],
     [join(SCRIPTS_DIR, "flow.ts"), ["-h"], "usage: flow.ts {append,"],
+    [join(SCRIPTS_DIR, "queue.ts"), ["--help"], "usage: queue.ts {steer,pause,resume} BOOK"],
     [join(SCRIPTS_DIR, "stack.ts"), ["--help"], "usage: stack.ts "],
     [join("ci", "check_agents.ts"), ["--help"], "usage: check_agents.ts "],
     [join("ci", "host_agents.ts"), ["--help"], "usage: host_agents.ts "],

@@ -1430,6 +1430,15 @@ describe("ScriptEntriesTest", () => {
         "line 29: DEC-1 (flow) By: git-manager; a role decides only as itself",
       ],
       [{ answers: "Q-1" }, "line 30: DEC-1 (flow) Answers: Q-1; a flow decision answers none"],
+      [
+        { decision: "queue 1-2 · steer 1 · stopped" },
+        "line 27: DEC-1 (flow) Decision: want 'landed WO-k · {sha[,sha]|nothing}" +
+          " ({ff|picked|already|nothing}) · tasks {n[,m]|none} · tests {green|red|none}'",
+      ],
+      [
+        { decision: "queue 1-2 · steer 1 · running", answers: "Q-1" },
+        "line 30: DEC-1 (flow) Answers: Q-1; a flow decision answers none",
+      ],
     ] as const;
     for (const [fields, message] of malformed) {
       const text = book(

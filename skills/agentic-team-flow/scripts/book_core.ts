@@ -22,6 +22,7 @@ export const FLOW = "flow";
 export const WORKTREE_OPENERS: ReadonlySet<string> = new Set([GIT_MANAGER, FLOW]);
 export const UNANNOUNCED_AUTHORS: ReadonlySet<string> = new Set([DISPATCHER, FLOW]);
 export const RESERVED_AUTHOR_PROBLEM = `author ${FLOW} is reserved for the script`;
+export const STEERING_TITLE = "Steering";
 export const OUTCOMES: ReadonlySet<string> = new Set([
   "start",
   "done",
@@ -140,6 +141,8 @@ export const LANDED_PATTERN = new RegExp(
     ` · tests (?<tests>${TEST_RESULTS.join("|")})$`,
   "u",
 );
+export const QUEUE_APPLIED_PATTERN =
+  /^queue [1-9]\d*-(?<last>[1-9]\d*) · steer \d+ · (?<state>running|paused)$/u;
 export const LANDED_WHY_PATTERN = /^(?<done>DONE-\d+) closes (?<workOrder>WO-\d+)(?: · .*)?$/su;
 export const VERDICTS = ["PASS", "FAIL"] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -1094,8 +1097,7 @@ export function landedDecision(record: LandedRecord): string {
 
 export function landedRecordOf(entry: Entry): LandedRecord | null {
   if (entry.kind !== "DEC" || entry.author !== FLOW) return null;
-  const decision = entry.fields.find((field) => field.key === "Decision")?.value ?? "";
-  const match = LANDED_PATTERN.exec(decision);
+  const match = LANDED_PATTERN.exec(decisionText(entry));
   if (match === null) return null;
   return {
     workOrder: group(match, "workOrder"),
@@ -1104,6 +1106,10 @@ export function landedRecordOf(entry: Entry): LandedRecord | null {
     tasks: listedValues(group(match, "tasks"), NO_TASKS).map(Number),
     tests: memberOf(TEST_RESULTS, group(match, "tests")),
   };
+}
+
+function decisionText(entry: Entry): string {
+  return entry.fields.find((field) => field.key === "Decision")?.value ?? "";
 }
 
 function fieldLine(entry: Entry, key: string): number {
@@ -1138,6 +1144,7 @@ function landedProblems(entries: readonly Entry[], byId: ReadonlyMap<string, Ent
       if (token === NO_REFERENCE) continue;
       problems.push(problem(line, `Answers: ${token}; a flow decision answers none`, entry));
     }
+    if (QUEUE_APPLIED_PATTERN.test(decisionText(entry))) continue;
     const record = landedRecordOf(entry);
     if (record === null) {
       problems.push(problem(fieldLine(entry, "Decision"), `Decision: want ${LANDED_SHAPE}`, entry));

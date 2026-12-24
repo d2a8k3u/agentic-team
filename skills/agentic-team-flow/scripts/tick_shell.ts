@@ -39,7 +39,7 @@ import type { Plan } from "./plan_core.ts";
 import { unverifiedWorkOrders } from "./route_core.ts";
 import { nextReport, stageName, stageOf } from "./stage_core.ts";
 import { stampOf } from "./stamp.ts";
-import { decodeUtf8 } from "./text.ts";
+import { decodeUtf8, utf8OrNull } from "./text.ts";
 import {
   type Decision,
   DIAGNOSTIC_TITLE,
@@ -59,6 +59,7 @@ import {
   renderMarker,
   renderState,
   TICK_STATE_MAX_BYTES,
+  TICK_STATE_NAME,
   type TickState,
   tickLines,
   type Verdict,
@@ -94,7 +95,6 @@ const RUN_STOPS: readonly RunStop[] = ["error", "cap", "stage", "user", "idle", 
 const USAGE = `usage: tick.ts BOOK [--data DIR] [--since N:HEX16 --returned {${RUN_STOPS.join(",")}}] [--take-over PID]`;
 const SKILL_DIR = dirname(import.meta.dirname);
 const BOOK_NAME = "book.md";
-const TICK_STATE_NAME = "tick.json";
 const MARKER_NAME = "flow-active";
 const DIAGNOSTIC_ASSIGNEE = "cto";
 const DIAGNOSTIC_DONE_WHEN = "Done when: DONE names the owner's WO or Next none";
@@ -456,7 +456,7 @@ function storedState(statePath: string): Read<TickState | null> {
   if (file.kind === "refused") {
     return { kind: "refused", line: `tick state unreadable: ${statePath} (${file.code})` };
   }
-  const text = decoded(file.bytes);
+  const text = utf8OrNull(file.bytes);
   const state = text === null ? null : parseState(text);
   if (state === null) {
     return { kind: "refused", line: `tick state corrupt: ${statePath}; delete to restart` };
@@ -470,7 +470,7 @@ function usageRead(dataDir: string | null, nowSeconds: number): UsageRead {
   const file = readSmallFile(join(dataDir, USAGE_FILE), USAGE_MAX_BYTES);
   if (file.kind === "absent") return usageAbsent(NO_USAGE_FILE, shimHint);
   if (file.kind === "refused") return usageAbsent(file.code, shimHint);
-  const text = decoded(file.bytes);
+  const text = utf8OrNull(file.bytes);
   const record = text === null ? null : parseUsage(text);
   if (record === null) return usageAbsent(CORRUPT, shimHint);
   return liveUsage(record, nowSeconds) === null
@@ -480,15 +480,6 @@ function usageRead(dataDir: string | null, nowSeconds: number): UsageRead {
 
 function usageAbsent(reason: string, shimHint: string): UsageRead {
   return { record: null, line: `usage absent (${reason})${shimHint}` };
-}
-
-function decoded(bytes: Uint8Array): string | null {
-  try {
-    return decodeUtf8(bytes, "keep");
-  } catch (error) {
-    if (error instanceof TypeError) return null;
-    throw error;
-  }
 }
 
 function readBook(book: string): string {

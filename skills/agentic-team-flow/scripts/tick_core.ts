@@ -28,6 +28,7 @@ export const SEVEN_DAY_RESERVE_PERCENT = 95;
 export const DEATHS_RELAUNCHED_PER_STAGE = 2;
 export const FAR_RESET_SECONDS = 86_400;
 export const DIAGNOSTIC_TITLE = "Stalled flow";
+export const TICK_STATE_NAME = "tick.json";
 export const TICK_STATE_MAX_BYTES = 65_536;
 export const MARKER_MAX_BYTES = 4_096;
 export const HOST_PID_FLOOR = 300;

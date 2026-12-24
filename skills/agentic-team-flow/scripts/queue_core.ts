@@ -1,0 +1,188 @@
+import {
+  contentLines,
+  type Entry,
+  FLOW,
+  NO_REFERENCE,
+  QUEUE_APPLIED_PATTERN,
+  STEERING_TITLE,
+} from "./book_core.ts";
+import { printable } from "./printable.ts";
+import { codePointLength } from "./text.ts";
+import { fieldsOf, hasExactKeys, parsedJson } from "./usage_core.ts";
+
+export const QUEUE_KINDS = ["steer", "pause", "resume"] as const;
+export type QueueKind = (typeof QUEUE_KINDS)[number];
+
+export interface QueueEntry {
+  readonly seq: number;
+  readonly kind: QueueKind;
+  readonly text: string;
+  readonly at: number;
+}
+
+export interface QueuePosition {
+  readonly appliedThrough: number;
+  readonly paused: boolean;
+  readonly pausedAt: string | null;
+}
+
+export const QUEUE_NAME = "queue.json";
+export const QUEUE_MAX_BYTES = 1_048_576;
+export const STEER_MAX_CHARS = 8_000;
+export const QUEUE_MAX_ENTRIES = 100;
+export const HOLD_PREFIX = "hold · ";
+
+const QUEUE_VERSION = 1;
+const FILE_KEYS = ["version", "entries"];
+const ENTRY_KEYS = ["seq", "kind", "text", "at"];
+const LAST_DATE_SECONDS = 8_640_000_000_000;
+const NOTHING_APPLIED: QueuePosition = { appliedThrough: 0, paused: false, pausedAt: null };
+const PAUSED = "paused";
+const RUNNING = "running";
+const TEXT_LINE_BREAK = /\r\n|\r|\n/u;
+const CONTINUATION_BREAK = "\n  ";
+const APPLIED_TEXT_CHARS = 200;
+
+export function parseQueue(text: string): readonly QueueEntry[] | null {
+  const fields = fieldsOf(parsedJson(text));
+  if (fields === null || !hasExactKeys(fields, FILE_KEYS)) return null;
+  if (fields.version !== QUEUE_VERSION || !Array.isArray(fields.entries)) return null;
+  const stored: readonly unknown[] = fields.entries;
+  if (stored.length > QUEUE_MAX_ENTRIES) return null;
+  const entries: QueueEntry[] = [];
+  for (const value of stored) {
+    const entry = queueEntryFrom(value);
+    if (entry === null || entry.seq <= lastSeqOf(entries)) return null;
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function queueEntryFrom(value: unknown): QueueEntry | null {
+  const fields = fieldsOf(value);
+  if (fields === null || !hasExactKeys(fields, ENTRY_KEYS)) return null;
+  const { seq, text, at } = fields;
+  const kind = QUEUE_KINDS.find((candidate) => candidate === fields.kind);
+  if (kind === undefined || typeof text !== "string" || !isTextOf(kind, text)) return null;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) return null;
+  if (typeof at !== "number" || !Number.isSafeInteger(at)) return null;
+  if (at < 0 || at > LAST_DATE_SECONDS) return null;
+  return { seq, kind, text, at };
+}
+
+function isTextOf(kind: QueueKind, text: string): boolean {
+  if (kind !== "steer") return text === "";
+  return text !== "" && codePointLength(text) <= STEER_MAX_CHARS;
+}
+
+export function lastSeqOf(entries: readonly QueueEntry[]): number {
+  return entries.at(-1)?.seq ?? 0;
+}
+
+export function renderQueue(entries: readonly QueueEntry[]): string {
+  const stored = entries.map(({ seq, kind, text, at }) => ({ seq, kind, text, at }));
+  return `${JSON.stringify({ version: QUEUE_VERSION, entries: stored })}\n`;
+}
+
+export function queuePosition(entries: readonly Entry[]): QueuePosition {
+  for (const entry of entries.toReversed()) {
+    const position = positionAfter(entry);
+    if (position !== null) return position;
+  }
+  return NOTHING_APPLIED;
+}
+
+function positionAfter(entry: Entry): QueuePosition | null {
+  if (entry.kind !== "DEC" || entry.author !== FLOW || fieldTextOf(entry, "By") !== FLOW)
+    return null;
+  const applied = QUEUE_APPLIED_PATTERN.exec(fieldTextOf(entry, "Decision"))?.groups;
+  if (applied === undefined) return null;
+  const paused = applied.state === PAUSED;
+  return {
+    appliedThrough: Number(applied.last),
+    paused,
+    pausedAt: paused ? entry.time : null,
+  };
+}
+
+function fieldTextOf(entry: Entry, key: string): string {
+  return entry.fields.find((field) => field.key === key)?.value ?? "";
+}
+
+export function pendingOf(
+  queue: readonly QueueEntry[],
+  position: QueuePosition,
+): readonly QueueEntry[] {
+  return queue.filter(({ seq }) => seq > position.appliedThrough);
+}
+
+export function pausedAfter(pending: readonly QueueEntry[], position: QueuePosition): boolean {
+  const lastSwitch = pending.findLast(({ kind }) => kind !== "steer");
+  return lastSwitch === undefined ? position.paused : lastSwitch.kind === "pause";
+}
+
+export function applicable(
+  pending: readonly QueueEntry[],
+  position: QueuePosition,
+): readonly QueueEntry[] {
+  const waitsForResume = position.paused && !pending.some(({ kind }) => kind === "resume");
+  return waitsForResume ? [] : pending;
+}
+
+export function steerLines(text: string): readonly string[] {
+  return text.split(TEXT_LINE_BREAK);
+}
+
+export function briefWith(
+  brief: string,
+  batch: readonly QueueEntry[],
+  dateOf: (at: number) => string,
+): string {
+  const briefLines = contentLines(brief);
+  const added = steersOf(batch)
+    .map(({ seq, text, at }) => ({ prefix: `- ${dateOf(at)} · queue-${seq} · `, text }))
+    .filter(({ prefix }) => !briefLines.some((line) => line.startsWith(prefix)))
+    .map(({ prefix, text }) => `${prefix}${steerLines(text).join(CONTINUATION_BREAK)}\n`);
+  if (added.length === 0) return brief;
+  const separator = brief === "" || brief.endsWith("\n") ? "" : "\n";
+  return `${brief}${separator}${added.join("")}`;
+}
+
+function steersOf(batch: readonly QueueEntry[]): readonly QueueEntry[] {
+  return batch.filter(({ kind }) => kind === "steer");
+}
+
+export function applicationDraft(batch: readonly QueueEntry[], position: QueuePosition): string {
+  const first = batch[0];
+  if (first === undefined) throw new RangeError("queue application without entries");
+  const last = lastSeqOf(batch);
+  const range = `${first.seq}-${last}`;
+  const steerCount = steersOf(batch).length;
+  const state = pausedAfter(batch, position) ? PAUSED : RUNNING;
+  const decision = [
+    `## DEC-a · ${FLOW} · Queue applied`,
+    `- Decision: queue ${range} · steer ${steerCount} · ${state}`,
+    "- Why: queue.json, steering verbatim in brief.md",
+    `- By: ${FLOW}`,
+    `- Answers: ${NO_REFERENCE}`,
+  ];
+  const steering = [
+    "",
+    `## WO-a · ${FLOW} → cto · ${STEERING_TITLE}`,
+    `- Read: brief.md §User directives queue-${first.seq}..queue-${last}; book.md`,
+    `- Do: apply steering queue ${range}: amend docs, withdraw superseded WOs, reissue`,
+    "- Done when: each steering line applied or answered in DONE",
+  ];
+  return [...decision, ...(steerCount > 0 ? steering : [])].join("\n");
+}
+
+export function appliedLines(batch: readonly QueueEntry[]): readonly string[] {
+  return batch.map(({ seq, kind, text }) => {
+    const applied = `applied queue-${seq} · ${kind}`;
+    return kind === "steer" ? `${applied} · ${shownStart(text)}` : applied;
+  });
+}
+
+function shownStart(text: string): string {
+  return printable(Array.from(text).slice(0, APPLIED_TEXT_CHARS).join(""));
+}
