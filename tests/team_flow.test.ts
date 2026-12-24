@@ -237,14 +237,41 @@ test("fix mode runs one role at a time", async () => {
   assert.deepEqual(result.items, []);
 });
 
-test("fix failure stops with error", async () => {
+test("fix mode reaches every role while another role's line is still open", async () => {
+  const replies = ["line 9: architect line still open", "ok"];
+
+  const { result, calls } = await runDriver(
+    fixArgs("engineer: L1\narchitect: L2"),
+    async (_call, index) => ({ reply: replies[index] }),
+  );
+
+  assert.deepEqual(
+    calls.map((call) => call.options.agentType),
+    ["agentic-team:engineer", "agentic-team:architect"],
+  );
+  assert.equal(result.stop, "fixed");
+  assert.deepEqual(result.items, []);
+});
+
+test("check still red after the last fix role stops with error", async () => {
   const { result, calls } = await runDriver(fixArgs("engineer: L1\narchitect: L2"), async () => ({
     reply: "line 3: entry header malformed\nline 9: other",
   }));
 
+  assert.equal(calls.length, 2);
   assert.equal(result.stop, "error");
-  assert.deepEqual(result.items, ["engineer: book check: line 3: entry header malformed"]);
+  assert.deepEqual(result.items, ["architect: book check: line 3: entry header malformed"]);
+});
+
+test("lost fix result stops before the next role", async () => {
+  const { result, calls } = await runDriver(
+    fixArgs("engineer: L1\narchitect: L2"),
+    async () => null,
+  );
+
   assert.equal(calls.length, 1);
+  assert.equal(result.stop, "error");
+  assert.deepEqual(result.items, ["engineer: no result (stopped or API error)"]);
 });
 
 test("args fix rejects lines it cannot run", async () => {

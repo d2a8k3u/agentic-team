@@ -225,15 +225,16 @@ function fixGroups(text) {
   return groups
 }
 
-function fixFailure(result) {
-  return lostReason(result) ?? checkProblem(result.reply)
+function fixFailure(result, everyRoleRan) {
+  return lostReason(result) ?? (everyRoleRan ? checkProblem(result.reply) : null)
 }
 
 async function runFix(groups, run, next) {
   let spawned = 0
   for (const [role, problems] of groups) {
     spawned += 1
-    const reason = fixFailure(await called(fixPromptFor(role, problems, run), fixOptionsFor(role)))
+    const result = await called(fixPromptFor(role, problems, run), fixOptionsFor(role))
+    const reason = fixFailure(result, spawned === groups.size)
     if (reason !== null) return { stop: 'error', items: [itemLine(role, reason)], next, calls: {}, peak: 1, spawned }
   }
   return { stop: 'fixed', items: [], next, calls: {}, peak: 1, spawned }
