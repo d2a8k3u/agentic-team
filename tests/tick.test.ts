@@ -1562,6 +1562,16 @@ test("pause ends only with a resume from the queue", () => {
       pauseKept(4, 3, "DEC-3"),
       "DEC-3",
     ],
+    [
+      "pause a kill left out of the state",
+      (flow) => {
+        queue(flow, pause(1));
+        changeState(flow, { pausedThrough: null });
+        appendEntries(flow, queueDecision(2, "2-2", 0, "running"));
+      },
+      pauseKept(3, 2, "DEC-2"),
+      "DEC-2",
+    ],
   ];
 
   for (const [name, lift, kept, liftedBy] of rows) {
@@ -1610,6 +1620,19 @@ test("steering behind a lifted pause waits for the resume", () => {
     );
     assert.deepEqual(runnableLines(resumed), ["WO-2 → cto · Steering"], name);
   }
+});
+
+test("steering behind entries a kill left stays out of the brief while the pause is kept", () => {
+  const flow = pausedByUser(step(1));
+  killedAfterPausingAgain(flow);
+  queue(flow, resume(2), pause(3), steer(4, "use postgres"));
+  appendEntries(flow, queueDecision(3, "1-1", 0, "running"));
+  const waiting = contents(queueOf(flow), briefOf(flow));
+
+  const kept = tick(flow);
+
+  assert.deepEqual(shown(kept), pauseKeptShown("DEC-3"));
+  assert.deepEqual(contents(queueOf(flow), briefOf(flow)), waiting);
 });
 
 test("resume killed between the writes is applied once", () => {

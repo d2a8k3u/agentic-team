@@ -116,11 +116,15 @@ export function pausedThroughOf(position: QueuePosition): number | null {
 export function heldPosition(
   position: QueuePosition,
   pausedThrough: number | null,
-  taken: readonly QueueEntry[],
+  queue: readonly QueueEntry[],
 ): QueuePosition | null {
-  if (pausedThrough === null || position.paused) return null;
-  if (taken.some(({ seq, kind }) => kind === "resume" && seq > pausedThrough)) return null;
-  const appliedThrough = Math.max(position.appliedThrough, pausedThrough);
+  const appliedPause = queue.findLast(
+    ({ seq, kind }) => kind === "pause" && seq <= position.appliedThrough,
+  );
+  const lastPause = Math.max(pausedThrough ?? 0, appliedPause?.seq ?? 0);
+  if (lastPause === 0 || position.paused) return null;
+  if (queue.some(({ seq, kind }) => kind === "resume" && seq > lastPause)) return null;
+  const appliedThrough = Math.max(position.appliedThrough, lastPause);
   return { ...position, appliedThrough, paused: true };
 }
 

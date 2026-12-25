@@ -453,7 +453,8 @@ function queueStep(
   if (stored.kind === "refused") return stored;
   const position = queuePosition(asRead.entries);
   const held = heldPosition(position, state?.pausedThrough ?? null, stored.entries);
-  const batch = applicable(pendingOf(stored.entries, position), held ?? position);
+  const judgedFrom = held ?? position;
+  const batch = applicable(pendingOf(stored.entries, judgedFrom), judgedFrom);
   const stale = stored.entries.filter(({ seq }) => seq <= position.appliedThrough);
   const taken = [...stale, ...batch];
   const briefRefusal = steerBrief(join(flowDir, BRIEF_NAME), taken);
