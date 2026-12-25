@@ -22,9 +22,11 @@ The agents are then available as `agentic-team:<role>`, for example `agentic-tea
 claude plugin uninstall agentic-team@d2a8k3u-construct
 ```
 
-Restart Claude Code after you install or update the plugin, so its hooks and wake monitor load. Until then no wake line comes and no delete command is set aside.
+Restart Claude Code after you install or update the plugin, so its hooks and wake command load. Until then `/agentic-team:wake` brings no wake line and no delete command is set aside.
 
-One of the hooks reads every Bash command and refuses some [deletes and pushes by a flow's agents](flow.md#commands-set-aside-until-the-handover).
+The plugin starts no background monitor by itself. To have a waiting flow resume after a usage reset, type [`/agentic-team:wake`](flow.md#waking-after-a-reset) in the session that runs it, and type it again after a restart.
+
+One of the hooks reads every Bash command. It refuses some [deletes and pushes by a flow's agents](flow.md#commands-set-aside-until-the-handover), and any Bash call over 1 MiB, yours included.
 
 ### Keep the plugin out of reach of the sandbox
 
@@ -62,7 +64,7 @@ At session start the plugin removes `statusline.mjs` when it is loaded from your
 
 ### Resume by hand
 
-When a flow waits for a usage limit and no [wake line](flow.md#waking-after-a-reset) comes, say `resume team flow <slug>` once the limit has reset, at the time the flow printed if it printed one. You can run `/clear` first.
+When a flow waits for a usage limit and no [wake line](flow.md#waking-after-a-reset) comes, say `resume team flow <slug>` once the limit has reset, at the time the flow printed if it printed one. You can run `/clear` first. No line comes in a session where you did not type `/agentic-team:wake`, and a restart turns the wake off until you type it again.
 
 ## Codex
 
@@ -111,7 +113,7 @@ The profile covers the repositories that are there when Codex starts, so restart
   node ~/.agents/skills/agentic-team-flow/scripts/flow.ts land <book> WO-<n>
   ```
 
-  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. Never add `--in-session` in your own terminal: it runs the task's test commands and your git hooks outside the sandbox. Without it, the command records the landing in the book, acts only on the repository you run it in, runs no git hooks and none of the task's test commands, and keeps the worktree and the branch. It downloads no Git LFS files: they land as pointer files, and `git lfs pull` fetches them when you want them. It refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
+  `<book>` is the path to the flow's `book.md` and `WO-<n>` the work order to land. Never add `--in-session` in your own terminal: it runs the task's test commands and your git hooks outside the sandbox. Without it, the command records the landing in the book, acts only on the repository you run it in, runs no git hooks and none of the task's test commands, and keeps the worktree and the branch. It downloads no Git LFS files: they land as pointer files, and `git lfs pull` fetches them when you want them. Before you run it, read `.lfsconfig` on the branch: it can point Git LFS at another server, and work that landed from inside a session may have changed it. The command refuses a task that changes `.lfsconfig` and prints `<branch> changes the Git LFS config .lfsconfig`. Paste that line into the chat too. If you want the change, review it and commit it to the flow's branch yourself; the task lands once its own commit no longer touches the file. The command also refuses a checkout that is not the main one, and a git config whose include path points into the project or a temporary directory. Every relative include in `.git/config` counts, so give such an include an absolute path outside the project.
 - Answer questions in the chat. Codex offers its question dialog only in Plan mode, so the dispatcher asks in plain text.
 - Start Codex read-only when you want a read-only reviewer. Every agent runs with the sandbox and tools of your session, not the limits in its own file.
 

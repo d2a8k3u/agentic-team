@@ -86,11 +86,13 @@ To ask, just ask. The dispatcher answers from the flow's status and documents, a
 
 Say what should change, in up to 8,000 characters. The dispatcher stores your words as you typed them and shows `queued … applies when the next agent finishes`. Agents already running finish and no new one starts. Then the `cto` agent works the change into the documents before anything else and withdraws the work it replaces. A change of scope or of an acceptance criterion that you did not state comes back to you as a question. An agent may still start in the moment your message arrives. It changes nothing.
 
-Your words go into `brief.md`, and the dispatcher shows one `applied` line for each thing the flow took from the queue. If you see one for something you did not type, pause the flow and check `brief.md`.
+Your words go into `brief.md`, and the dispatcher shows one `applied` line for each thing the flow took from the queue. If you see one for something you did not type, pause the flow and check `brief.md`. The one exception is [`applied pause again`](#pause-and-resume).
 
 ### Pause and resume
 
 Ask the dispatcher to pause. Running agents finish, then the flow stands still. It stays paused after `/clear`, in a new session and after a usage limit has reset, until you say `resume team flow <slug>`. What you steer while it is paused applies when you resume. Asking to resume a flow that is not paused queues nothing and prints `not paused · nothing queued`.
+
+Writing into the book does not end a pause. When the book says the flow runs again but the queue holds no resume from you, the flow records the pause again, starts nothing and shows `applied pause again · DEC-<n> ended the pause without a resume from you`, with `the book` in place of `DEC-<n>` when it cannot name a decision. Say `resume team flow <slug>` if you want the flow to run. This is not a hard lock. An agent that writes a resume into `queue.json` itself can still end the pause, and that resume shows as an `applied` line.
 
 To stop the running agents at once, use Claude Code's own pause: open the run in `/workflows` and press `p`.
 
@@ -125,7 +127,9 @@ This guards against accidents. It is not a sandbox, and it does not catch:
 - calls in a session you started in a folder above the project
 - what the `retro` agent runs when the check fails, crashes or times out: those commands follow your permission rules
 
-Your own session's commands and agents you use without a flow are not checked, except the `retro` agent, whose Bash is held to [its list](#success-numbers-and-retro) in every Claude Code session. Nothing is checked on Codex and OpenCode. If the check itself fails, the command goes on to your normal permission rules. I checked on Claude Code 2.1.358 that such a refusal holds inside a flow's agents. Older versions are untested.
+The same check refuses a Bash call over 1 MiB in every Claude Code session with the plugin, your own included. Nothing in the call runs. Write the data to a file first, then run a short command.
+
+Apart from that size limit, your own session's commands and agents you use without a flow are not checked, except the `retro` agent, whose Bash is held to [its list](#success-numbers-and-retro) in every Claude Code session. Nothing is checked on Codex and OpenCode. If the check itself fails, the command goes on to your normal permission rules. I checked on Claude Code 2.1.358 that such a refusal holds inside a flow's agents. Older versions are untested.
 
 ## Running unattended
 
@@ -134,7 +138,7 @@ Between runs, after your answers and when you resume, the dispatcher asks `tick.
 | Answer | What happens |
 |---|---|
 | `relaunch` | The next run starts. |
-| `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. |
+| `wait until <time>` | The flow waits for a usage limit to reset. The dispatcher tells you `resume team flow <slug> after <time>` and ends its turn. In Claude Code it also names the [wake command](#waking-after-a-reset), unless the reset is more than 24 hours away. |
 | `ask user` | A question, a gate or a problem needs you, the flow is [paused](#pause-and-resume), or [another session](#one-session-per-flow) may hold the flow. |
 | `done` | The flow is over. This happens only after you approve the handover gate, so a flow with nothing left to run is not finished yet. In Claude Code the [retro](#success-numbers-and-retro) runs first. |
 
@@ -150,9 +154,15 @@ Claude Code can also pause a run at a limit and wait by itself, a limited number
 
 ### Waking after a reset
 
-In Claude Code a plugin monitor wakes the flow. 2 to 3 minutes after the reset it prints `agentic-team wake: usage reset <HH:MM ±HH:MM> passed · resume team flow <slug>` into your session, and the dispatcher carries on. The session has to stay open, and you must have started it in the directory that holds the flow's `.agent-docs/`.
+In Claude Code a plugin monitor can wake the flow, but only after you turn it on. Type `/agentic-team:wake` once in the session that runs the flow, best when you start or resume it, and keep the session open. The answer is `wake on · this session resumes a waiting flow after a usage reset`. The session must have been started in the directory that holds the flow's `.agent-docs/`.
 
-No line comes when the monitor never saw a reset time, or after a `stop: reset >24 h`. Then say `resume team flow <slug>` yourself once the limit has reset, at the time the flow printed if it printed one.
+2 to 3 minutes after the reset the monitor prints `agentic-team wake: usage reset <HH:MM ±HH:MM> passed · resume team flow <slug>` into your session, and the dispatcher carries on. You can also type the command while the flow already waits, even if the reset has passed in the meantime.
+
+The monitor stays on after `/clear` and still prints the line, but Claude does not always resume on it there. It may ask you to type `resume team flow <slug>` yourself.
+
+To turn the wake off, stop the monitor in `/tasks`. Closing or restarting the session stops it too, so type the command again afterwards. The flow cannot tell whether the monitor runs, so it names the command at every wait. Typing it twice does no harm.
+
+No line comes when you did not type the command, when the monitor never saw a reset time, or after a `stop: reset >24 h`. Then say `resume team flow <slug>` yourself once the limit has reset, at the time the flow printed if it printed one.
 
 Codex and OpenCode have no status line, stage runs or wake.
 
