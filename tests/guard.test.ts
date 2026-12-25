@@ -9,13 +9,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { failureReply } from "../skills/agentic-team-flow/scripts/guard_shell.ts";
 import {
   agentCall,
+  BOOK_SCRIPT,
   type Fields,
   flowDirIn,
   GUARD_SCRIPT,
@@ -194,7 +195,6 @@ test("nobody else is touched", () => {
 
 test("retro is refused without a marker", () => {
   const retro = { agent_type: "agentic-team:retro" };
-  const bookScript = join(dirname(GUARD_SCRIPT), "book.ts");
   const rows: readonly {
     readonly name: string;
     readonly marker?: Fields | string | null;
@@ -217,8 +217,8 @@ test("retro is refused without a marker", () => {
     const refused = [
       `rm -rf ${site.target}`,
       "git status",
-      `node "${bookScript}" check "${book}" --since 1:0123456789abcdef --stop`,
-      `node "${bookScript}" ids "${book}"; rm -rf ${site.target}`,
+      `node "${BOOK_SCRIPT}" check "${book}" --since 1:0123456789abcdef --stop`,
+      `node "${BOOK_SCRIPT}" ids "${book}"; rm -rf ${site.target}`,
     ];
 
     for (const command of refused) {
@@ -230,7 +230,7 @@ test("retro is refused without a marker", () => {
       assert.deepEqual(shownDenial(run), denial(RETRO_REASON), `${name}: ${command}`);
     }
     const allowed = JSON.stringify(
-      agentCall(projectDir, `node "${bookScript}" ids "${book}"`, { ...retro, ...call }),
+      agentCall(projectDir, `node "${BOOK_SCRIPT}" ids "${book}"`, { ...retro, ...call }),
     );
     const sameFromEngineer = JSON.stringify(agentCall(projectDir, "git status", call));
 

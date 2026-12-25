@@ -14,6 +14,7 @@ export const SKIPPED_SOURCE_DIRS: ReadonlySet<string> = new Set([
   ".pytest_cache",
   ".mypy_cache",
   ".ruff_cache",
+  "compiled",
   "node_modules",
 ]);
 export const INSTALLED_FILE_MODE = 0o644;

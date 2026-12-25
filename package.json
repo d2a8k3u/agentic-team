@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
+    "compile": "tsc -p tsconfig.compiled.json",
     "test": "node --test tests/guard_load.test.ts && node --test \"tests/**/!(guard_load).test.ts\"",
     "check": "git-lfs version && npm run typecheck && npm run lint && npm test"
   },

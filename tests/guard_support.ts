@@ -2,14 +2,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runNode } from "./support.ts";
 
-export const GUARD_SCRIPT = join(
-  import.meta.dirname,
-  "..",
-  "skills",
-  "agentic-team-flow",
-  "scripts",
-  "guard.ts",
-);
+const FLOW_SKILL_DIR = join(import.meta.dirname, "..", "skills", "agentic-team-flow");
+export const GUARD_SCRIPT = join(FLOW_SKILL_DIR, "compiled", "guard.js");
+export const BOOK_SCRIPT = join(FLOW_SKILL_DIR, "scripts", "book.ts");
 export const PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR";
 export const SESSION_ID = "0b0e5a52-7c1d-4f6e-9a3b-2d4c6e8f0a1b";
 export const LAUNCHED_SECONDS = 1_798_000_000;

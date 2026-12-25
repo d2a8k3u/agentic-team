@@ -14,10 +14,11 @@ You need Node 22.18 or newer and [Git LFS](https://git-lfs.com) (`git-lfs` on yo
 
 1. Create a branch from `main`.
 2. When you change a file in `agents/` or a skill an agent preloads, run `node ci/host_agents.ts` and commit the regenerated files under `hosts/` with it.
-3. Run the checks below until they pass. CI runs the same list.
-4. Add a line to [Changelog](CHANGELOG.md) for a change users notice.
-5. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): description`.
-6. Open a pull request.
+3. When you change `skills/agentic-team-flow/scripts/guard.ts` or a script it imports, run `npm run compile` and commit `skills/agentic-team-flow/compiled/` with it. Claude Code starts that hook before every Bash call, and plain JavaScript starts about three times faster there.
+4. Run the checks below until they pass. CI runs the same list.
+5. Add a line to [Changelog](CHANGELOG.md) for a change users notice.
+6. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): description`.
+7. Open a pull request.
 
 ```sh
 npm run check

@@ -22,6 +22,7 @@ import { runNode, tempDir } from "./support.ts";
 
 const REPO_ROOT = dirname(import.meta.dirname);
 const FLOW_SKILL = join(REPO_ROOT, "skills", "agentic-team-flow");
+const COMPILED_DIR = join(FLOW_SKILL, "compiled");
 const SKILL_MD = join(FLOW_SKILL, "SKILL.md");
 const LOOP_MD = join(FLOW_SKILL, "references", "loop.md");
 const PROTOCOL_MD = join(FLOW_SKILL, "references", "protocol.md");
@@ -310,7 +311,7 @@ test("role map is stated once with the plugin name", () => {
   assert.equal(typeof pluginName, "string");
   const sources = [FLOW_SKILL, AGENTS, dirname(DRIVER)]
     .flatMap(filesUnder)
-    .filter((path) => ROLE_MAP_SUFFIXES.has(extname(path)));
+    .filter((path) => ROLE_MAP_SUFFIXES.has(extname(path)) && dirname(path) !== COMPILED_DIR);
   const roleMap = new RegExp(`${pluginName}:[{a-z-]*`, "g");
 
   const hits = Object.fromEntries(
@@ -771,9 +772,8 @@ test("runtime imports are node builtins or relative", () => {
 });
 
 test("guard import graph starts no process", () => {
-  const scriptsDir = join(FLOW_SKILL, "scripts");
   const reached = new Set<string>();
-  const pending = [join(scriptsDir, "guard.ts")];
+  const pending = [join(COMPILED_DIR, "guard.js")];
   for (let script = pending.pop(); script !== undefined; script = pending.pop()) {
     if (reached.has(script)) continue;
     reached.add(script);
@@ -790,7 +790,7 @@ test("guard import graph starts no process", () => {
       .map((specifier) => `${posixPath(script)}: ${specifier}`),
   );
 
-  assert.ok(reached.has(join(scriptsDir, "deferred_shell.ts")));
+  assert.ok(reached.has(join(COMPILED_DIR, "deferred_shell.js")));
   assert.deepEqual(starters, []);
 });
 

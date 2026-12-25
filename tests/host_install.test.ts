@@ -42,6 +42,7 @@ const SKIPPED_SOURCE_NAMES = new Set([
   ".pytest_cache",
   ".mypy_cache",
   ".ruff_cache",
+  "compiled",
   "node_modules",
 ]);
 const SYNTHETIC_ROLES = ["qa-verifier", "tech-writer"];
@@ -697,11 +698,17 @@ test("edited owned python file blocks the upgrade", () => {
   assert.deepEqual(snapshot(home), before);
 });
 
-test("fresh install holds no test or node_modules", () => {
+test("fresh install holds no test, node_modules or compiled hook", () => {
   const repo = makeRepo();
-  const dependency = join(repo, "skills", FLOW_SKILL, "scripts", "node_modules", "dep", "index.js");
-  mkdirSync(dirname(dependency), { recursive: true });
-  writeFileSync(dependency, "export {};\n");
+  const skill = join(repo, "skills", FLOW_SKILL);
+  const unwanted = [
+    join(skill, "scripts", "node_modules", "dep", "index.js"),
+    join(skill, "compiled", "guard.js"),
+  ];
+  for (const path of unwanted) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "export {};\n");
+  }
   const home = makeHome();
   const target = host("codex");
 
@@ -710,7 +717,7 @@ test("fresh install holds no test or node_modules", () => {
   assert.equal(result.status, 0, result.stderr);
   const installed = [join(home, target.skillsHome, FLOW_SKILL), join(home, target.agentsHome)]
     .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }))
-    .filter((path) => /(^|\/)(node_modules|test_[^/]*\.py|[^/]*\.test\.ts)$/.test(path));
+    .filter((path) => /(^|\/)(compiled|node_modules|test_[^/]*\.py|[^/]*\.test\.ts)$/.test(path));
   assert.deepEqual(installed, []);
 });
 

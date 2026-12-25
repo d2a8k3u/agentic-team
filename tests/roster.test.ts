@@ -11,11 +11,12 @@ const BOOK_SCRIPTS_DIR = join(REPO_ROOT, "skills", "agentic-team-flow", "scripts
 const BOOK_SCRIPT = join(BOOK_SCRIPTS_DIR, "book.ts");
 const CHECK_AGENTS = join(REPO_ROOT, "ci", "check_agents.ts");
 const HANDOFFS = join(REPO_ROOT, "skills", "agentic-team-flow", "references", "handoffs.md");
-const CACHES: ReadonlySet<string> = new Set([
+const GENERATED_DIRS: ReadonlySet<string> = new Set([
   "__pycache__",
   ".pytest_cache",
   ".mypy_cache",
   ".ruff_cache",
+  "compiled",
   "node_modules",
 ]);
 const M0_ROLES = [
@@ -93,7 +94,7 @@ function closedWorkOrder(number: number, role: string): string {
 function pluginFiles(directory: string): string[] {
   const root = join(REPO_ROOT, directory);
   return readdirSync(root, { recursive: true, encoding: "utf8" })
-    .filter((name) => !name.split(sep).some((part) => CACHES.has(part)))
+    .filter((name) => !name.split(sep).some((part) => GENERATED_DIRS.has(part)))
     .map((name) => join(root, name))
     .filter((path) => statSync(path).isFile())
     .sort();

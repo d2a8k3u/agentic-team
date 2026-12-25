@@ -3,8 +3,10 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
+import { tempDir } from "./support.ts";
 
 const REPO_ROOT = dirname(import.meta.dirname);
+const COMPILED_DIR = "skills/agentic-team-flow/compiled";
 const TOOL_TIMEOUT_MS = 60_000;
 const GIT_GREP_NO_MATCH_EXIT_CODE = 1;
 const PRUNED_ROOT_DIRS: ReadonlySet<string> = new Set([".agent-docs", "node_modules"]);
@@ -78,6 +80,12 @@ function lintedFiles(): ReadonlySet<string> {
   );
 }
 
+function filesByName(directory: string): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    readdirSync(directory).map((name) => [name, readFileSync(join(directory, name), "utf8")]),
+  );
+}
+
 function manifestAt(path: string): object {
   return JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8"));
 }
@@ -114,6 +122,24 @@ test("every tracked ts file is typed and linted", () => {
   assert.deepEqual(
     tracked.filter((path) => !linted.has(path)),
     [],
+  );
+});
+
+test("compiled hook matches its sources", () => {
+  const fresh = tempDir();
+  const { status, stdout } = run(process.execPath, [
+    TSC,
+    "-p",
+    "tsconfig.compiled.json",
+    "--outDir",
+    fresh,
+  ]);
+
+  assert.equal(status, 0, stdout);
+  assert.deepEqual(
+    filesByName(join(REPO_ROOT, COMPILED_DIR)),
+    filesByName(fresh),
+    "run npm run compile and commit the result",
   );
 });
 

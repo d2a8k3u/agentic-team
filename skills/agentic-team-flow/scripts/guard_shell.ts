@@ -57,7 +57,7 @@ const MS_PER_SECOND = 1_000;
 const NO_WORKING_DIRECTORY = "call names no absolute working directory";
 const UNTOUCHED: HookReply = { out: "", err: "" };
 const NO_FLOW: RunningFlow = { kind: "none" };
-const SCRIPTS_DIR = import.meta.dirname;
+const SCRIPTS_DIR = join(import.meta.dirname, "..", "scripts");
 
 export function replyTo(bytes: Uint8Array, projectDir: string, now: Date): HookReply {
   if (bytes.length > HOOK_INPUT_MAX_BYTES) return denied(OVERSIZED_REASON);
