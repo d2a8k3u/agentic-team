@@ -76,7 +76,7 @@ const PID_MAX = 2_147_483_647;
 const SESSION_ID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const PHASES: readonly TickState["phase"][] = ["launched", "waiting", "asked", "stopped", "done"];
 const HELD_PHASES: ReadonlySet<TickState["phase"]> = new Set(["launched", "waiting"]);
-const STATE_KEYS_ADDED_LATER = ["session", "retro"];
+const STATE_KEYS_ADDED_LATER = ["session", "retro", "pausedThrough"];
 const RETRO_KEYS = ["accepted", "runs"];
 const RETRO_SOURCES = "book*.md; compliance-audit*.md; td-review*.md";
 const DECISION_ID = /^DEC-[1-9]\d*$/u;
@@ -129,6 +129,7 @@ export interface TickState {
   readonly fixRun: boolean;
   readonly session: number | null;
   readonly retro: RetroRun | null;
+  readonly pausedThrough: number | null;
 }
 
 interface RetroRun {
@@ -287,6 +288,7 @@ function freshState(stage: string): TickState {
     fixRun: false,
     session: null,
     retro: null,
+    pausedThrough: null,
   };
 }
 
@@ -674,6 +676,10 @@ export function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function isQueueNumber(value: unknown): value is number {
+  return isCount(value) && value >= 1;
+}
+
 function isFilled(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
@@ -686,13 +692,17 @@ function assertState(state: TickState): void {
   if (state.session !== null && !isPid(state.session)) {
     throw new RangeError(`tick state session ${state.session}`);
   }
+  if (state.pausedThrough !== null && !isQueueNumber(state.pausedThrough)) {
+    throw new RangeError(`tick state paused through ${state.pausedThrough}`);
+  }
 }
 
 export function renderState(state: TickState): string {
   assertState(state);
   const { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun } = state;
   const fields = { version, phase, launch, waitUntil, stage, deaths, unknownResets, stall, fixRun };
-  return `${JSON.stringify({ ...fields, session: state.session, retro: state.retro })}\n`;
+  const { session, retro, pausedThrough } = state;
+  return `${JSON.stringify({ ...fields, session, retro, pausedThrough })}\n`;
 }
 
 function retroFrom(value: unknown): RetroRun | null | undefined {
@@ -759,10 +769,11 @@ function launchFrom(value: unknown): TickState["launch"] | undefined {
 export function parseState(text: string): TickState | null {
   const fields = fieldsOf(parsedJson(text));
   if (fields === null) return null;
-  const { session = null } = fields;
+  const { session = null, pausedThrough = null } = fields;
   const added = STATE_KEYS_ADDED_LATER.filter((key) => fields[key] !== undefined);
   if (!hasExactKeys(fields, [...STATE_KEYS, ...added])) return null;
   if (!(session === null || isPid(session))) return null;
+  if (!(pausedThrough === null || isQueueNumber(pausedThrough))) return null;
   const retro = retroFrom(fields.retro ?? null);
   const { version, waitUntil, stage, deaths, unknownResets, fixRun } = fields;
   const phase = PHASES.find((candidate) => candidate === fields.phase);
@@ -787,6 +798,7 @@ export function parseState(text: string): TickState | null {
     fixRun,
     session,
     retro,
+    pausedThrough,
   };
 }
 

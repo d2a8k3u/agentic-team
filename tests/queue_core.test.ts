@@ -125,6 +125,11 @@ test("position comes from the newest flow decision", () => {
     ["decided by the user", [decision(time, "flow", forged, "user")], none],
     ["text before the pattern", [decision(time, "flow", `no ${forged}`)], none],
     ["text after the pattern", [decision(time, "flow", `${forged} · x`)], none],
+    [
+      "number past the safe integers",
+      [decision(time, "flow", `queue 1-${Number.MAX_SAFE_INTEGER + 1} · steer 0 · running`)],
+      none,
+    ],
     ["no fields yet", [entry(`DEC-1 · ${time} · flow · Queue applied`)], none],
   ];
 

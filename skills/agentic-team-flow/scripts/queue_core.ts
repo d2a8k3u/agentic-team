@@ -40,6 +40,7 @@ const LAST_DATE_SECONDS = 8_640_000_000_000;
 const NOTHING_APPLIED: QueuePosition = { appliedThrough: 0, paused: false, pausedAt: null };
 const PAUSED = "paused";
 const RUNNING = "running";
+const THE_BOOK = "the book";
 const TEXT_LINE_BREAK = /\r\n|\r|\n/u;
 const CONTINUATION_BREAK = "\n  ";
 const APPLIED_TEXT_CHARS = 200;
@@ -102,12 +103,25 @@ function positionAfter(entry: Entry): QueuePosition | null {
     return null;
   const applied = QUEUE_APPLIED_PATTERN.exec(fieldTextOf(entry, "Decision"))?.groups;
   if (applied === undefined) return null;
+  const appliedThrough = Number(applied.last);
+  if (!Number.isSafeInteger(appliedThrough)) return null;
   const paused = applied.state === PAUSED;
-  return {
-    appliedThrough: Number(applied.last),
-    paused,
-    pausedAt: paused ? entry.time : null,
-  };
+  return { appliedThrough, paused, pausedAt: paused ? entry.time : null };
+}
+
+export function pausedThroughOf(position: QueuePosition): number | null {
+  return position.paused ? position.appliedThrough : null;
+}
+
+export function heldPosition(
+  position: QueuePosition,
+  pausedThrough: number | null,
+  taken: readonly QueueEntry[],
+): QueuePosition | null {
+  if (pausedThrough === null || position.paused) return null;
+  if (taken.some(({ seq, kind }) => kind === "resume" && seq > pausedThrough)) return null;
+  const appliedThrough = Math.max(position.appliedThrough, pausedThrough);
+  return { ...position, appliedThrough, paused: true };
 }
 
 export function pendingOf(
@@ -129,7 +143,8 @@ export function mismatchedDecision(
     if (covered.length > 0 && fieldTextOf(entry, "Decision") !== decisionText(covered, before)) {
       return entry.id;
     }
-    before = position;
+    const appliedThrough = Math.max(before.appliedThrough, position.appliedThrough);
+    before = { ...position, appliedThrough };
   }
   return null;
 }
@@ -199,6 +214,20 @@ export function applicationDraft(batch: readonly QueueEntry[], position: QueuePo
     "- Done when: each steering line applied or answered in DONE",
   ];
   return [...decision, ...(steersOf(batch).length > 0 ? steering : [])].join("\n");
+}
+
+export function pauseKeptDraft(through: number, liftedBy: string | null): string {
+  return [
+    `## DEC-a · ${FLOW} · Pause kept`,
+    `- Decision: queue ${through}-${through} · steer 0 · ${PAUSED}`,
+    `- Why: ${liftedBy ?? THE_BOOK} ended the pause, no resume in ${QUEUE_NAME}`,
+    `- By: ${FLOW}`,
+    `- Answers: ${NO_REFERENCE}`,
+  ].join("\n");
+}
+
+export function pauseKeptLine(liftedBy: string | null): string {
+  return `applied pause again · ${liftedBy ?? THE_BOOK} ended the pause without a resume from you`;
 }
 
 export function appliedLines(batch: readonly QueueEntry[]): readonly string[] {

@@ -46,11 +46,16 @@ import {
   applicationDraft,
   appliedLines,
   briefWith,
+  heldPosition,
   mismatchedDecision,
+  pausedThroughOf,
+  pauseKeptDraft,
+  pauseKeptLine,
   pendingOf,
   QUEUE_NAME,
   type QueueEntry,
   type QueuePosition,
+  queueDecision,
   queuePosition,
   steersOf,
 } from "./queue_core.ts";
@@ -228,10 +233,14 @@ interface Refused {
 
 type Read<Value> = { readonly kind: "read"; readonly value: Value } | Refused;
 
-type QueueStep =
-  | Refused
-  | ChangedBook
-  | { readonly kind: "taken"; readonly book: JudgedBook; readonly applied: readonly string[] };
+interface TakenQueue {
+  readonly kind: "taken";
+  readonly book: JudgedBook;
+  readonly applied: readonly string[];
+  readonly state: TickState | null;
+}
+
+type QueueStep = Refused | ChangedBook | TakenQueue;
 
 export function main(argv: readonly string[], io: TickIo): number {
   if (wantsHelp(argv)) {
@@ -370,17 +379,18 @@ function settled(
   }
   const held = heldVerdict(step, stored.value);
   if (held !== null) return { verdict: held, args: null, applied: [] };
-  const state = takenOver(step, stored.value);
+  const ownState = takenOver(step, stored.value);
   const unsettled = askBeforeFacts(step, text);
   if (unsettled !== null) return shellAsk(site, unsettled, []);
   const rules = loadRules();
   const runLines = runLinesOf(command.run, text);
   const queue: QueueStep =
     runLines.length > 0
-      ? { kind: "taken", book: judgedBook(asRead, rules), applied: [] }
-      : queueStep(step, asRead, rules);
+      ? { kind: "taken", book: judgedBook(asRead, rules), applied: [], state: ownState }
+      : queueStep(step, asRead, ownState, rules);
   if (queue.kind === "refused") return shellAsk(site, [queue.line], []);
   if (queue.kind === "changed") return changedAsk(step, queue.text, []);
+  const { state } = queue;
   const problems = [
     ...problemsAt(queue.book.problems, shownLine),
     ...packetsProblems(dirname(site.book), rules.roles),
@@ -432,29 +442,65 @@ function judgedBook(book: ParsedBook, rules: Rules): JudgedBook {
   return { ...book, kind: "judged", problems };
 }
 
-function queueStep(step: Step, asRead: ParsedBook, rules: Rules): QueueStep {
+function queueStep(
+  step: Step,
+  asRead: ParsedBook,
+  state: TickState | null,
+  rules: Rules,
+): QueueStep {
   const flowDir = dirname(step.site.book);
   const stored = readQueue(flowDir);
   if (stored.kind === "refused") return stored;
   const position = queuePosition(asRead.entries);
-  const batch = applicable(pendingOf(stored.entries, position), position);
+  const held = heldPosition(position, state?.pausedThrough ?? null, stored.entries);
+  const batch = applicable(pendingOf(stored.entries, position), held ?? position);
   const stale = stored.entries.filter(({ seq }) => seq <= position.appliedThrough);
   const taken = [...stale, ...batch];
   const briefRefusal = steerBrief(join(flowDir, BRIEF_NAME), taken);
   if (briefRefusal !== null) return briefRefusal;
   const mismatched = mismatchedDecision(stale, asRead.entries);
   if (mismatched !== null) return { kind: "refused", line: mismatchLine(mismatched) };
+  if (held !== null) return pauseKept(step, asRead, held, state, rules);
   const book =
     batch.length > 0
-      ? withApplication(step, asRead, batch, position, rules)
+      ? withApplication(step, asRead, applicationDraft(batch, position), rules)
       : judgedBook(asRead, rules);
   if (book.kind === "changed") return book;
+  const recorded = pauseRecorded(step.site, state, book.entries);
   const kept = stored.entries.filter((entry) => !taken.includes(entry));
   if (taken.length > 0) {
     writeQueue(flowDir, kept);
     refreshStatusOrWarn(step.site.book, book.text, step.now, step.host.err);
   }
-  return { kind: "taken", book, applied: appliedLines(taken) };
+  return { kind: "taken", book, applied: appliedLines(taken), state: recorded };
+}
+
+function pauseKept(
+  step: Step,
+  asRead: ParsedBook,
+  held: QueuePosition,
+  state: TickState | null,
+  rules: Rules,
+): TakenQueue | ChangedBook {
+  const liftedBy = queueDecision(asRead.entries)?.id ?? null;
+  const draft = pauseKeptDraft(held.appliedThrough, liftedBy);
+  const book = withApplication(step, asRead, draft, rules);
+  if (book.kind === "changed") return book;
+  const recorded = pauseRecorded(step.site, state, book.entries);
+  refreshStatusOrWarn(step.site.book, book.text, step.now, step.host.err);
+  return { kind: "taken", book, applied: [pauseKeptLine(liftedBy)], state: recorded };
+}
+
+function pauseRecorded(
+  site: FlowSite,
+  state: TickState | null,
+  entries: readonly Entry[],
+): TickState | null {
+  const pausedThrough = pausedThroughOf(queuePosition(entries));
+  if (state === null || state.pausedThrough === pausedThrough) return state;
+  const recorded = { ...state, pausedThrough };
+  replaceFile(site.statePath, renderState(recorded));
+  return recorded;
 }
 
 function mismatchLine(decisionId: string): string {
@@ -494,12 +540,11 @@ function briefUnreadable(briefPath: string, code: string): Read<string> {
 function withApplication(
   step: Step,
   judged: ParsedBook,
-  batch: readonly QueueEntry[],
-  position: QueuePosition,
+  application: string,
   rules: Rules,
 ): JudgedBook | ChangedBook {
   const { text, entries } = judged;
-  const draft = numberDraft(applicationDraft(batch, position), entries, stampOf(step.now));
+  const draft = numberDraft(application, entries, stampOf(step.now));
   const { addition, problems } = checkedAddition(text, draft.text, rules);
   const before = checkBook(text, rules.roles, rules.matrix, null);
   const added = problemsAdded(before, problems).filter((line) => !isNumberingTail(line, before));
@@ -601,7 +646,9 @@ function enacted(
   }
   const decided =
     decision.kind === "launch" ? launchedState(decision.state, args, nowSeconds) : decision.state;
-  const state = { ...decided, session: step.host.sessionPid };
+  const pausedThrough =
+    pausedThroughOf(queuePosition(decidedOn.view.entries)) ?? decided.pausedThrough;
+  const state = { ...decided, session: step.host.sessionPid, pausedThrough };
   replaceFile(site.statePath, renderState(state));
   const root = realpathSync(site.root);
   const marker = markerOf(state, header.slug, root, nowSeconds, step.host.sessionId);

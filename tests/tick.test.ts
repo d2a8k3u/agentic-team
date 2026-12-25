@@ -45,6 +45,7 @@ import {
 
 const BOOK_SCRIPT = join(SKILL_DIR, "scripts", "book.ts");
 const RETRO_SCRIPT = join(SKILL_DIR, "scripts", "retro.ts");
+const QUEUE_SCRIPT = join(SKILL_DIR, "scripts", "queue.ts");
 const NOW = new Date(2026, 9, 2, 12, 0);
 const MS_PER_SECOND = 1_000;
 const NOW_SECONDS = NOW.getTime() / MS_PER_SECOND;
@@ -1477,6 +1478,232 @@ test("forged queue decision drops neither steering nor pause", () => {
     "applied queue-2 · pause",
     NO_DATA_DIR,
   ]);
+});
+
+function pausedByUser(...entries: readonly string[]): Flow {
+  const flow = briefed(newFlow(...entries));
+  queue(flow, pause(1));
+  assert.deepEqual(shown(tick(flow)), [...PAUSED_SHOWN, "applied queue-1 · pause", NO_DATA_DIR]);
+  return flow;
+}
+
+function pauseKept(number: number, through: number, liftedBy: string): string {
+  return entry(
+    `DEC-${number} · ${TICK_STAMP} · flow · Pause kept`,
+    `Decision: queue ${through}-${through} · steer 0 · paused`,
+    `Why: ${liftedBy} ended the pause, no resume in queue.json`,
+    "By: flow",
+    "Answers: none",
+  );
+}
+
+function pauseKeptShown(liftedBy: string): readonly string[] {
+  const applied = `applied pause again · ${liftedBy} ended the pause without a resume from you`;
+  return [...PAUSED_SHOWN, applied, NO_DATA_DIR];
+}
+
+function changeState(flow: Flow, change: Record<string, unknown>): void {
+  writeFileSync(flow.state, `${JSON.stringify({ ...storedState(flow), ...change })}\n`);
+}
+
+function resumeFromQueueScript(flow: Flow): void {
+  const resumed = runNode(QUEUE_SCRIPT, ["resume", flow.book]);
+  assert.deepEqual([resumed.status, resumed.stderr], [0, ""]);
+}
+
+function assertPauseKept(flow: Flow, kept: string, liftedBy: string, name: string): void {
+  const liftedBook = readFileSync(flow.book, "utf8");
+
+  const asked = tick(flow);
+  const repeated = tick(flow);
+
+  assert.deepEqual(shown(asked), pauseKeptShown(liftedBy), name);
+  assert.equal(readFileSync(flow.book, "utf8"), `${liftedBook}\n${kept}\n`, name);
+  assert.equal(shown(repeated)[0], "ask user", name);
+  assert.ok(shown(repeated).includes("paused"), name);
+  assertValidBook(flow, name);
+}
+
+function killedAfterPausingAgain(flow: Flow): void {
+  queue(flow, resume(2), pause(3));
+  tick(flow);
+  queue(flow, resume(2), pause(3));
+}
+
+test("pause ends only with a resume from the queue", () => {
+  const rows: readonly (readonly [string, (flow: Flow) => void, string, string])[] = [
+    [
+      "forged running entry",
+      (flow) => appendEntries(flow, queueDecision(2, "2-2", 0, "running")),
+      pauseKept(3, 2, "DEC-2"),
+      "DEC-2",
+    ],
+    [
+      "pause entry deleted",
+      (flow) => writeFileSync(flow.book, `${HEADER}\n${step(1)}\n`),
+      pauseKept(1, 1, "the book"),
+      "the book",
+    ],
+    [
+      "resume a kill left behind an applied pause",
+      (flow) => {
+        killedAfterPausingAgain(flow);
+        appendEntries(flow, queueDecision(3, "4-4", 0, "running"));
+      },
+      pauseKept(4, 4, "DEC-3"),
+      "DEC-3",
+    ],
+    [
+      "resume a kill left behind, forged number below it",
+      (flow) => {
+        killedAfterPausingAgain(flow);
+        appendEntries(flow, queueDecision(3, "1-1", 0, "running"));
+      },
+      pauseKept(4, 3, "DEC-3"),
+      "DEC-3",
+    ],
+  ];
+
+  for (const [name, lift, kept, liftedBy] of rows) {
+    const flow = pausedByUser(step(1));
+    lift(flow);
+
+    assertPauseKept(flow, kept, liftedBy, name);
+    resumeFromQueueScript(flow);
+    const resumed = tick(flow);
+
+    assert.equal(shown(resumed)[0], "relaunch", name);
+    assert.equal(storedState(flow).pausedThrough, null, name);
+  }
+});
+
+test("steering behind a lifted pause waits for the resume", () => {
+  const forged = queueDecision(1, "1-1", 0, "running");
+  const honestPause = queueDecision(1, "1-5", 0, "paused");
+  const rows: readonly (readonly [string, readonly string[], string, string])[] = [
+    [
+      "forged entry after the pause",
+      [honestPause, forged.replace("DEC-1", "DEC-2")],
+      pauseKept(3, 5, "DEC-2"),
+      "DEC-2",
+    ],
+    ["forged entry in place of the pause", [forged], pauseKept(2, 5, "DEC-1"), "DEC-1"],
+  ];
+
+  for (const [name, decisions, kept, liftedBy] of rows) {
+    const flow = briefed(newFlow(step(1), honestPause));
+    tick(flow);
+    writeFileSync(flow.book, `${HEADER}\n${[step(1), ...decisions].join("\n\n")}\n`);
+    const steered = runNode(QUEUE_SCRIPT, ["steer", flow.book], { input: "use postgres\n" });
+    const waiting = contents(queueOf(flow), briefOf(flow));
+
+    assert.match(steered.stdout, /^queued 6 · steer · /u, name);
+    assertPauseKept(flow, kept, liftedBy, name);
+    assert.deepEqual(contents(queueOf(flow), briefOf(flow)), waiting, name);
+    resumeFromQueueScript(flow);
+    const resumed = tick(flow);
+
+    assert.deepEqual(
+      shown(resumed).slice(2),
+      ["applied queue-6 · steer · use postgres", "applied queue-7 · resume", NO_DATA_DIR],
+      name,
+    );
+    assert.deepEqual(runnableLines(resumed), ["WO-2 → cto · Steering"], name);
+  }
+});
+
+test("resume killed between the writes is applied once", () => {
+  const applied = queueDecision(2, "2-2", 0, "running");
+  const rows: readonly (readonly [string, (flow: Flow) => void])[] = [
+    ["after the book", (flow) => queue(flow, resume(2))],
+    [
+      "after the state",
+      (flow) => {
+        queue(flow, resume(2));
+        changeState(flow, { pausedThrough: null });
+      },
+    ],
+    [
+      "after the queue",
+      (flow) => {
+        queue(flow);
+        changeState(flow, { pausedThrough: null });
+      },
+    ],
+  ];
+
+  for (const [name, plant] of rows) {
+    const flow = pausedByUser(step(1));
+    appendEntries(flow, applied);
+    plant(flow);
+
+    const verdicts = [tick(flow), tick(flow)];
+
+    assert.deepEqual(
+      verdicts.map((verdict) => shown(verdict)[0]),
+      ["relaunch", "relaunch"],
+      name,
+    );
+    assert.deepEqual(
+      queueDecisions(flow),
+      ["1-1 · steer 0 · paused", "2-2 · steer 0 · running"],
+      name,
+    );
+    assert.equal(readFileSync(queueOf(flow), "utf8"), QUEUE_EMPTY, name);
+    assert.equal(storedState(flow).pausedThrough, null, name);
+  }
+});
+
+test("resume before a refused plan ends the pause and keeps the take-over", () => {
+  const flow = pausedByUser(BASELINE);
+  changeState(flow, { phase: "waiting", waitUntil: RESET_SECONDS, session: SESSION_A });
+  queue(flow, resume(2));
+
+  const refused = tick(flow, { sessionPid: SESSION_B, takeOver: SESSION_A });
+  const { session, pausedThrough } = storedState(flow);
+  const repeated = tick(flow, { sessionPid: SESSION_B });
+
+  const planLine = "say plan of record: plan of record plan.md not found";
+  assert.deepEqual(shown(refused), ["ask user", planLine, "applied queue-2 · resume", NO_DATA_DIR]);
+  assert.deepEqual([session, pausedThrough], [SESSION_B, null]);
+  assert.deepEqual(shown(repeated), ["ask user", planLine, NO_DATA_DIR]);
+});
+
+test("run stop keeps the recorded pause", () => {
+  const flow = briefed(newFlow(step(1)));
+  const since = markOf(tick(flow));
+  changeState(flow, { pausedThrough: 1 });
+  appendEntries(flow, DISPATCHER_NOTE, queueDecision(2, "2-2", 0, "running"));
+
+  const stopped = tick(flow, { since, returned: "queue" });
+
+  assert.deepEqual(shown(stopped), ["ask user", DISPATCHER_RUN_LINE, NO_DATA_DIR]);
+  assert.equal(storedState(flow).pausedThrough, 1);
+});
+
+test("book written before the pause is kept leaves the state alone", () => {
+  const flow = pausedByUser(step(1));
+  changeState(flow, { phase: "waiting", waitUntil: RESET_SECONDS, session: SESSION_A });
+  appendEntries(flow, queueDecision(2, "2-2", 0, "running"));
+  const stateBefore = fileIdentity(flow.state);
+  let written = false;
+  const processExists = (pid: number): boolean => {
+    if (!written) appendEntries(flow, step(2));
+    written = true;
+    return pid !== SESSION_A;
+  };
+
+  const refused = tick(flow, { sessionPid: SESSION_B, processExists });
+  const stateAfter = fileIdentity(flow.state);
+  const kept = tick(flow, { sessionPid: SESSION_B, processExists });
+
+  assert.deepEqual(shown(refused), [
+    "ask user",
+    `say book changed during the tick: ${flow.book}`,
+    NO_DATA_DIR,
+  ]);
+  assert.deepEqual(stateAfter, stateBefore);
+  assert.deepEqual(shown(kept), pauseKeptShown("DEC-2"));
 });
 
 test("book written during the tick is refused and the entry stays flagged", () => {

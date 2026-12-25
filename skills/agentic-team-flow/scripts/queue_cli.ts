@@ -25,7 +25,7 @@ import {
 import { readQueue, writeQueue } from "./queue_shell.ts";
 import { refreshStatusOrWarn } from "./status_shell.ts";
 import { codePointLength, utf8OrNull } from "./text.ts";
-import { parseState, TICK_STATE_MAX_BYTES, TICK_STATE_NAME } from "./tick_core.ts";
+import { parseState, TICK_STATE_MAX_BYTES, TICK_STATE_NAME, type TickState } from "./tick_core.ts";
 
 export interface QueueIo extends CliIo {
   input(): string;
@@ -104,12 +104,14 @@ function queueLines(command: Command, text: string, io: QueueIo): readonly strin
   const position = queuePosition(parseBook(bookText).entries);
   const paused = pausedAfter(pendingOf(stored.entries, position), position);
   if (kind !== "steer" && paused === (kind === "pause")) return [WITHOUT_EFFECT[kind]];
-  const seq = Math.max(lastSeqOf(stored.entries), position.appliedThrough) + 1;
+  const state = tickStateOf(flowDir);
+  const pausedThrough = state?.pausedThrough ?? 0;
+  const seq = Math.max(lastSeqOf(stored.entries), position.appliedThrough, pausedThrough) + 1;
   const now = io.now();
   const at = Math.floor(now.getTime() / MS_PER_SECOND);
   store(flowDir, [...stored.entries, { seq, kind, text, at }]);
   refreshStatusOrWarn(book, bookText, now, io.err);
-  const when = isRunLaunched(flowDir) ? APPLIES_LATER : RUN_TICK_NOW;
+  const when = state?.phase === "launched" ? APPLIES_LATER : RUN_TICK_NOW;
   const shown = kind === "steer" ? steerLines(text).map(printable) : [];
   return [`queued ${seq} · ${kind} · ${when}`, ...shown];
 }
@@ -142,9 +144,9 @@ function capacityRefusal(entries: readonly QueueEntry[]): string | null {
   return null;
 }
 
-function isRunLaunched(flowDir: string): boolean {
+function tickStateOf(flowDir: string): TickState | null {
   const file = readSmallFile(join(flowDir, TICK_STATE_NAME), TICK_STATE_MAX_BYTES);
-  if (file.kind !== "read") return false;
+  if (file.kind !== "read") return null;
   const text = utf8OrNull(file.bytes);
-  return text !== null && parseState(text)?.phase === "launched";
+  return text === null ? null : parseState(text);
 }

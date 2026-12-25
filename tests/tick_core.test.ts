@@ -140,6 +140,7 @@ function launchedOn(text: string, overrides: Partial<TickState> = {}): TickState
     fixRun: false,
     session: null,
     retro: null,
+    pausedThrough: null,
     ...overrides,
   };
 }
@@ -848,6 +849,7 @@ test("paused table", () => {
     fixRun: false,
     session: null,
     retro: null,
+    pausedThrough: null,
   };
   const cases = [
     ["returned none", book, {}, NOT_RETURNED, launchedOn(book, counted)],
@@ -1028,6 +1030,7 @@ test("state + marker round trip", () => {
     },
     { ...plain, phase: "asked", launch: null, stall: STALLED_ON_FIRST },
     { ...plain, session: SESSION_A },
+    { ...plain, pausedThrough: 1 },
   ];
   const markers: readonly Marker[] = [
     { slug: "demo", wakeAt: null, since: NOW, root: "/repo", sessionId: SESSION_ID },
@@ -1036,8 +1039,10 @@ test("state + marker round trip", () => {
 
   assert.deepEqual(states.map(renderState).map(parseState), states);
   assert.deepEqual(parseState(JSON.stringify(withoutKey(plain, "session"))), plain);
+  assert.deepEqual(parseState(JSON.stringify(withoutKey(plain, "pausedThrough"))), plain);
   assert.throws(() => renderState({ ...plain, deaths: -1 }), RangeError);
   assert.throws(() => renderState({ ...plain, session: 0 }), RangeError);
+  assert.throws(() => renderState({ ...plain, pausedThrough: 0 }), RangeError);
   assert.deepEqual(markers.map(renderMarker).map(parseMarker), markers);
 
   const corruptStates = [
@@ -1055,6 +1060,9 @@ test("state + marker round trip", () => {
     ["string session", { ...plain, session: "5" }],
     ["fractional session", { ...plain, session: 1.5 }],
     ["session over the pid range", { ...plain, session: 2_147_483_648 }],
+    ["paused through 0", { ...plain, pausedThrough: 0 }],
+    ["paused through -1", { ...plain, pausedThrough: -1 }],
+    ["string paused through", { ...plain, pausedThrough: "1" }],
   ] as const;
   for (const [name, value] of corruptStates) {
     const text = typeof value === "string" ? value : JSON.stringify(value);
