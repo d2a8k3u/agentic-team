@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 (2026-12-25)
 
 - Breaking: the flow needs Node 22.18 or newer as `node` on every host, in place of Python 3.11. On Codex and OpenCode, update your clone and run `node hosts/host_install.ts <host>`. See [Requirements](docs/install.md#requirements).
 - Breaking: finish every flow you started on 0.4.0 before you update. The new scripts check more of `book.md` and can refuse a book that 0.4.0 wrote.

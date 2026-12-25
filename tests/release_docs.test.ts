@@ -11,7 +11,7 @@ const FLOW_GUIDE = "docs/flow.md";
 const README = "README.md";
 const MANIFEST = ".claude-plugin/plugin.json";
 const AGENTS_DIR = "agents";
-const BREAKING_RELEASE = "1.0.0";
+const BREAKING_RELEASE_HEADING = /^## 1\.0\.0 \(\d{4}-\d{2}-\d{2}\)$/m;
 const RELEASE_HEADING = /^## (\S+)/m;
 const FENCED_BLOCK = /^[ \t]*```[\s\S]*?^[ \t]*```/gm;
 const HEADING = /^#{1,6} (.+)$/gm;
@@ -63,7 +63,9 @@ function brokenLinks(source: string): string[] {
 }
 
 test("changelog names what 1.0.0 breaks", () => {
-  assertMentions(sectionOf(CHANGELOG, `## ${BREAKING_RELEASE}`), [
+  const [heading = ""] = BREAKING_RELEASE_HEADING.exec(read(CHANGELOG)) ?? [];
+
+  assertMentions(sectionOf(CHANGELOG, heading), [
     "Breaking",
     "Node 22.18",
     "Python 3.11",
