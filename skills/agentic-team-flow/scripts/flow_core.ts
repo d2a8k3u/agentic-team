@@ -47,6 +47,7 @@ const HOME_PREFIX = "~";
 const PATH_SEPARATOR = "/";
 const PARENT_SEGMENT = "..";
 const CURRENT_SEGMENT = ".";
+const LFS_CONFIG = ".lfsconfig";
 
 export type Verdict = "nothing" | "land" | "squash";
 
@@ -62,6 +63,11 @@ export class FlowError extends Error {
     super(message);
     this.name = "FlowError";
   }
+}
+
+export interface RawChange {
+  readonly newMode: string;
+  readonly path: string;
 }
 
 export interface RepoJoin {
@@ -298,15 +304,27 @@ export function commitIdOf(join: RepoJoin): string {
   return join.base;
 }
 
-export function gitlinkPaths(rawDiff: string): readonly string[] {
+export function rawChanges(rawDiff: string): readonly RawChange[] {
   const fields = rawDiff.split("\0");
-  const paths: string[] = [];
+  const changes: RawChange[] = [];
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const newMode = fields[index]?.split(/\s+/u)[1];
     const path = fields[index + 1];
-    if (newMode === GITLINK_MODE && path !== undefined) paths.push(path);
+    if (newMode !== undefined && path !== undefined) changes.push({ newMode, path });
   }
-  return paths;
+  return changes;
+}
+
+export function refusedChange(changes: readonly RawChange[]): string | null {
+  const submodule = changes.find(({ newMode }) => newMode === GITLINK_MODE);
+  if (submodule !== undefined) return `a submodule entry: ${submodule.path}`;
+  return changes.some(({ path }) => opensLfsConfig(path))
+    ? `the Git LFS config ${LFS_CONFIG}`
+    : null;
+}
+
+function opensLfsConfig(path: string): boolean {
+  return path.normalize("NFKC").toLowerCase() === LFS_CONFIG;
 }
 
 export function configIncludes(listing: string): readonly ConfigInclude[] {

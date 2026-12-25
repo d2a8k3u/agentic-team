@@ -71,6 +71,7 @@ const RETRO_TOKEN =
   /(?:^| +)(?:(?<bare>[A-Za-z0-9_./:@+=-]+)|'(?<single>[^'"$`\\]*)'|"(?<double>[^'"$`\\]*)"|<<'(?<heredoc>[A-Za-z0-9_]+)')(?= |$)/gy;
 const LINE_FEED = "\n";
 export const RETRO_REASON = `${PLUGIN_NAMESPACE} nothing in this call ran: retro runs only ${RETRO_BOOK_SCRIPT} ${RETRO_BOOK_COMMANDS.join("|")} and ${RETRO_RECORD_SCRIPT} ${RETRO_RECORD_COMMAND}`;
+export const OVERSIZED_REASON = `${PLUGIN_NAMESPACE} nothing in this call ran: the call is over 1 MiB. Write the data to a file first, then run a short command`;
 
 const SUSPECT_TEXTS: readonly string[] = ["rm", "find", "git"];
 const REPLAYABLE: ReadonlySet<string> = new Set([

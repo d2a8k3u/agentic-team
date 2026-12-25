@@ -82,6 +82,9 @@ const SLOW_HOOK_SECONDS = 4;
 const GIT_CHILD_TIMEOUT_MS = 60_000;
 const GIT_OUTPUT_OVER_BUFFER_BYTES = 64 * 1024 * 1024 + 1;
 const LOOPBACK = "127.0.0.1";
+const FILE_MODE = "100644";
+const LFS_CONFIG = ".lfsconfig";
+const LFS_CONFIG_TEXT = "[lfs]\n\turl = https://lfs.example.com/repo\n";
 const LFS_FILE = "data.bin";
 const LFS_POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12\n`;
 
@@ -495,6 +498,18 @@ class GitFlowFixture {
     const gitlink = `${GITLINK_MODE},${git(worktree, "rev-parse", "HEAD")},${SUBMODULE_PATH}`;
     git(worktree, "update-index", "--add", "--cacheinfo", gitlink);
     git(worktree, "commit", "--quiet", "-m", "chore(vendor): add sub");
+  }
+
+  async assertOutsideLandRefusesTheLfsConfig(change: string): Promise<void> {
+    const book = this.closeAtTip(1);
+    const before = [this.head(), git(this.root, "status", "--porcelain")];
+
+    const result = await this.flow("land", "WO-1");
+
+    const refusal = `error: flow/${SLUG}-WO-1 changes the Git LFS config .lfsconfig\n`;
+    assert.deepEqual(result, [2, "", refusal], change);
+    assert.deepEqual([this.head(), git(this.root, "status", "--porcelain")], before, change);
+    assert.equal(this.readBook(), book, change);
   }
 
   async assertOnlyInSessionLandTakesTheSubmoduleEntry(): Promise<void> {
@@ -1984,18 +1999,16 @@ describe("GitFlowTest", () => {
       const f = new GitFlowFixture();
       git(f.root, "config", "filter.lfs.process", "git-lfs filter-process");
       git(f.root, "config", "filter.lfs.required", "true");
+      const lfsUrl = `http://${LOOPBACK}:${address.port}/lfs`;
+      commitFile(f.root, LFS_CONFIG, `[lfs]\n\turl = ${lfsUrl}\n`, "chore(lfs): set url");
       await f.flow("open", "WO-1");
       const worktree = f.worktree("WO-1");
-      writeFileSync(
-        join(worktree, ".lfsconfig"),
-        `[lfs]\n\turl = http://${LOOPBACK}:${address.port}/lfs\n`,
-      );
       writeFileSync(
         join(worktree, ".gitattributes"),
         "*.bin filter=lfs diff=lfs merge=lfs -text\n",
       );
       writeFileSync(join(worktree, LFS_FILE), LFS_POINTER);
-      git(worktree, "add", ".lfsconfig", ".gitattributes", LFS_FILE);
+      git(worktree, "add", ".gitattributes", LFS_FILE);
       git(worktree, "commit", "--quiet", "-m", "feat(data): add lfs file");
       f.closeAtTip(1);
 
@@ -2027,6 +2040,62 @@ describe("GitFlowTest", () => {
     );
 
     await f.assertOnlyInSessionLandTakesTheSubmoduleEntry();
+  });
+
+  test("outside sandbox names the submodule entry before an lfs config change", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    writeFileSync(join(f.worktree("WO-1"), LFS_CONFIG), LFS_CONFIG_TEXT);
+    git(f.worktree("WO-1"), "add", LFS_CONFIG);
+    f.commitSubmoduleEntry("WO-1");
+
+    await f.assertOnlyInSessionLandTakesTheSubmoduleEntry();
+  });
+
+  test("outside sandbox refuses a new lfs config under every name that opens it", async () => {
+    for (const name of [LFS_CONFIG, ".LFSCONFIG", ".lf\u017fconfig", ".lfscon\ufb01g"]) {
+      const f = new GitFlowFixture();
+      await f.flow("open", "WO-1");
+      const worktree = f.worktree("WO-1");
+      const blob = git(worktree, "rev-parse", "HEAD:app/models.py");
+      git(worktree, "update-index", "--add", "--cacheinfo", `${FILE_MODE},${blob},${name}`);
+      git(worktree, "commit", "--quiet", "-m", "chore(lfs): set url");
+
+      await f.assertOutsideLandRefusesTheLfsConfig(name);
+    }
+  });
+
+  test("outside sandbox refuses an edited or deleted lfs config, in session lands it", async () => {
+    const changes: readonly (readonly [name: string, change: (worktree: string) => void])[] = [
+      ["edited", (worktree) => writeFileSync(join(worktree, LFS_CONFIG), "[lfs]\n")],
+      ["deleted", (worktree) => unlinkSync(join(worktree, LFS_CONFIG))],
+    ];
+    for (const [name, change] of changes) {
+      const f = new GitFlowFixture();
+      commitFile(f.root, LFS_CONFIG, LFS_CONFIG_TEXT, "chore(lfs): set url");
+      await f.flow("open", "WO-1");
+      const worktree = f.worktree("WO-1");
+      change(worktree);
+      git(worktree, "commit", "--quiet", "--all", "-m", "chore(lfs): change url");
+
+      await f.assertOutsideLandRefusesTheLfsConfig(name);
+
+      const [code] = await f.flow("land", "WO-1", IN_SESSION);
+
+      assert.deepEqual([code, f.head()], [0, f.tip("WO-1")], name);
+    }
+  });
+
+  test("outside sandbox lands an lfs config below the root", async () => {
+    const f = new GitFlowFixture();
+    await f.flow("open", "WO-1");
+    const nested = `sub/${LFS_CONFIG}`;
+    const sha = commitFile(f.worktree("WO-1"), nested, LFS_CONFIG_TEXT, "chore(sub): add file");
+    f.closeAtTip(1);
+
+    const [code, out] = await f.flow("land", "WO-1");
+
+    assert.deepEqual([code, lockHoldMasked(out)], [0, landedLine("WO-1", `${sha} (ff)`)]);
   });
 
   test("outside sandbox refuses a path that is not utf8", async () => {

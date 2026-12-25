@@ -5,6 +5,7 @@ import { RecordRefused, workOrderIn } from "./deferred_core.ts";
 import { recordDeferred } from "./deferred_shell.ts";
 import {
   flowAgentRole,
+  OVERSIZED_REASON,
   RETRO_AGENT,
   RETRO_REASON,
   type Ruling,
@@ -58,9 +59,9 @@ const UNTOUCHED: HookReply = { out: "", err: "" };
 const NO_FLOW: RunningFlow = { kind: "none" };
 const SCRIPTS_DIR = import.meta.dirname;
 
-export function parsedHookInput(bytes: Uint8Array): unknown {
-  const text = bytes.length > HOOK_INPUT_MAX_BYTES ? null : utf8OrNull(bytes);
-  return text === null ? undefined : parsedJson(text);
+export function replyTo(bytes: Uint8Array, projectDir: string, now: Date): HookReply {
+  if (bytes.length > HOOK_INPUT_MAX_BYTES) return denied(OVERSIZED_REASON);
+  return guarded(parsedHookInput(bytes), projectDir, now);
 }
 
 export function failureReply(error: unknown): HookReply {
@@ -68,7 +69,12 @@ export function failureReply(error: unknown): HookReply {
   return failed(error instanceof Error ? error.name : UNKNOWN_FAILURE);
 }
 
-export function guarded(input: unknown, projectDir: string, now: Date): HookReply {
+function parsedHookInput(bytes: Uint8Array): unknown {
+  const text = utf8OrNull(bytes);
+  return text === null ? undefined : parsedJson(text);
+}
+
+function guarded(input: unknown, projectDir: string, now: Date): HookReply {
   const call = bashCallOf(input);
   if (call === null) return failed(MALFORMED_INPUT);
   if (call.agentType === RETRO_AGENT) {

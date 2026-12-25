@@ -70,7 +70,6 @@ import {
   FlowError,
   fileIdentity,
   flowFor,
-  gitlinkPaths,
   homeExpanded,
   includeTarget,
   integrationName,
@@ -83,7 +82,9 @@ import {
   plannedTasks,
   planOfRecordName,
   type RepoJoin,
+  rawChanges,
   reachesWritableRoot,
+  refusedChange,
   repoJoin,
   repoLinks,
   requiresCommits,
@@ -534,7 +535,7 @@ function equivalentShas(git: Git, flowRef: string, tip: string): readonly string
     .map((line) => line.slice(EQUIVALENT_COMMIT_MARK.length));
 }
 
-function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string, tip: string): void {
+function refuseUnsafeChange(git: Git, flowBranch: string, branch: string, tip: string): void {
   let raw: string;
   try {
     raw = git.output(
@@ -551,10 +552,8 @@ function refuseSubmoduleEntry(git: Git, flowBranch: string, branch: string, tip:
     }
     throw error;
   }
-  const [submodule] = gitlinkPaths(raw);
-  if (submodule !== undefined) {
-    throw new FlowError(`${branch} changes a submodule entry: ${submodule}`);
-  }
+  const refused = refusedChange(rawChanges(raw));
+  if (refused !== null) throw new FlowError(`${branch} changes ${refused}`);
 }
 
 type TipStanding = "nothing" | "already" | "squash" | "unlanded";
@@ -620,7 +619,7 @@ export function landWorkOrder(
     throw new FlowError(`main tree is on ${current}, flow branch is ${flow.branch}`);
   }
   if (site === "outside-sandbox") {
-    refuseSubmoduleEntry(git, flow.branch, branchOf(flow, workOrder), tip);
+    refuseUnsafeChange(git, flow.branch, branchOf(flow, workOrder), tip);
   }
   return integrate(git, flow.branch, tip);
 }

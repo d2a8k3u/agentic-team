@@ -1,12 +1,7 @@
 import { writeSync } from "node:fs";
-import { readUpTo } from "./atomic_file.ts";
-import {
-  failureReply,
-  guarded,
-  HOOK_INPUT_MAX_BYTES,
-  type HookReply,
-  parsedHookInput,
-} from "./guard_shell.ts";
+import { drain, readUpTo } from "./atomic_file.ts";
+import { failureReply, HOOK_INPUT_MAX_BYTES, type HookReply, replyTo } from "./guard_shell.ts";
+import { isSystemError } from "./paths.ts";
 
 const STDIN = 0;
 const STDOUT = 1;
@@ -15,10 +10,19 @@ const PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR";
 
 function hookReply(): HookReply {
   try {
-    const input = parsedHookInput(readUpTo(STDIN, HOOK_INPUT_MAX_BYTES + 1));
-    return guarded(input, process.env[PROJECT_DIR_ENV] ?? process.cwd(), new Date());
+    const bytes = readUpTo(STDIN, HOOK_INPUT_MAX_BYTES + 1);
+    if (bytes.length > HOOK_INPUT_MAX_BYTES) drainWhileReadable(STDIN);
+    return replyTo(bytes, process.env[PROJECT_DIR_ENV] ?? process.cwd(), new Date());
   } catch (error) {
     return failureReply(error);
+  }
+}
+
+function drainWhileReadable(descriptor: number): void {
+  try {
+    drain(descriptor);
+  } catch (error) {
+    if (!isSystemError(error)) throw error;
   }
 }
 

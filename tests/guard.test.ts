@@ -43,6 +43,8 @@ const ANSWER_BUDGET_MS = 5_000;
 const PARALLEL_HOOKS = 20;
 const CHILD_TIMEOUT_MS = 60_000;
 const HOOK_INPUT_MAX_BYTES = 1_048_576;
+const FAR_OVER_THE_CAP_BYTES = 8 * HOOK_INPUT_MAX_BYTES;
+const FAILING_DRAIN_FIXTURE = new URL("fixtures/fail_drain.ts", import.meta.url).href;
 const MALFORMED_INPUT_LINE = "agentic-team guard: malformed-input\n";
 const RUNS_AS_ROOT = process.getuid?.() === 0;
 const NOTHING_RAN = "agentic-team: nothing in this call ran. ";
@@ -53,6 +55,9 @@ const SPLIT_PUSH_REASON = `${NOTHING_RAN}Not recorded: call holds git push and a
 const SPLIT_OTHER_REASON = `${NOTHING_RAN}Not recorded: run the other commands without the delete; send the delete alone, with literal paths, to defer it`;
 const RETRO_REASON =
   "agentic-team: nothing in this call ran: retro runs only book.ts check|next|show|status|ids|metrics and retro.ts record";
+const OVERSIZED_REASON =
+  "agentic-team: nothing in this call ran: the call is over 1 MiB. Write the data to a file first, then run a short command";
+const OVERSIZED_DENIAL_LINE = `${JSON.stringify(denial(OVERSIZED_REASON))}\n`;
 
 interface Project {
   readonly root: string;
@@ -389,7 +394,6 @@ test("bad input lets the call through", () => {
     { name: "not json", stdin: `rm -rf ${site.target} {` },
     { name: "no command", stdin: JSON.stringify({ ...listed, tool_input: {} }) },
     { name: "number", stdin: "5" },
-    { name: "one byte over the cap", stdin: paddedTo(HOOK_INPUT_MAX_BYTES + 1, listed) },
   ];
   for (const { name, stdin } of rows) {
     const run = guard(site.root, stdin);
@@ -401,6 +405,45 @@ test("bad input lets the call through", () => {
   const atTheCap = guard(site.root, paddedTo(HOOK_INPUT_MAX_BYTES, listed));
 
   assert.deepEqual(shownDenial(atTheCap), denial(DEFERRED_REASON));
+});
+
+test("call one byte over the cap is denied for every caller", () => {
+  const site = project();
+  placeMarker(site.flowDir, launchedMarker(site.root));
+  const callers: readonly (readonly [name: string, fields: Fields])[] = [
+    ["flow agent", {}],
+    ["retro", { agent_type: "agentic-team:retro" }],
+    ["main session", { agent_id: undefined, agent_type: undefined }],
+  ];
+
+  const answers = callers.map(([name, fields]) => {
+    const call = agentCall(site.root, `rm -rf ${site.target}`, fields);
+    return [name, guard(site.root, paddedTo(HOOK_INPUT_MAX_BYTES + 1, call))];
+  });
+
+  const refusal = { status: 0, stdout: OVERSIZED_DENIAL_LINE, stderr: "" };
+  assert.deepEqual(
+    answers,
+    callers.map(([name]) => [name, refusal]),
+  );
+  assert.deepEqual([records(site.flowDir), existsSync(site.target)], [[], true]);
+});
+
+test("writer of a call far over the cap can finish writing", () => {
+  const root = tempDir();
+
+  const run = guard(root, paddedTo(FAR_OVER_THE_CAP_BYTES, agentCall(root, "git status")));
+
+  assert.deepEqual(shownDenial(run), denial(OVERSIZED_REASON));
+});
+
+test("oversized call stays denied when the rest of stdin cannot be read", () => {
+  const root = tempDir();
+  const oversized = paddedTo(HOOK_INPUT_MAX_BYTES + 1, agentCall(root, "git status"));
+
+  const run = guard(root, oversized, { NODE_OPTIONS: `--import=${FAILING_DRAIN_FIXTURE}` });
+
+  assert.deepEqual(shownDenial(run), denial(OVERSIZED_REASON));
 });
 
 test("own failure names its code or class, never its text", () => {

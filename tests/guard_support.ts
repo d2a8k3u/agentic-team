@@ -56,9 +56,13 @@ export function agentCall(cwd: string, command: string, fields: Fields = {}): Fi
   };
 }
 
-export function guard(projectDir: string, stdin: string): GuardRun {
+export function guard(
+  projectDir: string,
+  stdin: string,
+  extraEnv: NodeJS.ProcessEnv = {},
+): GuardRun {
   return runNode(GUARD_SCRIPT, [], {
-    env: { ...process.env, [PROJECT_DIR_ENV]: projectDir },
+    env: { ...process.env, ...extraEnv, [PROJECT_DIR_ENV]: projectDir },
     input: stdin,
   });
 }

@@ -24,6 +24,7 @@ const NOT_REGULAR = "not-regular";
 const TOO_LARGE = "too-large";
 const TEMP_TOKEN_BYTES = 8;
 const REPLACED_FILE_MODE = 0o600;
+const DRAIN_BUFFER_BYTES = 65_536;
 
 export function readSmallFile(path: string, maxBytes: number): SmallFile {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -89,4 +90,9 @@ export function readUpTo(descriptor: number, limit: number): Buffer {
     length += count;
   }
   return buffer.subarray(0, length);
+}
+
+export function drain(descriptor: number): void {
+  const discarded = Buffer.allocUnsafe(DRAIN_BUFFER_BYTES);
+  while (readSync(descriptor, discarded, 0, DRAIN_BUFFER_BYTES, null) > 0);
 }
