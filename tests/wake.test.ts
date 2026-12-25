@@ -255,7 +255,7 @@ test("monitors json matches the design", () => {
       name: "wake",
       command: `node "\${CLAUDE_PLUGIN_ROOT}/skills/agentic-team-flow/scripts/wake.ts" "\${CLAUDE_PLUGIN_DATA}"`,
       description: "Wakes a waiting agentic-team flow after a usage reset",
-      when: "always",
+      when: "on-skill-invoke:agentic-team:wake",
     },
   ]);
 });

@@ -544,6 +544,21 @@ test("waiting holds until its reset", () => {
   }
 });
 
+test("only a near wait in a session with hooks offers the wake", () => {
+  const book = bookOf(RUNNABLE);
+  const cases = [
+    ["near with hooks", NEAR_RESET, true, true],
+    ["near without hooks", NEAR_RESET, false, false],
+    ["far with hooks", FAR_RESET, true, false],
+  ] as const;
+
+  for (const [name, waitUntil, hooksRun, wakes] of cases) {
+    const state = launchedOn(book, { phase: "waiting", waitUntil });
+    const waited = decide(factsOf(book, { hooksRun }), NOT_RETURNED, state);
+    assert.equal(waited.kind === "wait" ? waited.wakes : null, wakes, name);
+  }
+});
+
 function decision(number: number, verdict: string, answers: number): string {
   return [
     `## DEC-${number} · 2026-10-01 12:00 · dispatcher · Gate answer ${number}`,
@@ -1186,7 +1201,7 @@ test("tick lines", () => {
     ["applied on relaunch", relaunch, ["relaunch", `launch ${JSON.stringify(args)}`], twoApplied],
     [
       "applied on wait",
-      { kind: "wait", until: NEAR_RESET, far: false, state },
+      { kind: "wait", until: NEAR_RESET, far: false, wakes: false, state },
       [
         "wait until 2026-12-23 05:26 +00:00 (UTC)",
         "say resume team flow demo after 2026-12-23 05:26 +00:00 (UTC)",
@@ -1213,16 +1228,25 @@ test("tick lines", () => {
   const cases = [
     ["relaunch", relaunch, ["relaunch", `launch ${JSON.stringify(args)}`]],
     [
-      "wait",
-      { kind: "wait", until: NEAR_RESET, far: false, state },
+      "wait without a wake",
+      { kind: "wait", until: NEAR_RESET, far: false, wakes: false, state },
       [
         "wait until 2026-12-23 05:26 +00:00 (UTC)",
         "say resume team flow demo after 2026-12-23 05:26 +00:00 (UTC)",
       ],
     ],
     [
+      "wait that can wake",
+      { kind: "wait", until: NEAR_RESET, far: false, wakes: true, state },
+      [
+        "wait until 2026-12-23 05:26 +00:00 (UTC)",
+        "say resume team flow demo after 2026-12-23 05:26 +00:00 (UTC)",
+        "say to wake by itself: type /agentic-team:wake once in this session and keep it open",
+      ],
+    ],
+    [
       "wait far",
-      { kind: "wait", until: FAR_RESET, far: true, state },
+      { kind: "wait", until: FAR_RESET, far: true, wakes: false, state },
       [
         "wait until 2026-12-26 04:26 +00:00 (UTC)",
         "say resume team flow demo after 2026-12-26 04:26 +00:00 (UTC)",

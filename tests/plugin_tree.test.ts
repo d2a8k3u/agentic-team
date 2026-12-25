@@ -16,6 +16,7 @@ import {
 import type { QueueEntry } from "../skills/agentic-team-flow/scripts/queue_core.ts";
 import { writeQueue } from "../skills/agentic-team-flow/scripts/queue_shell.ts";
 import { partName } from "../skills/agentic-team-flow/scripts/sealed_core.ts";
+import { WAKE_COMMAND } from "../skills/agentic-team-flow/scripts/tick_core.ts";
 import { done, nextText, runDriver, STAGE, stageArgs } from "./driver_support.ts";
 import { runNode, tempDir } from "./support.ts";
 
@@ -32,6 +33,8 @@ const DRIVER = join(REPO_ROOT, "workflows", "team-flow.js");
 const AGENTS = join(REPO_ROOT, "agents");
 const BOOK_FILES_GLOB = "book*.md";
 const PLUGIN_MANIFEST = join(REPO_ROOT, ".claude-plugin", "plugin.json");
+const MONITORS = join(REPO_ROOT, "monitors", "monitors.json");
+const WAKE_SKILL_MD = join(REPO_ROOT, "skills", "wake", "SKILL.md");
 const SKILL_MD_MAX_BYTES = 12_252;
 const CI_WORKFLOW = join(REPO_ROOT, ".github", "workflows", "ci.yml");
 const SETTINGS_WRITE_TARGETS = /settings(?:\.local)?\.json|\bstatusLine\b/;
@@ -324,8 +327,24 @@ test("role map is stated once with the plugin name", () => {
     ],
     "skills/agentic-team-flow/references/protocol.md": [`${pluginName}:`],
     "skills/agentic-team-flow/scripts/guard_core.ts": [`${pluginName}:`, `${pluginName}:retro`],
+    "skills/agentic-team-flow/scripts/tick_core.ts": [`${pluginName}:wake`],
     "workflows/team-flow.js": [`${pluginName}:`],
   });
+});
+
+test("monitors start only on the command the user types", () => {
+  const pluginName: unknown = JSON.parse(read(PLUGIN_MANIFEST)).name;
+  const monitors: readonly { readonly when?: unknown }[] = JSON.parse(read(MONITORS));
+  const wakeSkill = read(WAKE_SKILL_MD);
+  const [, frontmatter = ""] = wakeSkill.split(/^---$/mu);
+  const command = `${pluginName}:${parseFrontmatter(wakeSkill).name}`;
+
+  assert.deepEqual(
+    monitors.map((monitor) => monitor.when),
+    [`on-skill-invoke:${command}`],
+  );
+  assert.equal(WAKE_COMMAND, `/${command}`);
+  assert.match(frontmatter, /^disable-model-invocation: true$/mu);
 });
 
 test("dispatch block copies equal", () => {

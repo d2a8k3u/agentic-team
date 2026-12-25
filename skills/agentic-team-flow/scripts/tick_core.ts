@@ -40,6 +40,7 @@ export const TICK_STATE_NAME = "tick.json";
 export const TICK_STATE_MAX_BYTES = 65_536;
 export const MARKER_MAX_BYTES = 4_096;
 export const HOST_PID_FLOOR = 300;
+export const WAKE_COMMAND = "/agentic-team:wake";
 
 const STATE_VERSION = 1;
 const NEXT_LINES_START = 2;
@@ -62,6 +63,7 @@ const LINE_BREAKING_CHAR = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const SAY_LINES_MAX = 20;
 const FIX_LINES_MAX = 20;
 const FAR_STOP = "stop: reset >24 h · worktrees kept";
+const WAKE_OFFER = `to wake by itself: type ${WAKE_COMMAND} once in this session and keep it open`;
 const HANDOVER_NAME = "handover.md";
 const HELD_SEEN = "in another session runs or waits for this flow";
 const HELD_UNSEEN = "started this flow; this session cannot see whether it still runs";
@@ -195,6 +197,7 @@ export type Decision =
       readonly kind: "wait";
       readonly until: number;
       readonly far: boolean;
+      readonly wakes: boolean;
       readonly state: TickState;
     }
   | {
@@ -287,12 +290,13 @@ function freshState(stage: string): TickState {
   };
 }
 
-function wait(state: TickState, until: number, nowSeconds: number): Decision {
-  const far = until - nowSeconds > FAR_RESET_SECONDS;
+function wait(facts: TickFacts, state: TickState, until: number): Decision {
+  const far = until - facts.nowSeconds > FAR_RESET_SECONDS;
   return {
     kind: "wait",
     until,
     far,
+    wakes: !far && facts.hooksRun,
     state: { ...state, phase: far ? "stopped" : "waiting", waitUntil: until },
   };
 }
@@ -304,7 +308,7 @@ function launch(
   opens: FlowWork | null,
 ): Decision {
   const reserveReset = reserveWait(facts.usage, facts.nowSeconds);
-  if (reserveReset !== null) return wait(state, reserveReset, facts.nowSeconds);
+  if (reserveReset !== null) return wait(facts, state, reserveReset);
   return {
     kind: "launch",
     mode,
@@ -612,8 +616,12 @@ function verdictLines(
       return ["relaunch", `launch ${JSON.stringify(requiredArgs(args, verdict.kind))}`];
     case "wait": {
       const reset = formatInZone(verdict.until, zone);
-      const says = [`resume team flow ${slug} after ${reset}`];
-      return [`wait until ${reset}`, ...sayLines(verdict.far ? [...says, FAR_STOP] : says)];
+      const says = [
+        `resume team flow ${slug} after ${reset}`,
+        ...(verdict.wakes ? [WAKE_OFFER] : []),
+        ...(verdict.far ? [FAR_STOP] : []),
+      ];
+      return [`wait until ${reset}`, ...sayLines(says)];
     }
     case "ask":
       return ["ask user", ...askLines(verdict.lines), ...(verdict.paused ? [PAUSED_KEYWORD] : [])];
@@ -916,7 +924,7 @@ function deathDecision(
   const far = reset - facts.nowSeconds > FAR_RESET_SECONDS;
   const exhausted = died.deaths > DEATHS_RELAUNCHED_PER_STAGE;
   if (exhausted || (far && died.deaths >= DEATHS_RELAUNCHED_PER_STAGE)) {
-    return wait(died, reset, facts.nowSeconds);
+    return wait(facts, died, reset);
   }
   return launch(facts, died, mode, null);
 }
@@ -951,7 +959,7 @@ export function decide(facts: TickFacts, returned: Returned, state: TickState | 
   const failure = failureOf(returned);
   if (failure !== null) return failureDecision(facts, failure, settled);
   if (settled.waitUntil !== null && facts.nowSeconds < settled.waitUntil) {
-    return wait(settled, settled.waitUntil, facts.nowSeconds);
+    return wait(facts, settled, settled.waitUntil);
   }
   return bookDecision(facts, returnedRun, { ...settled, waitUntil: null });
 }

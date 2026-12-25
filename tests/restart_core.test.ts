@@ -18,8 +18,8 @@ const APPROVED_AT = 4;
 const RESTARTS_MAX_BYTES = 65_536;
 const LAUNCH: Verdict = { kind: "launch", mode: "fresh", opens: null, retro: false };
 const RETRO_LAUNCH: Verdict = { ...LAUNCH, retro: true };
-const NEAR_WAIT: Verdict = { kind: "wait", until: NOW + 60, far: false };
-const FAR_WAIT: Verdict = { kind: "wait", until: NOW + 200_000, far: true };
+const NEAR_WAIT: Verdict = { kind: "wait", until: NOW + 60, far: false, wakes: true };
+const FAR_WAIT: Verdict = { kind: "wait", until: NOW + 200_000, far: true, wakes: false };
 const PAUSED: Verdict = { kind: "ask", lines: [], runStop: false, paused: true, cause: "user" };
 
 function asked(cause: "user" | "stall" | "failure", runStop = false): Verdict {

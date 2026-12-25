@@ -409,6 +409,29 @@ test("reserve waits, then relaunches", () => {
   assert.equal(shown(resumed)[0], "relaunch");
 });
 
+test("a wait names the wake command only in a claude code session", () => {
+  const data = dataDirWith(usageFile(90));
+  const cases = [
+    [
+      SESSION_ID,
+      ["say to wake by itself: type /agentic-team:wake once in this session and keep it open"],
+    ],
+    [undefined, []],
+  ] as const;
+
+  for (const [sessionId, wakeLines] of cases) {
+    const waited = tick(newFlow(step(1)), {
+      data,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    });
+
+    const [waitLine = "", resumeLine = "", ...rest] = shown(waited);
+    assert.match(waitLine, WAIT_LINE);
+    assert.match(resumeLine, RESUME_LINE);
+    assert.deepEqual(rest, [...wakeLines, "usage present"]);
+  }
+});
+
 test("far second death stops", () => {
   const flow = newFlow(step(1));
   const git = gitRepo(flow.root);

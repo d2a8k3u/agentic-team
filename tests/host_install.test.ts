@@ -449,6 +449,20 @@ test("skill files land in flow dir and bundled without caches", () => {
   );
 });
 
+test("hosts without monitors get no wake skill", () => {
+  const repo = makeRepo();
+  assert.ok(existsSync(join(repo, "skills", "wake", "SKILL.md")));
+
+  for (const hostName of hostNames()) {
+    const installed = [...desiredFiles(repo, host(hostName), "/home/user").keys()];
+    assert.deepEqual(
+      installed.filter((path) => basename(dirname(path)) === "wake"),
+      [],
+      hostName,
+    );
+  }
+});
+
 for (const hostName of hostNames()) {
   test(`writes stay inside host dirs[${hostName}]`, () => {
     const repo = makeRepo();
