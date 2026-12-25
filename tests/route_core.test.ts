@@ -34,6 +34,8 @@ const UNCAPPED = 30;
 const PERF_TASKS = 30;
 const PERF_MIN_ENTRIES = 300;
 const PERF_BUDGET_MS = 50;
+const PERF_RUNS = 20;
+const PERF_P95_RANK = Math.ceil(PERF_RUNS * 0.95);
 const SITE: WorktreeSite = { worktreeRoot: "/repo/.agent-docs/worktrees", slug: "s" };
 const WORKTREES = `${SITE.worktreeRoot}/cm-flow-${SITE.slug}`;
 const BOOK_HEADER = "# Book — routing\nSlug s · Branch main · Base abc1234 · Started 2026-12-23\n";
@@ -700,7 +702,10 @@ test("cap and draft bound", () => {
   }
   assert.equal(bounded.route(UNCAPPED).length, MAX_FOLLOW_UPS);
   assert.equal(bounded.route(UNCAPPED).length, 1);
+});
 
+test("follow ups on a 300 entry book p95", (t) => {
+  const reviewed = { riskHigh: true, lenses: ["code-reviewer", ...LENSES] };
   const busy = FlowBook.of(Array.from({ length: PERF_TASKS }, () => reviewed));
   while (busy.entries.length < PERF_MIN_ENTRIES) {
     const opened = busy.route(UNCAPPED);
@@ -715,10 +720,15 @@ test("cap and draft bound", () => {
     }
   }
   const { entries } = busy;
-  followUps(busy.plan, entries, SITE, UNCAPPED);
-  const started = performance.now();
-  followUps(busy.plan, entries, SITE, UNCAPPED);
-  assert.ok(performance.now() - started < PERF_BUDGET_MS);
+  const durationsMs = Array.from({ length: PERF_RUNS }, () => {
+    const started = performance.now();
+    followUps(busy.plan, entries, SITE, UNCAPPED);
+    return performance.now() - started;
+  });
+  const p95Ms = durationsMs.toSorted((left, right) => left - right)[PERF_P95_RANK - 1]!;
+
+  t.diagnostic(`p95 ${p95Ms.toFixed(1)} ms over ${PERF_RUNS} runs`);
+  assert.ok(p95Ms < PERF_BUDGET_MS, `p95 ${p95Ms} ms`);
 });
 
 test("trial cmds", () => {

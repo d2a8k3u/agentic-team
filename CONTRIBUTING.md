@@ -18,7 +18,7 @@ You need Node 22.18 or newer and [Git LFS](https://git-lfs.com) (`git-lfs` on yo
 4. Run the checks below until they pass. CI runs the same list.
 5. Add a line to [Changelog](CHANGELOG.md) for a change users notice.
 6. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): description`.
-7. Open a pull request.
+7. Open a pull request. Tests that measure speed have `p95` in their name and run one at a time after the others.
 
 ```sh
 npm run check
