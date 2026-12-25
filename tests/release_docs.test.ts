@@ -11,7 +11,6 @@ const FLOW_GUIDE = "docs/flow.md";
 const README = "README.md";
 const MANIFEST = ".claude-plugin/plugin.json";
 const AGENTS_DIR = "agents";
-const UNCOUNTED_AGENTS = 1;
 const BREAKING_RELEASE = "1.0.0";
 const RELEASE_HEADING = /^## (\S+)/m;
 const FENCED_BLOCK = /^[ \t]*```[\s\S]*?^[ \t]*```/gm;
@@ -135,7 +134,7 @@ test("readme counts the agents", () => {
   const agents = readdirSync(join(REPO_ROOT, AGENTS_DIR)).filter((name) => name.endsWith(".md"));
   const stated = /A team of (\d+) specialist agents/.exec(read(README))?.[1];
 
-  assert.equal(Number(stated), agents.length - UNCOUNTED_AGENTS);
+  assert.equal(Number(stated), agents.length);
 });
 
 test("every relative link and anchor in the release documents resolves", () => {

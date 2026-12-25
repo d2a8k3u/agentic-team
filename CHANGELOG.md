@@ -12,6 +12,7 @@
 - Every technical design gets an independent review against the code before planning, not only a risky one. One wrong fact sends it back.
 - Agents commit after each working step on the task's branch, and an agent that takes over continues there. One commit per task still lands.
 - The handover shows how often you had to restart the flow by hand, the gaps the audits found and the repeated QA failures. After you approve it, a retro writes proposals for a cheaper next flow and applies none. See [Success numbers and retro](docs/flow.md#success-numbers-and-retro).
+- New agents `flow-reader`, which answers your questions about the code during a run, and `retro`, which writes those proposals. Both are for Claude Code only.
 - A finished milestone moves out of `book.md` into `book-M<k>.md`. See [The book](docs/flow.md#the-book).
 - A flow's agents can no longer run the listed delete commands on their own: they are set aside until you approve them at the handover. Their `git push` is refused and comes to you as a question. See [Commands set aside until the handover](docs/flow.md#commands-set-aside-until-the-handover).
 - In Claude Code, a Bash call over 1 MiB is refused in every session with the plugin, yours included.
