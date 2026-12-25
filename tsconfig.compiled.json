@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "skills/agentic-team-flow/scripts",
+    "outDir": "skills/agentic-team-flow/compiled"
+  },
+  "include": ["skills/agentic-team-flow/scripts/guard.ts"]
+}

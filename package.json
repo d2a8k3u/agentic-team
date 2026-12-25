@@ -1,0 +1,25 @@
+{
+  "name": "agentic-team",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome check --write .",
+    "compile": "tsc -p tsconfig.compiled.json",
+    "test": "npm run test:behavior && npm run test:speed",
+    "test:behavior": "node --test --test-skip-pattern=p95 \"tests/**/*.test.ts\"",
+    "test:speed": "node --test --test-concurrency=1 --test-name-pattern=p95 \"tests/**/*.test.ts\"",
+    "check": "git-lfs version && npm run typecheck && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@napi-rs/canvas": "1.2.1",
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2"
+  },
+  "overrides": {}
+}
