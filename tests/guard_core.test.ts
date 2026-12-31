@@ -22,6 +22,7 @@ const MESSAGE_HEREDOC = "$(cat <<'EOF'\ndon't rm -rf build\ngit push later\nEOF\
 const NOTHING_RAN = "agentic-team: nothing in this call ran. ";
 const REASON_CHAR_LIMIT = 400;
 const MEBIBYTE = 1024 * 1024;
+const MICROSECONDS_PER_MS = 1000;
 const TIMED_RUNS = 3;
 const TIME_LIMIT_MS = 1000;
 const TIMER_FLOOR_MS = 5;
@@ -99,11 +100,12 @@ function assertRulings(cases: readonly RulingCase[]): void {
   );
 }
 
-function fastestMs(run: () => void): number {
+function fastestCpuMs(run: () => void): number {
   const durations = Array.from({ length: TIMED_RUNS }, () => {
-    const startedAt = performance.now();
+    const startedAt = process.cpuUsage();
     run();
-    return performance.now() - startedAt;
+    const { user, system } = process.cpuUsage(startedAt);
+    return (user + system) / MICROSECONDS_PER_MS;
   });
   return Math.min(...durations);
 }
@@ -278,8 +280,8 @@ test("long input stays linear", () => {
     const [single, double] = [input(MEBIBYTE), input(2 * MEBIBYTE)];
     return {
       unit,
-      singleMs: fastestMs(() => rulingOf(single)),
-      doubleMs: fastestMs(() => rulingOf(double)),
+      singleMs: fastestCpuMs(() => rulingOf(single)),
+      doubleMs: fastestCpuMs(() => rulingOf(double)),
     };
   });
 
