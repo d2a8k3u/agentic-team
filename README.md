@@ -6,6 +6,7 @@
 [![latest release](https://img.shields.io/github/v/release/d2a8k3u/agentic-team)](https://github.com/d2a8k3u/agentic-team/releases/latest)
 [![license](https://img.shields.io/github/license/d2a8k3u/agentic-team)](LICENSE)
 [![Node 22.18 or newer](https://img.shields.io/badge/node-%E2%89%A522.18-blue)](docs/install.md#requirements)
+[![Security: A — Skills Directory](https://www.skillsdirectory.com/api/skills/d2a8k3u-agentic-team-flow/badge)](https://www.skillsdirectory.com/skills/d2a8k3u-agentic-team-flow)
 
 A team of 18 specialist agents that takes a feature from your request to a reviewed, documented change. Researchers working in parallel, a product analyst, an architect and a planner prepare the work, engineers build it test first, QA verifies every task and an auditor checks the result against your request. Every step is a work order in one file, `book.md`, and nothing is built before you approve the plan.
 
